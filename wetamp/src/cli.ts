@@ -3172,11 +3172,28 @@ export function superviseTick(mode: TickMode = {}):
   let scheduled: ReturnType<typeof scheduleTickGroups> & { global: ReturnType<typeof tick> };
   try {
     rotateTickLog(sa);
-    const records = ledgers().filter((ledger): ledger is Ledger => !('error' in ledger)),
-      revisions =
-        optional(() => reportRunRevisions(records.map(ledger => ledger.archon_run_id))) ?? null,
+    const revisions = optional(() => reportRunRevisions()) ?? null,
       asks = optional(loadAsks),
       statuses = optional(runStatuses) ?? null,
+      cached = readTickCache(sa),
+      due =
+        revisions?.size && asks ? optional(() => new Set(dueWorkflowContinuations())) : undefined,
+      ids = ledgerIds().filter(id => {
+        if (
+          !Object.hasOwn(cached, id) ||
+          !cached[id].startsWith('[') ||
+          !statuses ||
+          !due ||
+          hasUnresolvedAsk(id, asks)
+        )
+          return true;
+        const key = optional(() => JSON.parse(cached[id]) as unknown);
+        const archonId: unknown = Array.isArray(key) ? key[0] : undefined;
+        if (typeof archonId !== 'string' || due.has(archonId)) return true;
+        const stat = optional(() => statSync(ledgerPath(id)));
+        return !stat || cached[id] !== tickFingerprint(archonId, stat, revisions?.get(archonId));
+      }),
+      records = ledgers(ids).filter((ledger): ledger is Ledger => !('error' in ledger)),
       inputs = records.map(ledger => {
         const fixed = fixedEngineSnapshot(ledger),
           snapshot = engineSnapshotUsable(fixed) ? fixed : undefined,
@@ -3184,15 +3201,11 @@ export function superviseTick(mode: TickMode = {}):
           status = statuses?.get(ledger.archon_run_id);
         return [ledger, stat, snapshot, status] satisfies TickInput;
       });
-    const cached = readTickCache(sa),
-      candidates = inputs.some(input =>
-        settledInTick(input, revisions?.get(input[0].archon_run_id), cached, asks, new Set())
-      );
-    const due = candidates ? optional(() => new Set(dueWorkflowContinuations())) : undefined;
-    scheduled = {
-      ...scheduleTickGroups(inputs, cached, revisions, asks, due),
-      global: tick(sa, new Set(), true),
-    };
+    const terminal = { ...cached };
+    const groups = scheduleTickGroups(inputs, cached, revisions, asks, due, terminal);
+    if (Object.keys(terminal).some(id => terminal[id] !== cached[id]))
+      saveTickCache(sa, cached, terminal);
+    scheduled = { ...groups, global: tick(sa, new Set(), true) };
   } finally {
     releaseOwner();
     l.release();
@@ -3224,13 +3237,37 @@ const readTickCache = (sa: string): Record<string, string> => {
 };
 type TickStat = Pick<Stats, 'mtimeMs' | 'size'>;
 type TickInput = [Ledger, TickStat, string?, RunView['status']?];
-const tickFingerprint = (l: Ledger, stat: TickStat, revision?: string): string | undefined =>
-  revision ? JSON.stringify([l.archon_run_id, stat.mtimeMs, stat.size, revision]) : undefined;
-const hasUnresolvedAsk = (l: Ledger, asks: Asks | undefined): boolean =>
+const tickFingerprint = (
+  archonId: string,
+  stat: TickStat,
+  revision?: string
+): string | undefined =>
+  revision ? JSON.stringify([archonId, stat.mtimeMs, stat.size, revision]) : undefined;
+const hasUnresolvedAsk = (run: string, asks: Asks | undefined): boolean =>
   asks === undefined ||
   Object.entries(asks).some(
-    ([key, ask]) => key.startsWith(`${l.run_id}:`) && (ask ? unresolved(ask) : false)
+    ([key, ask]) => key.startsWith(`${run}:`) && (ask ? unresolved(ask) : false)
   );
+function saveTickCache(
+  sa: string,
+  cached: Record<string, string>,
+  terminal: Record<string, string>
+) {
+  try {
+    saveDelta(
+      cached,
+      terminal,
+      () => readTickCache(sa),
+      value => {
+        writeAtomic(join(sa, 'supervise-terminal.json'), JSON.stringify(value));
+      },
+      join(sa, 'supervise-terminal.lock'),
+      'supervise-terminal'
+    );
+  } catch (e) {
+    console.error(`supervise-tick cache write failed: ${(e as Error).message}`);
+  }
+}
 export const settledInTick = (
   [l, stat]: TickInput,
   revision: string | undefined,
@@ -3238,9 +3275,9 @@ export const settledInTick = (
   asks: Asks | undefined,
   due?: Set<string>
 ): boolean =>
-  !!tickFingerprint(l, stat, revision) &&
-  cache[l.run_id] === tickFingerprint(l, stat, revision) &&
-  !hasUnresolvedAsk(l, asks) &&
+  !!revision &&
+  cache[l.run_id] === tickFingerprint(l.archon_run_id, stat, revision) &&
+  !hasUnresolvedAsk(l.run_id, asks) &&
   due !== undefined &&
   !due.has(l.archon_run_id);
 export function scheduleTickGroups(
@@ -3248,14 +3285,33 @@ export function scheduleTickGroups(
   cache: Record<string, string>,
   revisions: Map<string, string> | null,
   asks: Asks | undefined,
-  due: Set<string> | undefined
+  due: Set<string> | undefined,
+  terminal?: Record<string, string>
 ) {
   const grouped = new Map<string, string[]>(),
     unavailable: string[] = [];
   for (const input of inputs) {
-    const [ledger, , snapshot, status] = input;
-    if (ledger.rejected === ledger.archon_run_id && !hasUnresolvedAsk(ledger, asks)) continue;
-    if (settledInTick(input, revisions?.get(ledger.archon_run_id), cache, asks, due)) continue;
+    const [ledger, stat, snapshot, status] = input;
+    const hasAsk = hasUnresolvedAsk(ledger.run_id, asks);
+    if (ledger.rejected === ledger.archon_run_id && !hasAsk) continue;
+    const fingerprint = tickFingerprint(
+      ledger.archon_run_id,
+      stat,
+      revisions?.get(ledger.archon_run_id)
+    );
+    if (
+      fingerprint &&
+      !hasAsk &&
+      due &&
+      !due.has(ledger.archon_run_id) &&
+      (cache[ledger.run_id] === fingerprint ||
+        status === 'completed' ||
+        status === 'cancelled' ||
+        (status === 'failed' && optional(() => pastDeadline(ledger, true)) === true))
+    ) {
+      if (terminal) terminal[ledger.run_id] = fingerprint;
+      continue;
+    }
     if (snapshot) grouped.set(snapshot, [...(grouped.get(snapshot) ?? []), ledger.run_id]);
     else if (!['completed', 'cancelled'].includes(status ?? 'unknown'))
       unavailable.push(ledger.run_id);
@@ -3340,7 +3396,7 @@ function tick(
           'coord: run 没有可验证 controller/launcher；请先 claim 并显式 resume/decide'
         );
       const revision = revisions?.get(l.archon_run_id),
-        fingerprint = tickFingerprint(l, stamp, revision),
+        fingerprint = tickFingerprint(l.archon_run_id, stamp, revision),
         hasAsk =
           !(asks instanceof Error) &&
           Object.entries(asks).some(([key, ask]) =>
@@ -3366,7 +3422,7 @@ function tick(
             (run.status === 'failed' &&
               due instanceof Set &&
               !due.has(l.archon_run_id) &&
-              (planOf(l).deadline === undefined || pastDeadline(l)));
+              pastDeadline(l, true));
           if (fingerprint && settledStatus) confirmedTerminal = fingerprint;
           if (
             due instanceof Set &&
@@ -3410,21 +3466,7 @@ function tick(
   if (global)
     for (const run of Object.keys(terminal))
       if (!live.has(run)) Reflect.deleteProperty(terminal, run);
-  if (revisions || errorCached)
-    try {
-      saveDelta(
-        cached,
-        terminal,
-        () => readTickCache(sa),
-        value => {
-          writeAtomic(join(sa, 'supervise-terminal.json'), JSON.stringify(value));
-        },
-        join(sa, 'supervise-terminal.lock'),
-        'supervise-terminal'
-      );
-    } catch (e) {
-      console.error(`supervise-tick cache write failed: ${(e as Error).message}`);
-    }
+  if (revisions || errorCached) saveTickCache(sa, cached, terminal);
   if (global && !(asks instanceof Error)) {
     const currentAsks = asks;
     out.push(...applyCoordIntents(currentAsks));
@@ -4005,7 +4047,11 @@ function tickOutput(
 
 /** Console availability must not gate the unattended heartbeat. */
 // prettier-ignore
-export async function superviseTickCli(refresh = async (): Promise<unknown> => (await import('./web/server')).refreshConsole(), sync = async (snapshot: Snapshot): Promise<unknown> => (await import('./orca')).syncOrca(snapshot), mode: TickMode = {}, load = async (): Promise<Snapshot> => createLoader()(20), reclaimTask = reclaimTick, startMaintenance: () => unknown = import.meta.main ? launchMaintenance : () => undefined, syncDecisions = syncDecisionChannel, publishDecisions = publishPendingNtfy, refreshHealth = refreshClaudeHealth, runActions = tickOutput): Promise<number> {
+export async function superviseTickCli(refresh = async (): Promise<unknown> => (await import('./web/server')).refreshConsole(), sync = async (snapshot: Snapshot): Promise<unknown> => (await import('./orca')).syncOrca(snapshot), mode: TickMode = {}, load?: (() => Promise<Snapshot>)  , reclaimTask = reclaimTick, startMaintenance: () => unknown = import.meta.main ? launchMaintenance : () => undefined, syncDecisions?: (() => ReturnType<typeof syncDecisionChannel>)  , publishDecisions = publishPendingNtfy, refreshHealth = refreshClaudeHealth, runActions = tickOutput): Promise<number> {
+  let tickLoader: ReturnType<typeof createLoader> | undefined;
+  const loadTick = (limit: number) => (tickLoader ??= createLoader())(limit);
+  load ??= () => loadTick(20);
+  syncDecisions ??= () => syncDecisionChannel({}, () => loadCurrentDecisions(loadTick));
   const errors: string[] = [];
   const stages = {} as Omit<NtfyTickRecord, 'at'>;
   const result = async (stage: keyof typeof stages, run: () => unknown, errorLabel: string = stage): Promise<unknown> => {

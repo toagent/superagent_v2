@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   lstatSync,
@@ -7,6 +8,7 @@ import {
   rmdirSync,
   rmSync,
   statSync,
+  type Stats,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -26,6 +28,7 @@ import {
 import type { Plan } from './plan';
 import { makeWritable, runningEngineSnapshot } from './engine';
 import { inspectProcess } from './launcher';
+import { alive, parseJobRecord } from './jobs';
 import { createRequire } from 'node:module';
 export interface ScratchAction {
   path: string;
@@ -89,6 +92,7 @@ export interface GcAction {
     | 'gen'
     | 'engine'
     | 'live'
+    | 'job'
     | 'supervise_lock'
     | 'engine_verify'
     | 'plan';
@@ -100,6 +104,107 @@ export interface GcAction {
 }
 
 export const LIVE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const JOB_RETENTION_MS = 14 * 24 * 60 * 60_000;
+function collectJobs(dryRun: boolean, now = Date.now()): GcAction[] {
+  const dir = join(home().sa, 'jobs'),
+    archive = join(dir, 'archive'),
+    actions: GcAction[] = [];
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return actions;
+  const guard = dryRun ? undefined : lock(join(dir, 'archive.lock'));
+  if (guard?.ok === false) return actions;
+  try {
+    const months = new Map<
+      string,
+      {
+        job: ReturnType<typeof parseJobRecord>;
+        stat: Stats;
+        action: GcAction & { path: string; at: string };
+      }[]
+    >();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const path = join(dir, entry.name);
+      try {
+        const stat = lstatSync(path);
+        if (!stat.isFile()) continue;
+        const job = parseJobRecord(readFileSync(path, 'utf8'));
+        if (
+          !job.id ||
+          job.id !== basename(entry.name, '.json') ||
+          !['done', 'failed', 'lost'].includes(job.state) ||
+          job.worktree ||
+          !Number.isSafeInteger(job.wrapper_pid) ||
+          job.wrapper_pid <= 0 ||
+          !Number.isSafeInteger(job.pid) ||
+          job.pid < 0
+        )
+          continue;
+        const at = Date.parse(job.ended_at ?? '') || stat.mtimeMs;
+        if (
+          at >= now - JOB_RETENTION_MS ||
+          alive(job.wrapper_pid) ||
+          (job.pid > 0 && alive(job.pid))
+        )
+          continue;
+        const action = {
+          run_id: job.id,
+          object: 'job',
+          action: 'would_remove',
+          reason: 'terminal job older than 14 days',
+          path,
+          at: new Date(at).toISOString(),
+        } satisfies GcAction;
+        if (dryRun) actions.push(action);
+        else {
+          const month = action.at.slice(0, 7);
+          const entries = months.get(month) ?? [];
+          entries.push({ job, stat, action });
+          months.set(month, entries);
+        }
+      } catch {
+        // Invalid or concurrently removed records never enter the archive.
+      }
+    }
+    if (months.size) {
+      mkdirSync(archive, { recursive: true, mode: 0o700 });
+      if (!lstatSync(archive).isDirectory()) throw new Error('job archive is not a directory');
+    }
+    for (const [month, entries] of months) {
+      const file = join(archive, `${month}.jsonl`);
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new Error('job archive is not a regular file');
+      const previous = stat ? readFileSync(file, 'utf8').trimEnd() : '';
+      const seen = new Set(
+        previous ? previous.split('\n').map(line => parseJobRecord(line).id) : []
+      );
+      const added = entries.filter(({ job }) => !seen.has(job.id));
+      // Commit the whole month's additions before unlinking any source. A retry sees the same IDs.
+      if (added.length)
+        writeAtomic(
+          file,
+          [previous, ...added.map(({ job }) => JSON.stringify(job))].filter(Boolean).join('\n') +
+            '\n'
+        );
+      for (const { action, stat } of entries) {
+        const current = lstatSync(action.path, { throwIfNoEntry: false });
+        if (
+          current?.ino !== stat.ino ||
+          current.mtimeMs !== stat.mtimeMs ||
+          current.size !== stat.size
+        )
+          continue;
+        rmSync(action.path);
+        actions.push({ ...action, action: 'removed' });
+      }
+    }
+  } catch (e) {
+    actions.push({ run_id: '*', object: 'job', action: 'skipped', reason: String(e), path: dir });
+  } finally {
+    guard?.release();
+  }
+  return actions;
+}
+
 function collectLive(dryRun: boolean, now = Date.now()): GcAction[] {
   const dir = join(home().sa, 'live'),
     processes = new Map<number, ReturnType<typeof inspectProcess>>();
@@ -1064,5 +1169,5 @@ export function gc(
     out.push({ run_id: '*', object: 'worktree', action: 'skipped', reason: String(e) });
   }
   // prettier-ignore
-  return [...out, ...collectLive(dryRun), ...collectGen(dryRun), ...collectEngineSnapshots(dryRun), ...collectSuperviseLocks(dryRun), ...collectEngineVerify(dryRun), ...collectPlans(dryRun)];
+  return [...out, ...collectLive(dryRun), ...collectJobs(dryRun), ...collectGen(dryRun), ...collectEngineSnapshots(dryRun), ...collectSuperviseLocks(dryRun), ...collectEngineVerify(dryRun), ...collectPlans(dryRun)];
 }

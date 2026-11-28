@@ -66,9 +66,15 @@ export const planOf = (l: Ledger): Plan =>
   JSON.parse(readFileSync(join(l.gen_dir, 'plan.json'), 'utf8')) as Plan;
 
 /** 过了 plan 的绝对 deadline，签收节点与 land 都会拒绝、supervise-tick 会取消 run；approve 在此提前拒绝，不发无效 signal。 */
-export const pastDeadline = (l: Ledger): boolean => {
-  const deadline = planOf(l).deadline;
-  return deadline !== undefined && Date.now() > Date.parse(deadline);
+export const pastDeadline = (l: Ledger, allowNoDeadline = false): boolean => {
+  const file = confined(l, join(l.gen_dir, 'plan.json'));
+  if (!file) return false;
+  const plan: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return false;
+  const deadline = 'deadline' in plan ? plan.deadline : undefined;
+  return deadline === undefined
+    ? allowNoDeadline
+    : typeof deadline === 'string' && Date.now() > Date.parse(deadline);
 };
 
 export const asksPath = (): string => join(home().sa, 'asks.json');

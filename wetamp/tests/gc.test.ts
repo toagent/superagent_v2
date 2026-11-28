@@ -56,6 +56,65 @@ const originalEnv = keys.map(k => process.env[k]);
 const gc = (dryRun = false, ruleVersion?: string) =>
   collect(dryRun, [process.env.TMPDIR!], ruleVersion);
 
+test('job gc archives old terminal jobs once and keeps active or unverified records', () => {
+  const root = tmp(),
+    dir = join(root, 'jobs'),
+    archive = join(dir, 'archive/2020-01.jsonl');
+  process.env.SUPERAGENT_HOME = root;
+  mkdirSync(dir, { recursive: true });
+  const record = (id: string, extra: Record<string, unknown> = {}) => {
+    const path = join(dir, `${id}.json`);
+    writeFileSync(
+      path,
+      JSON.stringify({
+        id,
+        state: 'done',
+        kind: 'other',
+        started_at: '2020-01-01T00:00:00Z',
+        ended_at: '2020-01-02T00:00:00Z',
+        wrapper_pid: 99999999,
+        pid: 0,
+        ...extra,
+      })
+    );
+    return path;
+  };
+  const old = record('old');
+  record('queued', { state: 'queued' });
+  record('live', { pid: process.pid });
+  record('wrapper', { wrapper_pid: process.pid });
+  record('registered', { worktree: { path: 'registered' } });
+  record('fresh', { ended_at: '' });
+  record('invalid', { state: 'unknown' });
+  symlinkSync(old, join(dir, 'linked.json'));
+  const collectJobs = (dryRun = false) => gc(dryRun).filter(e => e.object === 'job');
+  expect(collectJobs(true)).toMatchObject([{ run_id: 'old', action: 'would_remove' }]);
+  expect(existsSync(archive)).toBe(false);
+  expect(existsSync(old)).toBe(true);
+  expect(collectJobs()).toMatchObject([{ run_id: 'old', action: 'removed' }]);
+  record('old'); // Replay after the archive was committed and before source removal.
+  expect(collectJobs()).toMatchObject([{ run_id: 'old', action: 'removed' }]);
+  expect(
+    readFileSync(archive, 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line).id)
+  ).toEqual(['old']);
+  expect(
+    readdirSync(dir)
+      .filter(name => name.endsWith('.json'))
+      .sort()
+  ).toEqual([
+    'fresh.json',
+    'invalid.json',
+    'linked.json',
+    'live.json',
+    'queued.json',
+    'registered.json',
+    'wrapper.json',
+  ]);
+});
+
 test('live gc removes only old dead process heartbeats and dry-run preserves candidates', () => {
   const root = tmp(),
     live = join(root, 'live'),

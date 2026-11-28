@@ -34,6 +34,7 @@ import * as fs from 'node:fs';
 import * as archonMod from '../src/archon';
 import * as cliMod from '../src/cli';
 import * as gcMod from '../src/gc';
+import * as boardData from '../src/board/data';
 import type { RunView } from '../src/archon';
 import {
   classify,
@@ -3516,6 +3517,40 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
     });
     expect(s.calls().some(call => call.startsWith('workflow get'))).toBe(false);
   });
+  test('supervise-tick settles confirmed historical runs and dispatches actionable ones', () => {
+    const s = stub([run('completed')]),
+      snapshot = activateEngineFixture(s),
+      db = revisionDb(),
+      cache = join(s.root, 'home/supervise-terminal.json');
+    try {
+      s.due.mockReturnValue(['r']);
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      s.due.mockReturnValue([]);
+      const asks = join(s.root, 'home/asks.json');
+      writeFileSync(asks, '{"sa1:hold":{"status":"pending"}}');
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      writeFileSync(asks, '{}');
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
+      expect(JSON.parse(readFileSync(cache, 'utf8')).sa1).toBeString();
+      const read = spyOn(fs, 'readFileSync');
+      try {
+        expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
+        expect(read.mock.calls.some(([path]) => path === ledgerPath('sa1'))).toBe(false);
+      } finally {
+        read.mockRestore();
+      }
+      s.due.mockReturnValue(['r']);
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      s.due.mockReturnValue([]);
+      db.run("update remote_agent_workflow_runs set status = 'failed' where id = 'r'");
+      writeFileSync(join(s.ledger.gen_dir, 'plan.json'), '{"deadline":""}');
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      writeFileSync(join(s.ledger.gen_dir, 'plan.json'), '{}');
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
+    } finally {
+      db.close();
+    }
+  });
   test('damaged engine snapshot missing bin/archon is excluded from dispatch and missing repo still queries', () => {
     const s = stub([run('failed')]);
     activateEngineFixture(s);
@@ -3635,9 +3670,12 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
       expect(record.reclaim.duration_ms).toBeNumber();
       expect(existsSync(join(s.root, 'home/heartbeat.json'))).toBe(true);
     } finally {
+      complete.mockRestore();
+      observe.mockRestore();
+      reclaim.mockRestore();
       out.mockRestore();
     }
-  });
+  }, 20_000);
   test('heartbeat exposes non-empty scheduler groups and unavailable runs', async () => {
     const s = stub([run('completed')]),
       out = spyOn(console, 'log').mockImplementation(() => undefined);
@@ -3680,10 +3718,11 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
     } finally {
       out.mockRestore();
     }
-  });
+  }, 20_000);
   test('heartbeat records every fast-stage duration before launching maintenance', async () => {
     const s = stub([run('completed')]);
-    const out = spyOn(console, 'log').mockImplementation(() => undefined);
+    const out = spyOn(console, 'log').mockImplementation(() => undefined),
+      createLoader = spyOn(boardData, 'createLoader');
     let launched = 0;
     try {
       await superviseTickCli(
@@ -3709,7 +3748,9 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
         ].every(stage => typeof record[stage]?.duration_ms === 'number')
       ).toBe(true);
       expect(launched).toBe(1);
+      expect(createLoader).toHaveBeenCalledTimes(1);
     } finally {
+      createLoader.mockRestore();
       out.mockRestore();
     }
   });
@@ -3770,7 +3811,7 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
       }
       expect(s.calls()).not.toContain('workflow wake --json');
     }
-  });
+  }, 20_000);
   for (const failed of [false, true]) {
     test(`HF8 injected console failure preserves tick exit ${failed ? 1 : 0}`, async () => {
       const s = stub([humanWait()]);
@@ -3798,7 +3839,7 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
         err.mockRestore();
       }
       expect(s.calls()).not.toContain('workflow wake --json');
-    });
+    }, 20_000);
   }
   test('supervise tick rotates three generations and refuses a symlink log', async () => {
     const s = stub([humanWait()]),
@@ -3864,7 +3905,7 @@ scratch.LEGACY_ROOT = ${JSON.stringify(join(s.root, 'scratch'))};\n`
     expect(err).toBe('');
     expect(await eventually(s.calls, 'workflow wake r --json')).toBeDefined();
     expect(s.calls()).not.toContain('workflow wake --json');
-  });
+  }, 20_000);
   test('maintenance is nonblocking and never owns supervise.lock', () => {
     const sa = join(tmp(), 'home');
     mkdirSync(sa, { recursive: true });

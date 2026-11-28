@@ -450,15 +450,16 @@ export function applyCoordIntents(
 }
 
 /** Notification publishing shares the board's bounded, cached, parallel and timed loader. */
-export async function loadCurrentDecisions(): Promise<DecisionInbox> {
-  return (inboxPending ??= (async () => {
-    const { createLoader } = await import('./board/data');
-    inboxLoader ??= createLoader();
-    const inbox = decisionsFromSnapshot(await inboxLoader(DECISION_SCAN_LIMIT));
+export async function loadCurrentDecisions(loader?: typeof inboxLoader): Promise<DecisionInbox> {
+  const collect = async () => {
+    const load = loader ?? (inboxLoader ??= (await import('./board/data')).createLoader());
+    const inbox = decisionsFromSnapshot(await load(DECISION_SCAN_LIMIT));
     inbox.decisions.push(...coordinationDecisions(), ...failoverDecisions());
     inbox.decisions.sort((a, b) => a.id.localeCompare(b.id));
     return inbox;
-  })().finally(() => {
+  };
+  if (loader) return collect();
+  return (inboxPending ??= collect().finally(() => {
     inboxPending = undefined;
   }));
 }

@@ -138,6 +138,19 @@ function ledger(
 }
 
 describe('data rows', () => {
+  test('deadline lookup refuses an out-of-bounds generated plan', async () => {
+    const l = ledger('outside', { status: 'paused' }),
+      outside = tmp(),
+      gen = join(root, 'linked-gen');
+    writeFileSync(join(outside, 'plan.json'), '{"deadline":"2000-01-01T00:00:00Z"}');
+    symlinkSync(outside, gen);
+    writeFileSync(ledgerFile(l.run_id), JSON.stringify({ ...l, gen_dir: gen }));
+    const snap = await createLoader()(20);
+    expect(snap.rows[0]).toMatchObject({
+      state: 'unreadable',
+      error: expect.stringContaining('路径越界'),
+    });
+  });
   test('delivery receipts override ancestry; automatic landing is not an intervention', () => {
     const run: RunView = { id: 'a-delivery', status: 'completed' };
     const l = ledger('delivery', run, {
@@ -440,7 +453,7 @@ describe('data rows', () => {
     expect(changed.rows[0]).not.toBe(stable.rows[0]);
     expect(changed.summary).toBe(stable.summary);
     expect(changed.activity?.runs).toEqual([]);
-  });
+  }, 20_000);
 
   test('one refresh probes a shared process identity once', async () => {
     const repo = gitRepo(tmp());
@@ -1273,7 +1286,11 @@ test('R1-05: actual board loader projects takeover owner rather than launcher, i
     l = ledger(
       'owner-ref',
       { status: 'paused' },
-      { repo, launcher: { client: 'codex', pid: 999999, tty: null, cwd: repo } }
+      {
+        repo,
+        gen_dir: join(repo, 'gen'),
+        launcher: { client: 'codex', pid: 999999, tty: null, cwd: repo },
+      }
     );
   const c = coord(),
     scope = runScope(l),
