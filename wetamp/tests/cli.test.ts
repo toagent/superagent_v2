@@ -411,6 +411,7 @@ test('recent matching coded run requires adopt unless fresh is explicit', () => 
     p.base_ref = base;
     p.packages = [{ ...(p.packages as object[])[0], id: 'quick', title: 'card.md', notes: 'card' }];
   });
+  s.ledger.gen_dir = join(s.root, 'home', 'gen', 'sa1');
   mkdirSync(s.ledger.gen_dir, { recursive: true });
   writeFileSync(join(s.ledger.gen_dir, 'plan.json'), readFileSync(path));
   const now = Date.now();
@@ -438,7 +439,7 @@ test('sa base_ref follows the ledger chain into fresh run review wiring and reje
   const s = stub([]), repo = featureRepo(s.root), base = sh('git rev-parse HEAD', repo).trim();
   process.env.SUPERAGENT_WRITE_ROOTS = s.root;
   const prior = (id: string, base_ref: string): Ledger => {
-    const gen_dir = join(s.root, `gen-${id}`), ledger = { ...s.ledger, run_id: id, repo, branch: `sa/${id}`, gen_dir };
+    const gen_dir = join(s.root, 'home', 'gen', id), ledger = { ...s.ledger, run_id: id, repo, branch: `sa/${id}`, gen_dir };
     mkdirSync(gen_dir, { recursive: true });
     fixturePlan(gen_dir, repo, p => { p.base_ref = base_ref; });
     writeFileSync(ledgerPath(id), JSON.stringify(ledger));

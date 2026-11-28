@@ -1,5 +1,6 @@
-import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { expect, spyOn, test } from 'bun:test';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { gitRepo, tmp } from './helpers';
@@ -63,6 +64,28 @@ test('native authored n-choice owner preserves identifiers, labels, context and 
   expect(describeDecision(f.ledger, f.run, f.ownership)!.id).not.toBe(d.id);
   f.ownership.generation++;
   expect(describeDecision(f.ledger, f.run, f.ownership)!.id).not.toBe(d.id);
+});
+test('native signoff rejects an out-of-bounds generated plan before reading it', () => {
+  const { ledger, run, ownership, gate } = fixture();
+  gate.nodeId = 'human-m1';
+  const outside = tmp();
+  const outsidePlan = join(outside, 'plan.json');
+  const linkedGen = join(ledger.repo, 'linked-gen');
+  writeFileSync(outsidePlan, 'invalid JSON');
+  symlinkSync(outside, linkedGen);
+  const read = spyOn(fs, 'readFileSync');
+  try {
+    expect(describeDecision(ledger, run, ownership)).toBeDefined();
+    expect(() => describeDecision({ ...ledger, gen_dir: linkedGen }, run, ownership)).toThrow(
+      '路径越界'
+    );
+    const paths = read.mock.calls.map(([path]) => path);
+    expect(paths).toContain(fs.realpathSync(join(ledger.gen_dir, 'plan.json')));
+    expect(paths).not.toContain(join(linkedGen, 'plan.json'));
+    expect(paths).not.toContain(fs.realpathSync(outsidePlan));
+  } finally {
+    read.mockRestore();
+  }
 });
 test('COORD decision consequences name repository, finder, and ownership effects', () => {
   const root = tmp(),

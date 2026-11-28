@@ -62,14 +62,20 @@ export const EXIT_USAGE = 64;
 export const nodeLeaseNextAction = (runId: string): string =>
   `superagent wait ${runId}；或 superagent cancel ${runId} --reason operator`;
 
-export const planOf = (l: Ledger): Plan =>
-  JSON.parse(readFileSync(join(l.gen_dir, 'plan.json'), 'utf8')) as Plan;
+function readGeneratedPlan(l: Ledger): unknown {
+  const file = confined(l, join(l.gen_dir, 'plan.json'));
+  return file ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
+}
+
+export const planOf = (l: Ledger): Plan => {
+  const plan = readGeneratedPlan(l);
+  if (plan === undefined) throw new Error(`plan unavailable: ${join(l.gen_dir, 'plan.json')}`);
+  return plan as Plan;
+};
 
 /** 过了 plan 的绝对 deadline，签收节点与 land 都会拒绝、supervise-tick 会取消 run；approve 在此提前拒绝，不发无效 signal。 */
 export const pastDeadline = (l: Ledger, allowNoDeadline = false): boolean => {
-  const file = confined(l, join(l.gen_dir, 'plan.json'));
-  if (!file) return false;
-  const plan: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  const plan = readGeneratedPlan(l);
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return false;
   const deadline = 'deadline' in plan ? plan.deadline : undefined;
   return deadline === undefined

@@ -8,6 +8,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import * as fs from 'node:fs';
 import { basename, join } from 'node:path';
 import { hostname } from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -142,14 +143,24 @@ describe('data rows', () => {
     const l = ledger('outside', { status: 'paused' }),
       outside = tmp(),
       gen = join(root, 'linked-gen');
-    writeFileSync(join(outside, 'plan.json'), '{"deadline":"2000-01-01T00:00:00Z"}');
+    const outsidePlan = join(outside, 'plan.json');
+    writeFileSync(outsidePlan, '{"deadline":"2000-01-01T00:00:00Z"}');
     symlinkSync(outside, gen);
     writeFileSync(ledgerFile(l.run_id), JSON.stringify({ ...l, gen_dir: gen }));
-    const snap = await createLoader()(20);
-    expect(snap.rows[0]).toMatchObject({
-      state: 'unreadable',
-      error: expect.stringContaining('路径越界'),
-    });
+    const read = spyOn(fs, 'readFileSync');
+    try {
+      const snap = await createLoader()(20);
+      expect(snap.rows[0]).toMatchObject({
+        state: 'unreadable',
+        error: expect.stringContaining('路径越界'),
+      });
+      const paths = read.mock.calls.map(([path]) => path);
+      expect(paths).toContain(ledgerFile(l.run_id));
+      expect(paths).not.toContain(join(gen, 'plan.json'));
+      expect(paths).not.toContain(outsidePlan);
+    } finally {
+      read.mockRestore();
+    }
   });
   test('delivery receipts override ancestry; automatic landing is not an intervention', () => {
     const run: RunView = { id: 'a-delivery', status: 'completed' };
@@ -1412,7 +1423,10 @@ test('R1-1 loader and report retain unknown human needs and malformed asks, with
       approval: gate,
     },
   };
-  const l = ledger('human', run, { repo: gitRepo(tmp()) });
+  const l = ledger('human', run, {
+    repo: gitRepo(tmp()),
+    gen_dir: join(root, 'home', 'gen', 'human'),
+  });
   writeFileSync(join(l.gen_dir, 'plan.json'), JSON.stringify({ packages: [{ title: '测试' }] }));
   const asks = {
     'human:signoff': { status: 'pending' },
