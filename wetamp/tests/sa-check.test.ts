@@ -18,6 +18,7 @@ import type { CommandResult } from '../src/contract';
 import type { Check } from '../src/plan';
 import {
   budgetUsage,
+  netLinesFromNumstat,
   reviewRoundLimit,
   decide as rawDecide,
   disposition as rawDisposition,
@@ -2906,6 +2907,20 @@ describe('sa-check script', () => {
     });
     expect(r.out).toMatchObject({ ok: true, failed: [] });
     expect(readFileSync(join(r.art, 'verify-a.log'), 'utf8')).toContain('accepted');
+  });
+  test('net line budget exempts Java and Kotlin test paths and counts production classes', () => {
+    const testPaths = [
+      ...['integrationTest', 'functionalTest', 'testFixtures', 'androidTest'].map(
+        sourceSet => `app/src/${sourceSet}/java/Helper.java`
+      ),
+      'OrderIT.java',
+      'OrderTest.java',
+      'OrderTests.java',
+      'OrderTest.kt',
+    ];
+    const numstat = (paths: string[]) => paths.map(path => `10\t0\t${path}`).join('\0');
+    expect(netLinesFromNumstat(numstat(testPaths), [])).toBe(0);
+    expect(netLinesFromNumstat(numstat(['Contest.java', 'Latest.java']), [])).toBe(20);
   });
   test('accept: line budget excludes lock and generated files but keeps scope evidence', () => {
     const root = tmp(),

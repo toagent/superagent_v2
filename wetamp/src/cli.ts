@@ -1338,7 +1338,7 @@ function startRun(planPath: string, a: Args): number {
         release = admission.release;
         phase = 'preflight';
         const checked = Bun.spawnSync(
-          [process.execPath, join(WETAMP, 'src/preflight.ts'), plan.repo],
+          [process.execPath, join(WETAMP, 'src/preflight.ts'), plan.repo, plan.base_ref],
           {
             stdout: 'pipe',
             stderr: 'pipe',

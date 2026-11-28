@@ -497,6 +497,22 @@ test('P19 invariant: only verified regressions create deduped handoffs', () => {
 });
 
 // prettier-ignore
+test('verify shards include tests and scripts and exclude Orca host tests', () => {
+  const root = tmp(), wetamp = join(root, 'wetamp'), report = join(root, 'junit.xml');
+  for (const dir of ['tests', 'scripts', 'plugins/fixture'])
+    mkdirSync(join(wetamp, dir), { recursive: true });
+  writeFileSync(join(wetamp, 'scripts/heavy-slot.sh'), readFileSync(join(import.meta.dir, '../scripts/heavy-slot.sh')));
+  for (const dir of ['tests', 'scripts'])
+    writeFileSync(join(wetamp, dir, `${dir}.test.ts`), `import { test } from 'bun:test'; test('${dir} fixture', () => {});`);
+  writeFileSync(join(wetamp, 'plugins/fixture/worker.test.mjs'), "import 'orca/testing';");
+  process.env.SA_HEAVY_LOCK_FILE = join(root, 'heavy.lock');
+  expect(executeVerifyTests(root, ['--shard=1/1'], report, join(root, 'verify.log'), 10_000).exit).toBe(0);
+  const junit = readFileSync(report, 'utf8');
+  expect(junit).toContain('tests fixture');
+  expect(junit).toContain('scripts fixture');
+}, testTimeout(60_000));
+
+// prettier-ignore
 test('verify executor uses heavy slot and kills a timed-out test process', () => {
   const root = tmp(), wetamp = join(root, 'wetamp'), scripts = join(wetamp, 'scripts'), report = join(root, 'junit.xml'), log = join(root, 'verify.log');
   mkdirSync(scripts, { recursive: true }); writeFileSync(join(scripts, 'heavy-slot.sh'), readFileSync(join(import.meta.dir, '../scripts/heavy-slot.sh')));

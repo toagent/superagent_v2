@@ -1904,23 +1904,39 @@ export function generate(
     )} "$@"\n`
   );
   chmodSync(worker, 0o755);
-  const runConfig = YAML.stringify(
-    {
-      aliases: {
-        ...aliases,
-        ...(neonCoder
-          ? { '@sa-agy-coder': { provider: neonCoder.provider, model: neonCoder.model } }
-          : {}),
-        ...(gemini ? { '@sa-gemini-review': { provider: 'gemini', model: gemini } } : {}),
-      },
-      env: { SA_POLICY_PATH: join(dir, 'policy.json') },
-      assistants: { codex: { codexBinaryPath: worker } },
+  const runConfig = {
+    aliases: {
+      ...aliases,
+      ...(neonCoder
+        ? { '@sa-agy-coder': { provider: neonCoder.provider, model: neonCoder.model } }
+        : {}),
+      ...(gemini ? { '@sa-gemini-review': { provider: 'gemini', model: gemini } } : {}),
     },
-    {}
+    env: { SA_POLICY_PATH: join(dir, 'policy.json') },
+    assistants: { codex: { codexBinaryPath: worker } },
+  };
+  const repoConfigPath = join(plan.repo, '.archon', 'config.yaml');
+  const repoConfig = existsSync(repoConfigPath)
+    ? (Bun.YAML.parse(readFileSync(repoConfigPath, 'utf8')) as {
+        worktree?: { baseBranch?: string };
+      } | null)
+    : null;
+  const localBase =
+    !repoConfig?.worktree?.baseBranch?.trim() &&
+    Bun.spawnSync(['git', 'show-ref', '--verify', '--quiet', `refs/heads/${plan.base_ref}`], {
+      cwd: plan.repo,
+      stderr: 'pipe',
+      timeout: QUERY_TIMEOUT_MS,
+    }).exitCode === 0;
+  writeFileSync(config, YAML.stringify(runConfig, {}));
+  // Worktree settings are permitted in repository config only.
+  writeFileSync(
+    join(dir, '.archon', 'config.yaml'),
+    YAML.stringify(
+      { ...runConfig, ...(localBase ? { worktree: { baseBranch: plan.base_ref } } : {}) },
+      {}
+    )
   );
-  writeFileSync(config, runConfig);
-  // Validation resolves aliases from repo config; execution also pins this same content at run scope.
-  writeFileSync(join(dir, '.archon', 'config.yaml'), runConfig);
   git(dir, 'init', '-q');
   const files = [
     '.archon',

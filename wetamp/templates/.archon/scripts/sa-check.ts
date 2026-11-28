@@ -1195,6 +1195,8 @@ function isTestPath(path: string): boolean {
   const name = basename(path);
   return (
     /(?:^|\/)(?:tests|test|__tests__)\//.test(path) ||
+    /(?:^|\/)(?:integrationTest|functionalTest|testFixtures|androidTest)\//.test(path) ||
+    /(?:^|_|[a-z0-9])(?:Test|Tests|IT)\.(?:java|kt)$/.test(name) ||
     name.endsWith('_test.go') ||
     (name.endsWith('.py') &&
       (name.startsWith('test_') || name.endsWith('_test.py') || name === 'conftest.py')) ||

@@ -2520,6 +2520,7 @@ function checkGeneratedRepo(): void {
   Object.assign(process.env, env);
   install();
   const plan = loadPlan(fixturePlan(root, gitRepo(root)), [root]);
+  sh('git remote remove origin', plan.repo);
   plan.packages[0].requirements = [{ id: 'r', text: 'core exists', verified_by: [0] }];
   const g = generate(plan, 'gen-0001');
   expect(
@@ -2599,13 +2600,17 @@ function checkGeneratedRepo(): void {
   const config = Bun.YAML.parse(readFileSync(g.config, 'utf8')) as {
     assistants: { codex: { codexBinaryPath: string } };
   };
-  expect(readFileSync(join(g.dir, '.archon/config.yaml'), 'utf8')).toBe(
-    readFileSync(g.config, 'utf8')
-  );
+  expect(Bun.YAML.parse(readFileSync(join(g.dir, '.archon/config.yaml'), 'utf8'))).toEqual({
+    ...config,
+    worktree: { baseBranch: plan.base_ref },
+  });
+  expect(config).not.toHaveProperty('worktree');
   expect(config.assistants.codex.codexBinaryPath).toBe(join(g.dir, 'codex-worker'));
   expect(readFileSync(config.assistants.codex.codexBinaryPath, 'utf8')).toContain(
     join(g.dir, 'policy.json')
   );
+  fs.mkdirSync(join(plan.repo, '.archon'), { recursive: true });
+  fs.writeFileSync(join(plan.repo, '.archon/config.yaml'), 'worktree:\n  baseBranch: custom\n');
   const single = generate(
     { ...plan, mode: 'single:claude', packages: plan.packages.map(p => ({ ...p, risk: 'G0' })) },
     'gen-single'
@@ -2613,6 +2618,9 @@ function checkGeneratedRepo(): void {
   const singleConfig = Bun.YAML.parse(readFileSync(single.config, 'utf8')) as {
     aliases: Record<string, { provider: string }>;
   };
+  expect(Bun.YAML.parse(readFileSync(join(single.dir, '.archon/config.yaml'), 'utf8'))).toEqual(
+    singleConfig
+  );
   expect(singleConfig.aliases['@sa-coder'].provider).toBe('claude');
   expect(singleConfig.aliases['@sa-reviewer-G0'].provider).toBe('codex');
   const singleWorkflow = Bun.YAML.parse(

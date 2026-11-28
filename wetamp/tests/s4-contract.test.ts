@@ -138,6 +138,12 @@ test('E5 preflight refuses a repository without a detectable base and names work
   const root = tmp();
   sh(`git init -q -b '${e5.branch}'`, root);
   await expect(inspectBase(root)).rejects.toThrow(e5.fix);
+  await expect(inspectBase(root, e5.branch)).rejects.toThrow(e5.fix);
+  sh('git -c user.name=test -c user.email=test@example.com commit --allow-empty -qm init', root);
+  sh('git tag tag-only', root);
+  for (const ref of ['', 'missing', 'tag-only'])
+    await expect(inspectBase(root, ref)).rejects.toThrow(e5.fix);
+  await expect(inspectBase(root, e5.branch)).resolves.toBeUndefined();
   mkdirSync(join(root, '.archon'));
   writeFileSync(join(root, '.archon/config.yaml'), `worktree:\n  baseBranch: ${e5.branch}\n`);
   await expect(inspectBase(root)).resolves.toBeUndefined();

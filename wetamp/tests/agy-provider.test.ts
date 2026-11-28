@@ -481,9 +481,9 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
       message: { role: 'user', content: `${pack}.no-skills.md` },
     });
     const attempts = readPolicyAttempts(artifacts);
+    const candidates = tiers.routing.gemini?.code ?? tiers.routing.coder.models;
     expect(attempts.map(a => [a.node, a.provider, a.status])).toEqual([
-      [`code-${plan.packages[0].id}`, 'agy', 'failed'],
-      [`code-${plan.packages[0].id}`, 'agy', 'failed'],
+      ...candidates.map(() => [`code-${plan.packages[0].id}`, 'agy', 'failed']),
       [`repair-${plan.packages[0].id}`, 'agy', 'completed'],
     ]);
     const authors = readAuthorEvidence(
@@ -497,8 +497,7 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
       }
     );
     expect(authors.map(a => [a.model, a.strength])).toEqual([
-      [model, 'pinned'],
-      ['gemini-4-neon-%68igh', 'pinned'],
+      ...candidates.map(candidate => [candidate, 'pinned']),
       ['gemini-4-neon-xhigh', 'provider'],
     ]);
   } finally {
