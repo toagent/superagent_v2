@@ -3201,10 +3201,7 @@ export function superviseTick(mode: TickMode = {}):
           status = statuses?.get(ledger.archon_run_id);
         return [ledger, stat, snapshot, status] satisfies TickInput;
       });
-    const terminal = { ...cached };
-    const groups = scheduleTickGroups(inputs, cached, revisions, asks, due, terminal);
-    if (Object.keys(terminal).some(id => terminal[id] !== cached[id]))
-      saveTickCache(sa, cached, terminal);
+    const groups = scheduleTickGroups(inputs, cached, revisions, asks, due);
     scheduled = { ...groups, global: tick(sa, new Set(), true) };
   } finally {
     releaseOwner();
@@ -3268,50 +3265,53 @@ function saveTickCache(
     console.error(`supervise-tick cache write failed: ${(e as Error).message}`);
   }
 }
+function cachedErrorSettled(
+  cachedValue: string | undefined,
+  l: Ledger,
+  stat: TickStat,
+  revision: string | undefined,
+  status: RunView['status'] | undefined
+): boolean {
+  if (revision === undefined || !cachedValue?.startsWith('error:')) return false;
+  const signature = optional((): unknown => JSON.parse(cachedValue.slice('error:'.length)));
+  if (!Array.isArray(signature) || signature.length !== 2) return false;
+  const errorInput: unknown = signature[0];
+  const errorMessage: unknown = signature[1];
+  return (
+    errorInput === JSON.stringify([l.run_id, stat.mtimeMs, stat.size, revision]) &&
+    typeof errorMessage === 'string' &&
+    (status === 'completed' ||
+      status === 'cancelled' ||
+      (status === 'failed' && optional(() => pastDeadline(l, true)) === true)) &&
+    (!errorMessage.includes('run repository unavailable') || !existsSync(l.repo))
+  );
+}
 export const settledInTick = (
-  [l, stat]: TickInput,
+  [l, stat, , status]: TickInput,
   revision: string | undefined,
   cache: Record<string, string>,
   asks: Asks | undefined,
   due?: Set<string>
 ): boolean =>
-  !!revision &&
-  cache[l.run_id] === tickFingerprint(l.archon_run_id, stat, revision) &&
   !hasUnresolvedAsk(l.run_id, asks) &&
   due !== undefined &&
-  !due.has(l.archon_run_id);
+  !due.has(l.archon_run_id) &&
+  ((!!revision && cache[l.run_id] === tickFingerprint(l.archon_run_id, stat, revision)) ||
+    cachedErrorSettled(cache[l.run_id], l, stat, revision, status));
 export function scheduleTickGroups(
   inputs: TickInput[],
   cache: Record<string, string>,
   revisions: Map<string, string> | null,
   asks: Asks | undefined,
-  due: Set<string> | undefined,
-  terminal?: Record<string, string>
+  due: Set<string> | undefined
 ) {
   const grouped = new Map<string, string[]>(),
     unavailable: string[] = [];
   for (const input of inputs) {
-    const [ledger, stat, snapshot, status] = input;
-    const hasAsk = hasUnresolvedAsk(ledger.run_id, asks);
-    if (ledger.rejected === ledger.archon_run_id && !hasAsk) continue;
-    const fingerprint = tickFingerprint(
-      ledger.archon_run_id,
-      stat,
-      revisions?.get(ledger.archon_run_id)
-    );
-    if (
-      fingerprint &&
-      !hasAsk &&
-      due &&
-      !due.has(ledger.archon_run_id) &&
-      (cache[ledger.run_id] === fingerprint ||
-        status === 'completed' ||
-        status === 'cancelled' ||
-        (status === 'failed' && optional(() => pastDeadline(ledger, true)) === true))
-    ) {
-      if (terminal) terminal[ledger.run_id] = fingerprint;
+    const [ledger, , snapshot, status] = input;
+    if (ledger.rejected === ledger.archon_run_id && !hasUnresolvedAsk(ledger.run_id, asks))
       continue;
-    }
+    if (settledInTick(input, revisions?.get(ledger.archon_run_id), cache, asks, due)) continue;
     if (snapshot) grouped.set(snapshot, [...(grouped.get(snapshot) ?? []), ledger.run_id]);
     else if (!['completed', 'cancelled'].includes(status ?? 'unknown'))
       unavailable.push(ledger.run_id);

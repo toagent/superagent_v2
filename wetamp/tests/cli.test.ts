@@ -3531,8 +3531,10 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
       writeFileSync(asks, '{"sa1:hold":{"status":"pending"}}');
       expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
       writeFileSync(asks, '{}');
-      expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
-      expect(JSON.parse(readFileSync(cache, 'utf8')).sa1).toBeString();
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      const execute = () => cliMod.superviseTick({ noGlobal: true, runs: ['sa1'] });
+      execute();
+      expect(JSON.parse(readFileSync(cache, 'utf8')).sa1).toStartWith('[');
       const read = spyOn(fs, 'readFileSync');
       try {
         expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
@@ -3543,10 +3545,22 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
       s.due.mockReturnValue(['r']);
       expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
       s.due.mockReturnValue([]);
-      db.run("update remote_agent_workflow_runs set status = 'failed' where id = 'r'");
-      writeFileSync(join(s.ledger.gen_dir, 'plan.json'), '{"deadline":""}');
+      const repo = join(tmp(), 'deleted-repo'),
+        gen = join(s.root, 'home');
+      writeFileSync(ledgerPath('sa1'), JSON.stringify({ ...s.ledger, repo, gen_dir: gen }));
+      expect(execute()).toMatchObject({
+        actions: [{ error: 'coord: run repository unavailable' }],
+      });
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
+      symlinkSync(s.root, repo);
       expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
-      writeFileSync(join(s.ledger.gen_dir, 'plan.json'), '{}');
+      unlinkSync(repo);
+      db.run("update remote_agent_workflow_runs set status = 'failed' where id = 'r'");
+      execute();
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      writeFileSync(join(gen, 'plan.json'), '{"deadline":""}');
+      expect(cliMod.superviseTick()).toMatchObject({ groups: [{ snapshot, runs: ['sa1'] }] });
+      writeFileSync(join(gen, 'plan.json'), '{}');
       expect(cliMod.superviseTick()).toMatchObject({ groups: [] });
     } finally {
       db.close();

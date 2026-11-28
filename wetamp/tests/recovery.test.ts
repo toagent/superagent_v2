@@ -51,7 +51,7 @@ test('recover refuses a deleted working_path before admission or launch', () => 
   const output = spyOn(console, 'log').mockImplementation(() => {});
   try {
     // prettier-ignore
-    const ledger: Ledger = { run_id: 'operator', archon_run_id: 'old', repo, branch: 'sa/operator', workflow: 'sa-operator', workflow_hash: engineHash(), engine_hash: engineHash(), gen_dir: join(root, 'gen'), plan: '', console: 'codex', started_at: '', log: '', transcript: '', controller: coordination.coord().claim(coordination.repoScope(repo), coordination.caller()).controller };
+    const ledger: Ledger = { run_id: 'operator', archon_run_id: 'old', repo, branch: 'sa/operator', workflow: 'sa-operator', workflow_hash: engineHash(), engine_hash: engineHash(), gen_dir: join(home, 'gen'), plan: '', console: 'codex', started_at: '', log: '', transcript: '', controller: coordination.coord().claim(coordination.repoScope(repo), coordination.caller()).controller };
     writeFileSync(join(home, 'runs/operator.json'), JSON.stringify(ledger));
     expect(main(['recover', 'operator'])).toBe(1);
     // prettier-ignore
@@ -96,10 +96,11 @@ test('explicit recover archives a failed launch only with a local offline owner'
       .coord()
       .claim(coordination.repoScope(repo), coordination.caller()).controller;
     // prettier-ignore
-    const ledger = { run_id: 'operator', archon_run_id: 'old', repo, gen_dir: root, branch: 'sa/operator',
+    const ledger = { run_id: 'operator', archon_run_id: 'old', repo, gen_dir: join(home, 'gen'), branch: 'sa/operator',
       workflow: 'sa-operator', engine_hash: engineHash(), started_at: '', controller };
     writeFileSync(join(home, 'runs/operator.json'), JSON.stringify(ledger));
-    writeFileSync(join(root, 'plan.json'), JSON.stringify({ packages: [] }));
+    mkdirSync(ledger.gen_dir, { recursive: true });
+    writeFileSync(join(ledger.gen_dir, 'plan.json'), JSON.stringify({ packages: [] }));
     // prettier-ignore
     const claim = () => writeFileSync(journal, JSON.stringify({
       token: 'failed-launch', owner: run.metadata.execution_owner, started_at: null,
@@ -149,7 +150,7 @@ test('recover resumes when working_path was not recorded', () => {
   const output = spyOn(console, 'log').mockImplementation(() => {});
   try {
     // prettier-ignore
-    const ledger: Ledger = { run_id: 'operator', archon_run_id: 'old', repo, branch: 'sa/operator', workflow: 'sa-operator', workflow_hash: engineHash(), engine_hash: engineHash(), gen_dir: join(root, 'gen'), plan: '', console: 'codex', started_at: '', log: '', transcript: '', controller: coordination.coord().claim(coordination.repoScope(repo), coordination.caller()).controller };
+    const ledger: Ledger = { run_id: 'operator', archon_run_id: 'old', repo, branch: 'sa/operator', workflow: 'sa-operator', workflow_hash: engineHash(), engine_hash: engineHash(), gen_dir: join(home, 'gen'), plan: '', console: 'codex', started_at: '', log: '', transcript: '', controller: coordination.coord().claim(coordination.repoScope(repo), coordination.caller()).controller };
     writeFileSync(join(home, 'runs/operator.json'), JSON.stringify(ledger));
     expect(main(['recover', 'operator'])).toBe(0);
     expect(JSON.parse(output.mock.calls.at(-1)?.[0] ?? '{}')).toMatchObject({ ok: true });
@@ -205,7 +206,7 @@ test.each([false, true])(
         workflow: 'sa-operator',
         workflow_hash: engineHash(),
         engine_hash: engineHash(),
-        gen_dir: join(root, 'gen'),
+        gen_dir: join(home, 'gen'),
         plan: '',
         console: 'codex',
         started_at: '',

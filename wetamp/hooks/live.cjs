@@ -75,8 +75,16 @@ function inspectPid(pid) {
   }
   return row;
 }
+function canonicalCwd(cwd) {
+  try {
+    return fs.realpathSync(cwd);
+  } catch {
+    return path.resolve(cwd);
+  }
+}
+
 // Only identity metadata is returned; absent/ambiguous heartbeat identity stays absent.
-function launcher(home, env = process.env) {
+function launcher(home, env = process.env, procCwd = process.cwd()) {
   try {
     const who = owner(true);
     if (!who) return undefined;
@@ -92,17 +100,34 @@ function launcher(home, env = process.env) {
         : [];
     if (cli.kind === 'agy' && env.ORCA_AGENT_SESSION_ID)
       beats = beats.filter(b => b.orca_session_id === env.ORCA_AGENT_SESSION_ID);
+    let cwdMatched = false;
+    if (cli.kind === 'agy' && str(procCwd)) {
+      const target = canonicalCwd(procCwd);
+      const matches = beats
+        .filter(b => str(b.cwd))
+        .map(b => ({ beat: b, cwd: canonicalCwd(b.cwd) }))
+        .filter(({ cwd }) =>
+          target === cwd || target.startsWith(cwd.endsWith(path.sep) ? cwd : cwd + path.sep)
+        )
+        .sort((a, b) => b.cwd.length - a.cwd.length);
+      if (matches.length) {
+        beats = matches.filter(m => m.cwd === matches[0].cwd).map(m => m.beat);
+        cwdMatched = true;
+      }
+    }
     // Shared app-server processes retain old sessions; prefer current activity over stale history.
     const fresh = beats.filter(b => Date.now() - Date.parse(b.at) < identity.FRESH_MS);
     if (fresh.length) beats = fresh;
     beats.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-    const out = spawnSync('lsof', ['-a', '-p', String(who.pid), '-d', 'cwd', '-Fn'], {
-      encoding: 'utf8',
-      timeout: 1000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    const out = cwdMatched
+      ? undefined
+      : spawnSync('lsof', ['-a', '-p', String(who.pid), '-d', 'cwd', '-Fn'], {
+          encoding: 'utf8',
+          timeout: 1000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
     const cwd =
-      out.stdout
+      out?.stdout
         ?.split('\n')
         .find(l => l.startsWith('n'))
         ?.slice(1) || str(beats[0]?.cwd);

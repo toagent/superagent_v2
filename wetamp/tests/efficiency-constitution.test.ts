@@ -99,7 +99,12 @@ describe('EFFICIENCY_CONSTITUTION', () => {
   });
 
   test('① classify/holdOf preserves explicit waits and plan-scoped human signoff', () => {
-    const ledger = { plan: planPath, gen_dir: root, started_at: '2026-10-14T00:00:00Z' } as Ledger;
+    const ledger = {
+      repo: root,
+      plan: planPath,
+      gen_dir: root,
+      started_at: '2026-10-14T00:00:00Z',
+    } as Ledger;
     const cases: { run: RunView; state: string; hold: Hold }[] = [
       { run: { id: 'fixture', status: 'paused', nodes: [] }, state: 'held:paused', hold: 'paused' },
       {
@@ -171,7 +176,12 @@ describe('EFFICIENCY_CONSTITUTION', () => {
         },
       ],
     } as unknown as RunView;
-    const ledger = { plan: planPath, gen_dir: root, started_at: '2026-10-14T00:00:00Z' } as Ledger;
+    const ledger = {
+      repo: root,
+      plan: planPath,
+      gen_dir: root,
+      started_at: '2026-10-14T00:00:00Z',
+    } as Ledger;
     const classified = classify(run);
     const held = classifyRun(ledger, run);
     expect(held).toMatchObject({ state: 'held:gate', node: 'code-core' });

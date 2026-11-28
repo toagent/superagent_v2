@@ -334,6 +334,32 @@ test('agy hooks record terminal and ACP identities, scratch and intake only for 
   }
 }, 30_000);
 
+test('agy ACP launcher selects the deepest caller workspace over newer heartbeats', () => {
+  const home = tmp(),
+    server = join(home, 'agy_acp_server.par');
+  const script = `
+    const fs = require('node:fs');
+    const [live, home] = process.argv.slice(2), dir = home + '/live';
+    const { start } = require(require('node:path').join(live, '../identity.cjs')).inspect(process.pid);
+    fs.mkdirSync(dir);
+    for (const [id, cwd, age] of [['alpha', '/w/alpha', 0], ['parent', '/w', 0], ['beta', '/w/beta', 1000]])
+      fs.writeFileSync(dir + '/' + id + '.json', JSON.stringify({
+        client: 'agy', pid: process.pid, pid_start: start, host: require('node:os').hostname(), session_id: id, cwd,
+        orca_session_id: 'shared', at: new Date(Date.now() - age).toISOString(),
+      }));
+    process.stdout.write(require('node:child_process').execFileSync(process.execPath, ['-e',
+      'console.log(JSON.stringify(require(process.argv[1]).launcher(process.argv[2], process.env, "/w/beta/sub")))',
+      live, home]));
+  `;
+  writeFileSync(server, script);
+  const probe = Bun.spawnSync(['node', server, join(HOOKS, 'live.cjs'), home], {
+    cwd: home,
+    env: { ...baseEnv, ORCA_AGENT_SESSION_ID: 'shared' },
+  });
+  expect(probe.exitCode).toBe(0);
+  expect(JSON.parse(probe.stdout.toString())).toMatchObject({ session_id: 'beta', cwd: '/w/beta' });
+});
+
 test('Neon 换会话提醒按会话节流并保留原护栏判定', () => {
   const home = tmp();
   const env = {

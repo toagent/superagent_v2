@@ -40,7 +40,7 @@ function setup(
     state: { status: RunView['status']; repo: string } = { status: 'failed', repo };
   change(next, state);
   const nextPath = join(root, 'next.json'),
-    gen = join(root, 'old-gen');
+    gen = join(home, 'gen', 'old-sa');
   writeFileSync(oldPath, JSON.stringify(old));
   writeFileSync(nextPath, JSON.stringify(next));
   mkdirSync(join(gen, 'hints'), { recursive: true });
