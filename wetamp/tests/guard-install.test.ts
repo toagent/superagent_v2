@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { WETAMP } from '../src/config';
 import { installMode } from '../src/install-mode';
 import { testTimeout } from '@archon/paths/test-utils';
-import { mergeHooks } from '../src/install-hooks';
+import { agyGuardCommand, mergeHooks } from '../src/install-hooks';
 import { hookFixtureEnv, tmp } from './helpers';
 const state = createRequire(import.meta.url)('../hooks/hook-state.cjs') as {
   withLock: <T>(file: string, fn: () => T) => T;
@@ -128,10 +128,15 @@ test('installer leaves existing OpenCode files alone and manages agy idempotentl
   expect(existsSync(agy)).toBe(false);
   expect(existsSync(chat)).toBe(false);
   expect(install(['--only', 'agy']).exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(agy, 'utf8')).superagent).toHaveProperty('PreToolUse');
+  const handler = { type: 'command', command: agyGuardCommand(), timeout: 30 };
   const managed = {
-    superagent: JSON.parse(readFileSync(agy, 'utf8')).superagent,
+    superagent: {
+      PreToolUse: [{ matcher: '*', hooks: [handler] }],
+      PreInvocation: [handler],
+      Stop: [handler],
+    },
   };
+  expect(JSON.parse(readFileSync(agy, 'utf8'))).toEqual(managed);
   expect(JSON.parse(readFileSync(chat, 'utf8'))).toEqual(managed);
   const installedChat = JSON.stringify({ ...otherGroup, ...managed });
   writeFileSync(chat, installedChat);

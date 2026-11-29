@@ -271,7 +271,11 @@ function renderAgy(raw: string, purge: boolean): string {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc))
     throw new Error('agy hooks.json 必须是 JSON 对象');
   const handler = { type: 'command', command: agyGuardCommand(), timeout: 30 };
-  const managed = { PreToolUse: [{ matcher: '*', hooks: [handler] }], PreInvocation: [handler] };
+  const managed = {
+    PreToolUse: [{ matcher: '*', hooks: [handler] }],
+    PreInvocation: [handler],
+    Stop: [handler],
+  };
   if (JSON.stringify(doc.superagent) === JSON.stringify(purge ? undefined : managed)) return raw;
   if (purge) delete doc.superagent;
   else doc.superagent = managed;

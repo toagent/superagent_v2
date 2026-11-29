@@ -387,6 +387,11 @@ function agyReadReason(file, cwd, env) {
   return '无法完成文件秘密扫描';
 }
 const isAcpToolUse = payload => payload?.hookEventName === undefined && Boolean(payload?.toolCall);
+const isAcpStop = payload =>
+  payload?.hookEventName === undefined && !isAcpToolUse(payload) &&
+  ['terminationReason', 'executionNum', 'continuationActive', 'continuation_active'].some(
+    key => payload?.[key] !== undefined
+  );
 const agyCwd = (payload, acp) =>
   !acp && typeof payload?.cwd === 'string' && path.isAbsolute(payload.cwd) ? payload.cwd : process.cwd();
 const agyWorkdir = (cwd, input) =>
@@ -548,12 +553,16 @@ if (require.main === module)
       if (!['claude', 'codex', 'agy'].includes(client)) throw new Error('usage: guard.cjs claude|codex|agy');
       payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       if (client === 'agy') {
-        const env = process.env, acpTool = isAcpToolUse(payload);
+        const env = process.env, acpTool = isAcpToolUse(payload), acpStop = isAcpStop(payload);
         const neon = {
           session_id: payload?.conversationId,
           transcript_path: payload?.transcriptPath,
-          hook_event_name: payload?.hookEventName ?? (acpTool ? 'PreToolUse' : 'PreInvocation'),
-          cwd: agyCwd(payload, acpTool),
+          hook_event_name: payload?.hookEventName ??
+            (acpTool ? 'PreToolUse' : acpStop ? 'Stop' : 'PreInvocation'),
+          // agy 1.5.20 can leave continuationActive false on the continued execution.
+          stop_hook_active: Boolean(payload?.continuationActive || payload?.continuation_active ||
+            (Number.isInteger(payload?.executionNum) && payload.executionNum > 0)),
+          cwd: agyCwd(payload, acpTool || acpStop),
           model: payload?.modelName,
           tool_name: payload?.toolCall?.name,
           tool_input: payload?.toolCall?.args || {},
@@ -565,11 +574,28 @@ if (require.main === module)
             sessionRole({ ...payload, cwd: neon.cwd }, client) === 'commander';
           if (commander) {
             heartbeat = require('./live.cjs').beat(client, neon, () => 'commander');
-            if (heartbeat?.first) require('./heartbeat-panel.cjs').ensurePanel(neon);
+            if (heartbeat?.first || neon.hook_event_name === 'Stop')
+              require('./heartbeat-panel.cjs').ensurePanel(neon);
             if (heartbeat?.reconnected) renewClaim(neon, client, process.env);
           }
-        } catch {}
+        } catch (error) {
+          if (neon.hook_event_name === 'Stop') throw error;
+        }
         const context = require('./context-advisory.cjs');
+        if (neon.hook_event_name === 'Stop') {
+          const termination = payload?.terminationReason;
+          const handoff = commander && context.rolloverNotice(neon, client, env);
+          const gated = commander && !handoff &&
+            (!termination || termination === 'NO_TOOL_CALL' || termination === 'TERMINAL_STEP_TYPE')
+            ? stopGate.gate(neon, client, { rootPid: heartbeat?.record?.pid ?? undefined })
+            : null;
+          if (gated?.systemMessage) process.stderr.write(gated.systemMessage + '\n');
+          const result = gated?.decision === 'block' && gated.reason
+            ? { decision: 'continue', reason: gated.reason }
+            : { decision: '' };
+          process.stdout.write(JSON.stringify(result) + '\n');
+          return;
+        }
         let input;
         const latestInput = () => input ??= context.latestAgyInput(neon.transcript_path) ?? {};
         let result = await decideAgy(payload, env, latestInput);
@@ -645,7 +671,9 @@ if (require.main === module)
       const systemMessage = 'SUPERAGENT advisory：护栏内部异常，本次已放行。';
       if (client === 'agy') {
         process.stderr.write(systemMessage + '\n');
-        if (isAcpToolUse(payload) || payload?.hookEventName === 'PreToolUse')
+        if (payload?.hookEventName === 'Stop' || isAcpStop(payload))
+          process.stdout.write(JSON.stringify({ decision: '' }) + '\n');
+        else if (isAcpToolUse(payload) || payload?.hookEventName === 'PreToolUse')
           process.stdout.write(JSON.stringify({ decision: 'allow' }) + '\n');
       } else process.stdout.write(JSON.stringify({ systemMessage }) + '\n');
     }

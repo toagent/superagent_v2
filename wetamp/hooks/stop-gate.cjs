@@ -27,30 +27,31 @@ function neonWaiting(payload) {
 }
 function waiterGate(payload, client, deps = {}) {
   const neon = client === 'agy';
-  if (payload.hook_event_name !== (neon ? 'PreToolUse' : 'Stop') ||
-      (!neon && client !== 'claude') || deps.derived) return null;
+  const neonTool = neon && payload.hook_event_name === 'PreToolUse';
+  const stop = (neon || client === 'claude') && payload.hook_event_name === 'Stop';
+  if ((!neonTool && !stop) || deps.derived) return null;
   const instruction = neon ? '请前台运行' : '请在后台运行', timeout = neon ? 3000 : 7000;
   try {
     if (!payload.session_id) throw new Error('缺少 session_id');
-    const waiting = neon ? neonWaiting(payload) : null;
+    const waiting = neon && !(deps.responsibilities && deps.runs && deps.asks)
+      ? neonWaiting(payload) : null;
     // prettier-ignore
-    const responsibilities = waiting ? (waiting.responsibilities ?? []) : deps.responsibilities
-      ? deps.responsibilities(payload.session_id)
+    const responsibilities = deps.responsibilities ? deps.responsibilities(payload.session_id)
+      : waiting ? (waiting.responsibilities ?? [])
       : JSON.parse(spawnSync('bun', [path.join(__dirname, '../src/resume-card.ts'), 'responsibilities'], { input: JSON.stringify(payload), encoding: 'utf8', env: childEnv(), timeout: 10000 }).stdout);
-    const duty = !neon && responsibilities.length
+    const duty = stop && responsibilities.length
       ? `SUPERAGENT：需要处理 ${responsibilities.length} 项：\n${responsibilities.map(item => `${item.id} ${item.waiting_for} → ${item.next}`).join('\n')}`
       : null;
     const output = (...reasons) => {
       const notices = reasons.filter(Boolean);
-      if (neon) return { responsibilities, notices };
+      if (neonTool) return { responsibilities, notices };
       const [reason] = notices;
       if (!reason) return null;
       return payload.stop_hook_active ? { systemMessage: reason } : { decision: 'block', reason };
     };
     if (duty) return output(duty);
-    if (neon && deps.remediatesWait) return output();
-    const runs = waiting ? (waiting.runs ?? []) : deps.runs
-      ? deps.runs(payload.session_id)
+    if (neonTool && deps.remediatesWait) return output();
+    const runs = deps.runs ? deps.runs(payload.session_id) : waiting ? (waiting.runs ?? [])
       : JSON.parse(
           spawnSync('bun', [path.join(__dirname, '../src/resume-card.ts'), 'waiting-runs'], {
             input: JSON.stringify(payload),
@@ -60,8 +61,7 @@ function waiterGate(payload, client, deps = {}) {
           }).stdout
         );
     const active = runs.filter(run => run.status === 'running' || run.status === 'pending');
-    const asks = waiting ? (waiting.asks ?? []) : deps.asks
-      ? deps.asks(payload.session_id)
+    const asks = deps.asks ? deps.asks(payload.session_id) : waiting ? (waiting.asks ?? [])
       : JSON.parse(
           spawnSync('bun', [path.join(__dirname, '../src/resume-card.ts'), 'waiting-asks'], {
             input: JSON.stringify(payload),
@@ -109,7 +109,7 @@ function waiterGate(payload, client, deps = {}) {
     const askNotice = ask
       ? `SUPERAGENT：问询 ${ask.id.slice(0, 8)}（${ask.title}）尚未答复，${instruction}：superagent inbox --wait --timeout ${timeout}`
       : null;
-    if (askNotice && !neon) return output(askNotice);
+    if (askNotice && stop) return output(askNotice);
     const missing = active.filter(run => !waited.has(String(run.run_id)));
     const runNotice = missing.length
       ? `SUPERAGENT：${instruction}以下缺失的等待进程：\n${missing.map(run => `superagent wait ${run.run_id} --timeout ${timeout}`).join('\n')}`

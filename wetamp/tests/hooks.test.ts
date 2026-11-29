@@ -479,6 +479,31 @@ test('Neon 通知交接与缺失等待，同一内容只提示一次', () => {
   );
   db.close();
   const wait = 'superagent wait run-wait --timeout 3000';
+  const stop = (payload: object, overrides: Record<string, string> = {}) =>
+    run(
+      'guard.cjs',
+      'agy',
+      { conversationId: session, ...payload },
+      { ...env, ...overrides },
+      HOOKS,
+      0,
+      home
+    );
+  const allowStop = { decision: '' };
+  expect(stop({ hookEventName: 'Stop' })).toEqual({
+    decision: 'continue',
+    reason: expect.stringContaining(wait),
+  });
+  for (const payload of [
+    { terminationReason: 'ERROR' },
+    { continuationActive: true },
+    { continuation_active: true },
+    { continuationActive: false, executionNum: 1 },
+    { executionNum: 0, conversationId: '' },
+  ])
+    expect(stop(payload)).toEqual(allowStop);
+  expect(stop({ invocationNum: 1 })).toEqual({});
+  expect(stop({ hookEventName: 'Stop' }, { SUPERAGENT_ROLE: 'general' })).toEqual(allowStop);
   expect(call(wait)).toEqual({ decision: 'allow' });
   expect(call(`echo '${wait}'`)?.reason).toContain(wait);
   expect(call()).toEqual({ decision: 'allow' });
@@ -499,9 +524,25 @@ test('Neon 通知交接与缺失等待，同一内容只提示一次', () => {
     })
   );
   const inboxWait = 'superagent inbox --wait --timeout 3000';
+  expect(stop({ terminationReason: 'NO_TOOL_CALL', executionNum: 0 })).toEqual({
+    decision: 'continue',
+    reason: expect.stringContaining(inboxWait),
+  });
+  const rollovers = join(home, 'coord/rollovers');
+  mkdirSync(rollovers, { recursive: true });
+  writeFileSync(
+    join(rollovers, 'accepted.json'),
+    JSON.stringify({ state: 'accepted', from: owner })
+  );
+  expect(stop({ terminationReason: 'TERMINAL_STEP_TYPE' })).toEqual(allowStop);
+  writeFileSync(join(rollovers, 'accepted.json'), '{}');
   const duty = { id: 'fixture-duty', kind: 'ask', waiting_for: '待处理', next: '继续' };
   const marshals = [{ owner, waiting: [duty] }];
   writeFileSync(join(home, 'heartbeat.json'), JSON.stringify({ marshals }));
+  expect(stop({ terminationReason: '' })).toEqual({
+    decision: 'continue',
+    reason: 'SUPERAGENT：需要处理 1 项：\nfixture-duty 待处理 → 继续',
+  });
   expect(call(inboxWait)).toEqual({
     decision: 'deny',
     reason: expect.stringContaining('需要处理 1 项：fixture-duty'),
@@ -1150,7 +1191,7 @@ describe('guard.cjs', () => {
       payload = { hook_event_name: 'Stop', session_id: 's', cwd: gitRepo(tmp()) };
     writeFileSync(
       join(hooks, 'heartbeat-panel.cjs'),
-      `'use strict';const fs=require('node:fs');module.exports={ensurePanel(p,e){fs.appendFileSync(e.PANEL_CALLS,JSON.stringify(p)+'\\n');return true}};\n`
+      `'use strict';const fs=require('node:fs');module.exports={ensurePanel(p,e=process.env){fs.appendFileSync(e.PANEL_CALLS,JSON.stringify(p)+'\\n');return true}};\n`
     );
     const commander = run('guard.cjs', 'codex', payload, { PANEL_CALLS: calls }, hooks);
     expect(commander?.systemMessage).toContain('G-3 advisory');
@@ -1159,6 +1200,23 @@ describe('guard.cjs', () => {
       run('guard.cjs', 'codex', payload, { PANEL_CALLS: calls, SUPERAGENT_ROLE: 'general' }, hooks)
     ).toBeNull();
     expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(1);
+    writeFileSync(join(hooks, 'context-advisory.cjs'), 'throw new Error("fixture failure");');
+    for (const event of [{ hookEventName: 'Stop' }, { executionNum: 0 }]) {
+      expect(
+        run(
+          'guard.cjs',
+          'agy',
+          { conversationId: 'agy-s', ...event },
+          {
+            HOME: payload.cwd,
+            SUPERAGENT_HOME: payload.cwd,
+            PANEL_CALLS: calls,
+          },
+          hooks
+        )
+      ).toEqual({ decision: '' });
+    }
+    expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(3);
   }, 30_000);
 
   test('multi-run wait and waiting asks: commander Stop recognizes active waiters', () => {
@@ -1196,6 +1254,21 @@ describe('guard.cjs', () => {
       })
     ).toBeNull();
     expect(check({ runs: () => [], asks: () => [], processes: () => '10 1 claude' })).toBeNull();
+    const agy = (processes: () => string) =>
+      gate(payload, 'agy', {
+        responsibilities: () => [],
+        runs,
+        asks: () => [],
+        processes,
+        rootPid: 10,
+      });
+    const siblingWaiter =
+      '10 1 agy\n11 10 sh -c stop-hook\n12 10 sh -c waiting\n13 12 bun cli.ts wait run-a run-b';
+    expect(agy(() => siblingWaiter)).toBeNull();
+    expect(agy(() => siblingWaiter.replace('12 10', '12 1'))?.reason).toContain(
+      'superagent wait run-b --timeout 3000'
+    );
+    expect(agy(() => '')?.systemMessage).toContain('进程表为空');
     expect(
       check({
         responsibilities: () => [
