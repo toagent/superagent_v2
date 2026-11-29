@@ -574,10 +574,46 @@ test('Neon 微改计量通过后持久化，提示和重试不重复计数', () 
 
 test('Neon 子代理任务超出派单上下文预算时提示一次', () => {
   const { call } = agyFixture();
-  const input = { Prompt: 'x'.repeat(20_000) };
+  const input = { TypeName: 'research', Prompt: 'x'.repeat(20_000) };
   expect(call('invoke_subagent', input)?.reason).toContain('G-2: Prompt 超过');
   expect(call('invoke_subagent', input)).toEqual({ decision: 'allow' });
 });
+
+test('agy 子代理白名单适用于终端和 ACP，派生会话优先拒绝嵌套委派', () => {
+  const { home } = agyFixture();
+  const env = { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' };
+  for (const hookEventName of ['PreToolUse', undefined]) {
+    const call = (TypeName: unknown, SUPERAGENT_ROLE = '') => {
+      const toolCall = { name: 'invoke_subagent', args: { TypeName } };
+      return run('guard.cjs', 'agy', { hookEventName, toolCall }, { ...env, SUPERAGENT_ROLE });
+    };
+    for (const name of [' ReSeaRCH ', 'BROWSER']) expect(call(name)?.decision).toBe('allow');
+    expect(call(' SELF ')?.reason).toContain('禁止用 self');
+    for (const name of ['custom', undefined, null, ' '])
+      expect(call(name)?.reason).toContain('自定义子代理按 4 倍额度计费');
+    for (const name of ['research', 'custom', 'self'])
+      expect(call(name, 'general')?.reason).toContain('嵌套委派子代理');
+  }
+});
+
+test('三端终端仅拒绝 agy 或 anti 的自定义 Agent 参数', () => {
+  const { home, call } = agyFixture();
+  const env = { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' };
+  // prettier-ignore
+  const denied = ['agy --agent x', '~/.local/bin/agy --agent=x', 'env ~/.wetamp/jail/bin/agy --agent=', 'echo ok && anti --agent x'];
+  // prettier-ignore
+  const allowed = ['agy agents', 'agy acp', 'agy --prompt=--agent', 'orca agent launch --agent antigravity',
+    'superagent run --agent x', 'echo "agy --agent x"', 'grep -- --agent'];
+  for (const client of ['claude', 'codex', 'agy']) {
+    const check = (CommandLine: string) => {
+      if (client === 'agy') return call('run_command', { CommandLine })?.reason;
+      const payload = { hook_event_name: 'PreToolUse', ...bash(CommandLine) };
+      return reason(run('guard.cjs', client, payload, env));
+    };
+    for (const cmd of denied) expect(check(cmd), cmd).toContain('去掉 --agent');
+    for (const cmd of allowed) expect(check(cmd), cmd).toBeUndefined();
+  }
+}, 30_000);
 
 test('Orca ACP 只作为控制台识别', () => {
   const live = createRequire(import.meta.url)('../hooks/live.cjs') as {

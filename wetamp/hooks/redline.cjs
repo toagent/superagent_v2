@@ -315,6 +315,21 @@ function reason({
           context
         );
         if (secret) return secret;
+        const commands = parsed.rawArgv ? [parsed.rawArgv] : parsed.argvs;
+        if (
+          ['claude', 'codex', 'agy'].includes(client) &&
+          commands.some(([program, ...args]) =>
+            ['agy', 'anti'].includes(path.basename(program || '')) &&
+            args.some(arg => arg === '--agent' || arg.startsWith('--agent='))
+          )
+        ) {
+          onCategory('authorization');
+          return message(
+            '启动 agy 自定义 Agent',
+            '自定义 Agent 按 4 倍额度计费',
+            '去掉 --agent，角色指令放提示词、GEMINI.md/AGENTS.md 或 skills'
+          );
+        }
         for (const argv of parsed.argvs) {
           const command = path.basename(argv[0] || '');
           if (command === 'op') {

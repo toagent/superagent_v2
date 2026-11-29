@@ -161,6 +161,7 @@ function createLoader({ modulePath = 'web-tree-sitter', wasmPath, runtimeWasmPat
     };
     function execute(values, state, depth) {
       const created = temporaryPath(values, state, false);
+      const rawArgv = unwrap(values).argv;
       values = normalizeOptions(values);
       const incoming = [...state.dirs],
         unwrapped = unwrap(values);
@@ -202,6 +203,7 @@ function createLoader({ modulePath = 'web-tree-sitter', wasmPath, runtimeWasmPat
       check(
         {
           argvs: argv.length ? [argv] : [],
+          rawArgv,
           reads: [],
           writes: [...unwrapped.writes, ...(created ? [created] : [])].filter(t => !STREAM.test(t)),
           env: commandEnv,

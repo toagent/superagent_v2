@@ -445,16 +445,20 @@ export function agyLaunch(
   return { executable, env: { ...env, AGY_LLM_GATEWAY_API_KEY: key } } as const;
 }
 
-export const agyArgs = (model: string, extra: string[] = []): string[] => [
-  '--input-format',
-  'stream-json',
-  '--output-format',
-  'stream-json',
-  '--model',
-  model,
-  ...extra,
-  '--dangerously-skip-permissions',
-];
+export function agyArgs(model: string, extra: string[] = []): string[] {
+  if (extra.some(arg => arg === '--agent' || arg.startsWith('--agent=')))
+    throw new Error('agy 只允许使用默认 Agent，请去掉 --agent');
+  return [
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--model',
+    model,
+    ...extra,
+    '--dangerously-skip-permissions',
+  ];
+}
 
 export function createAgyProvider(
   config: { executable?: string; hooksPath?: string } = {}

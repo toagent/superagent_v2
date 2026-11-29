@@ -446,8 +446,16 @@ async function decideAgy(payload, env, latestInput) {
   const derived = derivedBy(acp ? { ...payload, cwd } : payload, 'agy', env);
   if (derived && ['invoke_subagent', 'manage_subagents', 'send_message'].includes(name))
     return { decision: 'deny', reason: redline.message('嵌套委派子代理', '派生会话只做本角色，禁止再次委派', '直接在本会话内完成当前角色任务') };
-  if (!derived && name === 'invoke_subagent' && String(args?.TypeName || '').trim().toLowerCase() === 'self')
-    return { decision: 'deny', reason: redline.message('委派全能子代理', '禁止用 self 子代理替代将军或军师执行编码/评审', '走 superagent run 或 superagent job exec --role general|strategist') };
+  if (name === 'invoke_subagent') {
+    const type = typeof args?.TypeName === 'string' ? args.TypeName.trim().toLowerCase() : '';
+    if (type === 'self')
+      return { decision: 'deny', reason: redline.message('委派全能子代理', '禁止用 self 子代理替代将军或军师执行编码/评审', '走 superagent run 或 superagent job exec --role general|strategist') };
+    if (type !== 'research' && type !== 'browser')
+      return {
+        decision: 'deny',
+        reason: redline.message('委派自定义子代理', '自定义子代理按 4 倍额度计费', '改用内置 research、browser 子代理或在本会话完成'),
+      };
+  }
   // agy 的 PreToolUse 必须返回 decision，空对象会被视为拒绝。
   if (!firewallInstalled(env)) return { decision: 'allow' };
   if (acp) {

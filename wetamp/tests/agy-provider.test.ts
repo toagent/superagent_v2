@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { getRegistration } from '@archon/providers';
 import { executePolicy } from '@archon/workflows/policy-dispatch';
 import { providerChunkSchema } from '../../packages/provider-contract/src';
-import { createAgyProvider } from '../src/agy-provider';
+import { agyArgs, createAgyProvider } from '../src/agy-provider';
 import { readAgyHealth, readClaudeHealth } from '../src/claude-health';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import { executionTable } from '../src/execution';
@@ -25,6 +25,12 @@ import { fixturePlan, gitRepo, hookFixtureEnv, tmp } from './helpers';
 
 const fixtures = join(import.meta.dir, 'fixtures/agy');
 const model = 'gemini-4-neon-%78high';
+test('agy 启动参数只允许默认 Agent', () => {
+  expect(agyArgs(model)).not.toContain('--agent');
+  for (const extra of [['--agent', 'custom'], ['--agent=custom'], ['--agent=']])
+    expect(() => agyArgs(model, extra)).toThrow('--agent');
+});
+
 const managed = {
   PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: agyGuardCommand() }] }],
 };
