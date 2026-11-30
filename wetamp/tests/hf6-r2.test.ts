@@ -219,6 +219,8 @@ test('HF6 R2 remote installer without provisioned parser fails before writing a 
   mkdirSync(bin);
   const node = Bun.spawnSync(['which', 'node']).stdout.toString().trim();
   symlinkSync(node, join(bin, 'node'));
+  // Simulate a completed install with the parser still missing, regardless of host Bun.
+  writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   cpSync(join(root, 'wetamp/hooks'), join(wetamp, 'hooks'), { recursive: true });
   mkdirSync(join(wetamp, 'scripts'));
   cpSync(join(root, 'wetamp/scripts/install.sh'), join(wetamp, 'scripts/install.sh'));
