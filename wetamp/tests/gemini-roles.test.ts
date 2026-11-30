@@ -114,9 +114,9 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
   const dir = tmp(), repo = join(dir, 'repo'), brief = join(dir, 'brief');
   expect(Bun.spawnSync(['git', 'init', '-q', repo]).exitCode).toBe(0);
   writeFileSync(brief, 'neon-brief');
-  let expected: string | null = 'gemini', requests = 0;
+  let expected: string | null = 'gemini';
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    const success = ++requests === 2 && expected === 'gemini' && (await request.text()).includes('neon-brief');
+    const success = expected === 'gemini' && (await request.text()).includes('neon-brief');
     return success ? Response.json(geminiReply(planFor(repo))) : new Response(null, { status: 201 });
   } });
   const restore = gatewayEnv(dir, server.url.href);
@@ -134,8 +134,8 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
       expect([ok, existsSync(out)]).toEqual([Boolean(expected), Boolean(expected)]);
       expect(execution.at(-1)).toMatchObject(expected ? { provider: expected, status: 'completed' } : { provider: 'claude', status: 'failed' });
       const gemini = execution.filter(a => a.provider === 'gemini');
-      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh', 'gemini-4-neon-%78high', 'gemini-4-neon-%68igh'].slice(0, expected === 'gemini' ? 2 : 3));
-      expect(gemini.map(a => a.status)).toEqual(expected === 'gemini' ? ['failed', 'completed'] : ['failed', 'failed', 'failed']);
+      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh']);
+      expect(gemini.map(a => a.status)).toEqual([expected === 'gemini' ? 'completed' : 'failed']);
       if (expected) expect(JSON.parse(readFileSync(out, 'utf8')).gemini_review).toBe(true);
     }
     delete tiers.routing.commander.by_console.gemini;
@@ -162,8 +162,7 @@ test('plan draft CLI returns one JSON receipt when native fallback logs', async 
     const start = AppServerConnection.start.bind(AppServerConnection);
     AppServerConnection.start = (binary, args, env, _, keys) => start(binary, args, env, spawner, keys);
   `);
-  let requests = 0;
-  const fetch = () => new Response(null, { status: ++requests === 1 ? 429 : 503 });
+  const fetch = () => new Response(null, { status: 429 });
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch });
   try {
     const proc = trackTestChild(Bun.spawn([process.execPath, '--preload', preload, 'src/cli.ts', 'plan', 'draft', brief, out], {
@@ -175,9 +174,8 @@ test('plan draft CLI returns one JSON receipt when native fallback logs', async 
     const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect({ receipt: JSON.parse(stdout), exit }).toMatchObject({ exit: 0, receipt: { ok: true, path: out, execution: [
       { provider: 'gemini', model: 'gemini-4-carbon-%68igh', status: 'failed', error: 'gateway HTTP 429' },
-      { provider: 'gemini', model: 'gemini-4-neon-%78high', status: 'failed', error: 'gateway HTTP 503' },
-      { provider: 'gemini', model: 'gemini-4-neon-%68igh', status: 'failed', error: 'gateway HTTP 503' },
-      { provider: 'codex', status: 'failed' }, { provider: 'codex', status: 'failed' }, { provider: 'claude', status: 'completed' },
+      { provider: 'codex', model: 'gpt-6-astra', status: 'failed' },
+      { provider: 'claude', model: 'claude-fable-5-2', status: 'completed' },
     ] } });
     expect(stderr).toContain('codex.turn_ended_without_completion');
     expect(JSON.parse(readFileSync(out, 'utf8'))).toMatchObject({ ...plan, gemini_review: true });

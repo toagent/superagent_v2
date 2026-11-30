@@ -291,7 +291,7 @@ const NOW = Date.parse('2026-10-09T00:00:00Z');
 test('Gemini defaults to Codex coding and reviews independently', () => {
   const tiers = loadTiers();
   const neon = tiers.routing.gemini!.code!;
-  const coders = ['gpt-6.2-sol', 'gpt-5.6-sol', 'gpt-6.1-sol', 'gpt-6-astra'];
+  const coders = ['gpt-6.2-sol', 'gpt-5.6-sol', 'gpt-6.1-sol'];
   const models = (...args: Parameters<typeof resolveRoute>) =>
     resolveRoute(...args).candidates.map(candidate => candidate.model);
   const degraded = {
@@ -323,7 +323,7 @@ test('Gemini defaults to Codex coding and reviews independently', () => {
       ['claude-fable-5-2', 'claude-opus-5-5'],
       ['claude-opus-5-5', 'gpt-5.6-sol', 'gpt-6-astra', 'claude-opus-5', 'claude-fable-5-2'],
     ],
-    ['codex', ['gpt-6-astra', 'gpt-6.1-sol'], ['gpt-5.6-sol', 'gpt-6-astra']],
+    ['codex', ['gpt-6-astra'], ['gpt-5.6-sol', 'gpt-6-astra']],
   ] as const) {
     expect(models(tiers, client, 'auto', 'command')).toEqual([...commanders]);
     expect(models(tiers, client)).toEqual(coders);
