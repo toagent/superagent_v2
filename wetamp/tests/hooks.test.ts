@@ -1242,6 +1242,46 @@ describe('guard.cjs', () => {
     }
   }, 30_000);
 
+  test('G-1 排查预算：三端仅对只读过滤管道沿用首段分类', () => {
+    const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } });
+    const { guard } = setup(hooks);
+    const agy = agyFixture(hooks);
+    const cwd = tmp(); // Isolate investigation accounting from the repo write advisory.
+    const cases = [
+      ['cat a | head', false],
+      ['superagent jobs | jq .', false],
+      ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', false],
+      ['superagent jobs | tee out.txt', true],
+      ['superagent jobs | head >out.txt', true],
+      ['superagent jobs | sed -ni "1p" out.txt', true],
+      ['superagent jobs | sed "w out.txt"', true],
+      ['superagent jobs | awk \'{print > "out.txt"}\'', true],
+      ['superagent wait x 2>&1 | head -1', false],
+      ['superagent wait x | tee out.txt', false],
+      ['git status', true],
+    ] as const;
+    for (const client of ['claude', 'codex', 'agy']) {
+      for (const [i, [command, denied]] of cases.entries()) {
+        const id = `pipe-${i}`;
+        const result =
+          client === 'agy'
+            ? agy.call('run_command', { CommandLine: command, Cwd: cwd }, 'PreToolUse', id)?.reason
+            : reason(
+                guard(client, {
+                  cwd,
+                  tool_name: client === 'claude' ? 'Bash' : 'exec_command',
+                  tool_input: client === 'claude' ? { command } : { cmd: command },
+                  session_id: `pipe-${client}`,
+                  tool_use_id: id,
+                })
+              );
+        const checked = expect(result, `${client} ${command}`);
+        if (denied) checked.toContain('排查预算');
+        else checked.toBeUndefined();
+      }
+    }
+  }, 30_000);
+
   test('G-1 排查配置校验，advisory 只提示一次，损坏状态派单后恢复', () => {
     const bad = hooksWith({ commander_gate: null });
     expect(() => loadTiers(join(bad, '../tiers.json'))).toThrow('Invalid commander_gate policy');

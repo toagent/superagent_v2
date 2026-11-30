@@ -7,7 +7,7 @@ const fs = require('node:fs'),
   crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { tiers, policy } = require('../tiers.json');
-const { parse } = require('./shell.cjs');
+const { parse, tokens } = require('./shell.cjs');
 const microEdit = require('./micro-edit.cjs');
 const stopGate = require('./stop-gate.cjs');
 const { withState, once, markNotice, bunExecutable } = require('./hook-state.cjs');
@@ -242,6 +242,46 @@ const DISPATCH_HELP =
   "superagent job exec --title '<标题>' --role general --prompt-file '<卡片>' --output '<结论文件>'";
 const RESET_COMMANDS = ['run', 'quick', 'wait', 'land', 'merge', 'decide', 'resume'];
 const READ_TOOLS = ['Read', 'NotebookRead', 'read_file', 'view_file'];
+const TEXT_FILTERS = ['head', 'tail', 'jq', 'grep', 'rg', 'wc', 'cut', 'sort', 'uniq', 'awk', 'sed'];
+const LIST_OPERATORS = ['&&', '||', ';', ';;', '&', '\n'];
+
+function readOnlyFilter([command, ...args]) {
+  const name = path.basename(command);
+  if (!TEXT_FILTERS.includes(name)) return false;
+  // uniq's second operand is an output file. Keep only its stdout form.
+  if (name === 'uniq') return args.every(arg => ['-c', '-d', '-u', '-i'].includes(arg));
+  if (name === 'sort') return !args.some(arg =>
+    arg.startsWith('--')
+      ? arg !== '--' && ['--output', '--compress-program', '--temporary-directory'].some(option => option.startsWith(arg))
+      : arg.startsWith('-') && (arg.includes('o') || arg.includes('T'))
+  );
+  if (name === 'rg') return !args.some(arg => arg.startsWith('--pre'));
+  if (name === 'awk') {
+    // Inline programs only. File redirects, pipes and system() can have side effects.
+    const offset = args[0] === '-F' ? 2 : args[0]?.startsWith('-F') ? 1 : 0;
+    const [program, ...files] = args.slice(offset);
+    return Boolean(program && !program.startsWith('-') &&
+      !['>', '|', 'system', '@', '\\\n'].some(part => program.includes(part)) &&
+      files.every(file => file === '-' || !file.startsWith('-')));
+  }
+  if (name === 'sed') {
+    // Recognize single inline print/delete/substitute scripts. A script file, unknown flag
+    // or a second command may perform writes even without an in-place option.
+    const operands = args.filter(arg => !['-n', '-E', '-r'].includes(arg));
+    if (operands[0] === '-e') operands.shift();
+    const [script, ...files] = operands;
+    if (!script || script.startsWith('-') || script.includes('\n') ||
+      files.some(arg => arg.startsWith('-') && arg !== '-')) return false;
+    const parts = script.split('/');
+    if (parts.slice(0, -1).some(part => part.endsWith('\\'))) return false;
+    if (parts.length === 4 && parts[0] === 's') return [...parts[3]].every(flag => 'gipI'.includes(flag));
+    if (parts.length === 3 && parts[0] === '') return ['p', 'd'].includes(parts[2]);
+    return ['p', 'd'].includes(script.at(-1)) &&
+      [...script.slice(0, -1)].every(char => '0123456789,$'.includes(char));
+  }
+  return true;
+}
+
 function commanderGate(payload, client, env, text) {
   if (env.SUPERAGENT_ALLOW_COMMANDER_WRITE === '1') return null;
   const name = String(payload.tool_name || '');
@@ -275,17 +315,31 @@ function commanderGate(payload, client, env, text) {
       }
     }
     if (shell && text === undefined) throw new Error('缺少 shell 命令');
-    const parsed = shell
-      ? parse(text.startsWith(REDACT_PREFIX) ? text.slice(REDACT_PREFIX.length) : text)
-      : null;
-    const reset = parsed?.argvs.some(([command, verb, action]) =>
+    const commandLine = shell && text.startsWith(REDACT_PREFIX) ? text.slice(REDACT_PREFIX.length) : text;
+    const parsed = shell ? parse(commandLine) : null;
+    const resetsBudget = ([command, verb, action]) =>
       path.basename(command) === 'superagent' &&
-      (RESET_COMMANDS.includes(verb) || (verb === 'job' && action === 'exec'))
-    );
-    const exempt = parsed?.argvs.length && parsed.argvs.every(([command]) =>
+      (RESET_COMMANDS.includes(verb) || (verb === 'job' && action === 'exec'));
+    const exemptCommand = ([command]) =>
       ['superagent', 'date', 'orca'].includes(path.basename(command)) ||
-      redline.expand(command, env) === path.join(home, '.wetamp/bin/tasks.sh')
-    );
+      redline.expand(command, env) === path.join(home, '.wetamp/bin/tasks.sh');
+    const [first, ...filters] = parsed?.argvs ?? [];
+    let exempt = false;
+    let reset = false;
+    if (first && !parsed.writes.length && exemptCommand(first)) {
+      const words = tokens(commandLine);
+      const isPipe = word => word.operator && (word.value === '|' || word.value === '|&');
+      const firstPipe = words.findIndex(isPipe);
+      if (firstPipe !== -1) {
+        exempt = words.filter(isPipe).length === filters.length &&
+          !words.some(word => word.operator && LIST_OPERATORS.includes(word.value)) &&
+          !words.slice(firstPipe + 1).some(word => word.dynamic) && filters.every(readOnlyFilter);
+        reset = exempt && resetsBudget(first);
+      } else {
+        exempt = filters.every(exemptCommand);
+        reset = exempt && parsed.argvs.some(resetsBudget);
+      }
+    }
     if (exempt && !reset) return null;
     const write = edit || (parsed && !exempt) ? commanderWrite(payload, client, env, parsed, block) : null;
     if (write || !investigate) return write;
@@ -302,7 +356,7 @@ function commanderGate(payload, client, env, text) {
         const message =
           `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。`;
         if (calls >= gate.investigate_calls && block) return deny(`G-1 ${message}`);
-        state.investigate_calls = reset ? 0 : calls + Number(calls <= gate.investigate_calls);
+        state.investigate_calls = calls + Number(calls <= gate.investigate_calls);
         return calls === gate.investigate_calls ? { systemMessage: `SUPERAGENT advisory G-1: ${message}` } : null;
       })
     );
