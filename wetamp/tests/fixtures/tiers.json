@@ -39,6 +39,7 @@
     }
   },
   "policy": {
+    "commander_gate": { "mode": "block", "investigate_calls": 12 },
     "coder_budget_usd": {
       "claude": 20
     },
