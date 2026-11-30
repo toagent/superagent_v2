@@ -11,6 +11,14 @@ if (
   typeof limit.allow_new_code_files !== 'boolean'
 )
   throw new Error('Invalid micro_edit policy');
+function validateCommanderGate(gate) {
+  if (
+    !['block', 'advisory'].includes(gate?.mode) ||
+    !Number.isSafeInteger(gate.investigate_calls) ||
+    gate.investigate_calls < 0
+  )
+    throw new Error('Invalid commander_gate policy');
+}
 function glob(pattern) {
   let source = '';
   for (let i = 0; i < pattern.length; i++) {
@@ -92,7 +100,7 @@ function isEdit(client, name) {
     ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)
     : name === 'apply_patch';
 }
-function plan(client, payload, root, resolvePath, repo) {
+function plan(client, payload, resolvePath, repositoryFor) {
   const input = payload.tool_input || {},
     cwd = payload.cwd || process.cwd();
   const edits =
@@ -103,6 +111,8 @@ function plan(client, payload, root, resolvePath, repo) {
   for (const edit of edits) {
     if (typeof edit.file !== 'string' || !edit.file) throw new Error('缺少编辑目标路径');
     const target = resolvePath(path.resolve(cwd, edit.file));
+    const root = repositoryFor(target);
+    if (!root) continue;
     const relative = path.relative(root, target).split(path.sep).join('/');
     const lexicalTarget = path.resolve(cwd, edit.file);
     // Resolve the cwd alias, retaining lexical target segments inside it so
@@ -110,25 +120,18 @@ function plan(client, payload, root, resolvePath, repo) {
     // are not repository paths either (H1DE-01/07).
     const lexicalRoot = path.resolve(cwd, path.relative(resolvePath(cwd), root));
     const lexical = path.relative(lexicalRoot, lexicalTarget).split(path.sep).join('/');
-    // H1DE-01: git policy is repository-relative; checkout ancestors must not
-    // exempt code or turn ordinary files into risk paths. Only non-git roots
-    // retain full ancestry for scratch exemptions and risk matching.
-    // Keep the existing non-git .context scratch ancestry exemption; risks
-    // inside the scratch target still take precedence via relative/lexical.
-    const scratch = file => file.includes('/.context/');
-    const ancestry = repo === null ? [target, lexicalTarget].filter(file => !scratch(file)) : [];
-    const risky = [relative, lexical, ...ancestry].some(riskPath);
+    // H1DE-01: checkout ancestors must not influence repository-relative policy.
+    const risky = [relative, lexical].some(riskPath);
     // Exempt only the resolved target: a .md/.context symlink must not exempt
     // a guarded code file. Lexical names remain additional risk evidence.
-    const candidates = repo === null ? [relative, target] : [relative];
-    if (risky) result.risk.push(relative);
-    if (candidates.some(file => matches(file, exemptions)) && !risky) continue;
-    result.files.push(relative);
+    if (risky) result.risk.push(target);
+    if (matches(relative, exemptions) && !risky) continue;
+    result.files.push(target);
     if (
       !fs.existsSync(target) &&
       policy.code_extensions.includes(path.extname(target).toLowerCase())
     )
-      result.newCode.push(relative);
+      result.newCode.push(target);
     if (client === 'codex') {
       result.lines +=
         edit.kind === 'Delete File'
@@ -183,4 +186,4 @@ function accumulate(micro, edit) {
   };
 }
 // F1: reuse patch target parsing when discovering repositories before writing.
-module.exports = { guardedPath, plan, isEdit, violations, accumulate, patchEdits };
+module.exports = { guardedPath, plan, isEdit, violations, accumulate, patchEdits, validateCommanderGate };

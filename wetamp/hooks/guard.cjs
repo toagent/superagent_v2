@@ -65,12 +65,13 @@ const isChild = payload =>
     payload.agent_id.trim()
   );
 const rootCall = payload => !isChild(payload);
-function gitRoot(cwd) {
+function gitRoot(cwd, reportError = false) {
   const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
     timeout: 3000,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
+  if (reportError && r.error) throw r.error;
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
@@ -133,18 +134,19 @@ function renewClaim(payload, client, env) {
     timeout: 3000,
   }).status === 0;
 }
-// G-1: commander edits accumulate per session (never reset) against policy.micro_edit.
-function commanderWrite(payload, client, env, text) {
-  if (env.SUPERAGENT_ALLOW_COMMANDER_WRITE === '1') return null;
-  const cwd =
-    typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd) ? payload.cwd : process.cwd();
-  const repo = gitRoot(cwd),
-    root = resolvePath(repo || cwd);
+// G-1 write totals are cumulative for the session, independently of dispatches.
+function commanderWrite(payload, client, env, parsed, block) {
+  const repositoryFor = target => {
+    let dir = path.dirname(target);
+    while (dir !== path.dirname(dir) && !fs.existsSync(dir)) dir = path.dirname(dir);
+    const repo = gitRoot(dir, true);
+    return repo && resolvePath(repo);
+  };
+  const plan = (owner, request) => microEdit.plan(owner, request, resolvePath, repositoryFor);
   let edit;
   try {
-    if (text !== undefined) {
-      const parsed = parse(text),
-        targets = parsed.writes;
+    if (parsed) {
+      const targets = parsed.writes;
       if (
         parsed.argvs.some(
           a =>
@@ -159,12 +161,9 @@ function commanderWrite(payload, client, env, text) {
       if (targets.some(t => !t || /[$`*?\[\]{}~]/.test(t)) || parsed.argvs.some(a => a[0] === 'cd'))
         throw new Error('无法确认 shell 写入范围');
       for (const target of targets) {
-        const candidate = microEdit.plan(
+        const candidate = plan(
           'claude',
-          { ...payload, tool_name: 'Write', tool_input: { file_path: target, content: '' } },
-          root,
-          resolvePath,
-          repo
+          { ...payload, tool_name: 'Write', tool_input: { file_path: target, content: '' } }
         );
         if (candidate.files.length)
           throw new Error(
@@ -173,18 +172,13 @@ function commanderWrite(payload, client, env, text) {
       }
       return null;
     }
-    edit = client === 'agy'
-      ? microEdit.plan('claude', agyEdit(payload), root, resolvePath, repo)
-      : microEdit.plan(client, payload, root, resolvePath, repo);
+    edit = client === 'agy' ? plan('claude', agyEdit(payload)) : plan(client, payload);
   } catch (error) {
     return {
       systemMessage: `SUPERAGENT advisory G-1: 无法计量本次写入（${error.message}），已放行；超过微改请走 superagent run。`,
     };
   }
   if (!edit.files.length) return null;
-  const absolute = Object.fromEntries(
-    ['files', 'risk', 'newCode'].map(key => [key, edit[key].map(file => path.resolve(root, file))])
-  );
   const file = stateFile(payload, env);
   const account = state =>
     once(
@@ -193,13 +187,17 @@ function commanderWrite(payload, client, env, text) {
       payload,
       () => {
         const next = microEdit.accumulate(
-          state.micro || { lines: 0, files: [], risk: [], newCode: [] },
-          { ...edit, ...absolute }
+          state.micro === undefined ? { lines: 0, files: [], risk: [], newCode: [] } : state.micro,
+          edit
         );
+        const violations = microEdit.violations(next);
+        // A rejected edit never spends the remaining micro-edit allowance.
+        if (block && violations.length)
+          return deny(`G-1 微改超限（${violations.join('；')}）。请用 superagent quick --card '<任务卡.md>' --accept '<验收命令>' --scope '<文件范围>'。`);
         state.micro = next;
         const prior = state.micro_notice;
         if (
-          microEdit.violations(next).length &&
+          violations.length &&
           (!prior ||
             next.lines >= prior.lines + 100 ||
             next.files.length >= prior.files + 2 ||
@@ -219,13 +217,13 @@ function commanderWrite(payload, client, env, text) {
         }
         return null;
       },
-      false
+      block
     );
   if (!file)
     return { systemMessage: 'SUPERAGENT advisory G-1: 缺少会话身份，无法累计本次写入，已放行。' };
   try {
     return withState(file, state => {
-      if (client !== 'agy') return account(state);
+      if (client !== 'agy' || block) return account(state);
       // Commit the count only on allow. A notification can cause a retry with a new tool ID.
       const draft = { ...state, events: structuredClone(state.events) };
       const result = account(draft);
@@ -237,6 +235,79 @@ function commanderWrite(payload, client, env, text) {
     return {
       systemMessage: `SUPERAGENT advisory G-1: 无法计量本次写入（${error.message}），已放行；请检查计量状态。`,
     };
+  }
+}
+
+const DISPATCH_HELP =
+  "superagent job exec --title '<标题>' --role general --prompt-file '<卡片>' --output '<结论文件>'";
+const RESET_COMMANDS = ['run', 'quick', 'wait', 'land', 'merge', 'decide', 'resume'];
+const READ_TOOLS = ['Read', 'NotebookRead', 'read_file', 'view_file'];
+function commanderGate(payload, client, env, text) {
+  if (env.SUPERAGENT_ALLOW_COMMANDER_WRITE === '1') return null;
+  const name = String(payload.tool_name || '');
+  const input = payload.tool_input;
+  const read = READ_TOOLS.includes(name);
+  const shell = SHELL_TOOLS.includes(name) || (client === 'agy' && name === 'run_command');
+  const edit =
+    client === 'agy' ? AGY_WRITES.has(name) || AGY_EDITS.has(name) : microEdit.isEdit(client, name);
+  const agent = client === 'claude' && ['Agent', 'Task'].includes(name);
+  const investigate =
+    shell || read ||
+    ['Grep', 'Glob', 'LS', 'LSP', 'list_dir', 'find_by_name', 'grep_search'].includes(name) ||
+    name.startsWith('mcp__codegraph__') || name.startsWith('mcp__serena__');
+  if (!investigate && !edit && !agent) return null;
+  try {
+    const gate = policy.commander_gate;
+    microEdit.validateCommanderGate(gate);
+    const block = gate.mode === 'block';
+    if (agent) return block ? deny(`G-1 请用 ${DISPATCH_HELP} 把排查交给 Codex 将军。`) : null;
+    const home = env.HOME || require('node:os').homedir();
+    if (read) {
+      const file =
+        input.file_path ?? input.notebook_path ?? input.path ?? input[redline.AGY_PATH_FIELDS.get(name)];
+      if (typeof file === 'string' && file.trim()) {
+        const target = resolvePath(path.resolve(payload.cwd, redline.agyPath(redline.expand(file, env))));
+        const memory = path.relative(resolvePath(path.join(home, '.claude/projects')), target).split(path.sep);
+        if (
+          [saHome(env), path.join(home, '.ai-agent-shared')].some(root => within(target, resolvePath(root))) ||
+          (memory[0] && memory[0] !== '..' && memory[1] === 'memory')
+        ) return null;
+      }
+    }
+    if (shell && text === undefined) throw new Error('缺少 shell 命令');
+    const parsed = shell
+      ? parse(text.startsWith(REDACT_PREFIX) ? text.slice(REDACT_PREFIX.length) : text)
+      : null;
+    const reset = parsed?.argvs.some(([command, verb, action]) =>
+      path.basename(command) === 'superagent' &&
+      (RESET_COMMANDS.includes(verb) || (verb === 'job' && action === 'exec'))
+    );
+    const exempt = parsed?.argvs.length && parsed.argvs.every(([command]) =>
+      ['superagent', 'date', 'orca'].includes(path.basename(command)) ||
+      redline.expand(command, env) === path.join(home, '.wetamp/bin/tasks.sh')
+    );
+    if (exempt && !reset) return null;
+    const write = edit || (parsed && !exempt) ? commanderWrite(payload, client, env, parsed, block) : null;
+    if (write || !investigate) return write;
+    const file = stateFile(payload, env);
+    if (!file) throw new Error('缺少会话身份');
+    return withState(file, state =>
+      once(state, 'investigate', payload, () => {
+        if (exempt && reset) {
+          state.investigate_calls = 0;
+          return null;
+        }
+        const calls = state.investigate_calls === undefined ? 0 : state.investigate_calls;
+        if (!Number.isSafeInteger(calls) || calls < 0) throw new Error('排查计量状态损坏');
+        const message =
+          `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。`;
+        if (calls >= gate.investigate_calls && block) return deny(`G-1 ${message}`);
+        state.investigate_calls = reset ? 0 : calls + Number(calls <= gate.investigate_calls);
+        return calls === gate.investigate_calls ? { systemMessage: `SUPERAGENT advisory G-1: ${message}` } : null;
+      })
+    );
+  } catch (error) {
+    return { systemMessage: `SUPERAGENT advisory G-1: 无法计量本次调用（${error.message}），已放行。` };
   }
 }
 
@@ -316,7 +387,6 @@ function decide(payload, client, env = process.env) {
     };
   }
   const withRewrite = result => (rewrite ? { ...rewrite, ...(result || {}) } : result);
-  const edit = microEdit.isEdit(client, name);
   const advisory = notices.size
     ? {
         systemMessage: `SUPERAGENT advisory：本次护栏无法完整确认命令效果，已放行（${[...notices].join(', ')}）。`,
@@ -339,11 +409,8 @@ function decide(payload, client, env = process.env) {
     notices.add(
       'G-2: spawn_agent 的显式 model 建议属于将军或军师池；缺省使用 default_subagent_model。'
     );
-  const write =
-    (edit || text !== undefined) && rootCall(payload)
-      ? commanderWrite(payload, client, env, text)
-      : null;
-  if (write) return withRewrite(write);
+  const gate = commanderGate({ ...payload, cwd, tool_name: name, tool_input: input }, client, env, text);
+  if (gate) return withRewrite(gate);
   return withRewrite(
     notices.size
       ? { systemMessage: `SUPERAGENT advisory：${[...notices].join('; ')}。已放行。` }
@@ -546,11 +613,12 @@ function agyNotifications(payload, who, env) {
       markNotice(state, message) && scratch.start(payload, 'agy', env))) notices.push(message);
   } catch {}
   if (notices.length) return agyNotice(notices.join('\n'));
-  if (shell === undefined && !AGY_WRITES.has(name) && !AGY_EDITS.has(name)) return null;
-  const cwd = shell === undefined ? payload.cwd : agyWorkdir(payload.cwd, input);
-  const write = commanderWrite({ ...payload, cwd }, 'agy', env, shell);
-  if (write?.notified || (write && withState(stateFile(payload, env), state =>
-    markNotice(state, write.systemMessage)))) return agyNotice(write.systemMessage);
+  const cwd = name === 'run_command' ? agyWorkdir(payload.cwd, input) : payload.cwd;
+  const gate = commanderGate({ ...payload, cwd }, 'agy', env, shell);
+  const reason = gate?.hookSpecificOutput?.permissionDecisionReason;
+  if (reason) return { decision: 'deny', reason };
+  if (gate?.notified) return agyNotice(gate.systemMessage);
+  if (gate?.systemMessage) process.stderr.write(gate.systemMessage + '\n');
   return null;
 }
 

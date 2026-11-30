@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { buildSecrets } from '../src/secrets/build';
+import { loadTiers } from '../src/config';
 import { Intake, intakeRoot, type Input } from '../src/intake';
 import { gitRepo, privatePathCases, tmp } from './helpers';
 import { testTimeout } from '@archon/paths/test-utils';
@@ -152,7 +153,10 @@ const edit = (repo: string, k: number): object => ({
 });
 const bash = (command: string): object => ({ tool_name: 'Bash', tool_input: { command } });
 
-function agyFixture() {
+const advisoryHooks = () =>
+  hooksWith({ commander_gate: { mode: 'advisory', investigate_calls: 12 } });
+
+function agyFixture(hooks = HOOKS) {
   const home = tmp(),
     repo = gitRepo(tmp());
   return {
@@ -168,7 +172,8 @@ function agyFixture() {
           cwd: repo,
           toolCall: { id, name, args },
         },
-        { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' }
+        { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' },
+        hooks
       ),
   };
 }
@@ -553,7 +558,7 @@ test('Neon 通知交接与缺失等待，同一内容只提示一次', () => {
 }, 30_000);
 
 test('Neon 微改计量通过后持久化，提示和重试不重复计数', () => {
-  const { home, repo, call } = agyFixture();
+  const { home, repo, call } = agyFixture(advisoryHooks());
   const args = {
     TargetFile: pathToFileURL(join(repo, 'new.ts')).href,
     CodeContent: 'let x = 1;\n',
@@ -568,7 +573,6 @@ test('Neon 微改计量通过后持久化，提示和重试不重复计数', () 
   expect(call('replace_file_content', edit)).toEqual({ decision: 'allow' });
   expect(JSON.parse(readFileSync(file, 'utf8')).micro).toMatchObject({ lines: 2 });
   const command = { CommandLine: 'echo ok > new.ts', Cwd: repo };
-  expect(call('run_command', command)?.reason).toContain('无法可靠计量 shell 代码写入');
   expect(call('run_command', command)).toEqual({ decision: 'allow' });
 });
 
@@ -1149,8 +1153,100 @@ describe('两条底线', () => {
 });
 
 describe('guard.cjs', () => {
-  test('G-1：元帅 Edit 31 行放行并提示、29 行及 ALLOW 静默放行', () => {
+  test('G-1 block：三端拒绝超限，git 外与文档放行', () => {
     const { repo, guard } = setup();
+    const agy = agyFixture();
+    const target = join(tmp(), 'plan.json');
+    const codex = (file: string, content: string) =>
+      guard('codex', {
+        tool_name: 'apply_patch',
+        tool_input: {
+          input: `*** Begin Patch\n*** Add File: ${file}\n+${content.replaceAll('\n', '\n+')}\n*** End Patch`,
+        },
+      });
+    const neon = (file: string, content: string, id: string) =>
+      agy.call('write_to_file', { TargetFile: file, CodeContent: content }, 'PreToolUse', id);
+    expect(reason(guard('claude', edit(repo, 31)))).toContain('superagent quick');
+    expect(reason(codex('large.txt', lines(31)))).toContain('superagent quick');
+    expect(neon(join(agy.repo, 'large.txt'), lines(31), 'large')?.reason).toContain(
+      'superagent quick'
+    );
+    expect(
+      guard('claude', {
+        tool_name: 'Write',
+        tool_input: { file_path: target, content: lines(31) },
+      })
+    ).toBeNull();
+    expect(codex(target, lines(31))).toBeNull();
+    expect(neon(target, lines(31), 'outside')).toEqual({ decision: 'allow' });
+    expect(codex('NOTES.md', lines(31))).toBeNull();
+    expect(reason(codex('new.ts', 'x'))).toContain('新建代码文件');
+    expect(reason(codex('auth/readme.md', 'x'))).toContain('risk_paths');
+    const repeat = (k: number, tool_use_id: string) =>
+      guard('claude', { ...edit(repo, k), session_id: 'write-recovery', tool_use_id });
+    expect(reason(repeat(31, 'over'))).toContain('微改超限');
+    expect(reason(repeat(31, 'over'))).toContain('微改超限');
+    expect(repeat(30, 'fresh')).toBeNull();
+    expect(reason(repeat(1, 'next'))).toContain('微改超限');
+  }, 30_000);
+
+  test('G-1 排查预算：三端去重，拒绝第 13 次，派单后恢复', () => {
+    const { home, repo, guard } = setup();
+    const agy = agyFixture();
+    for (const client of ['claude', 'codex', 'agy']) {
+      const invoke = (p: object, env?: Record<string, string>) =>
+        reason(guard(client, { session_id: `budget-${client}`, ...p }, env));
+      const call = (id: string, command = 'git status') =>
+        client === 'agy'
+          ? agy.call('run_command', { CommandLine: command }, 'PreToolUse', id)?.reason
+          : invoke({
+              ...bash(command),
+              tool_use_id: id,
+              tool_name: client === 'claude' ? 'Bash' : 'exec_command',
+            });
+      for (let i = 0; i < 12; i++) expect(call(String(i))).toBeUndefined();
+      expect(call('11')).toBeUndefined();
+      for (const fragment of ['排查预算已用完', 'job exec'])
+        expect(call('over')).toContain(fragment);
+      expect(call('exempt', 'superagent status && date')).toBeUndefined();
+      expect(call('mixed', 'superagent status && git status')).toContain('排查预算');
+      if (client === 'claude') {
+        const read = (base: string) => ({
+          tool_name: 'Read',
+          tool_input: { file_path: join(base, 'a.ts') },
+        });
+        expect(invoke(read(repo))).toContain('排查预算');
+        expect(invoke(read(home))).toBeUndefined();
+        expect(invoke(read(repo), { SUPERAGENT_ALLOW_COMMANDER_WRITE: '1' })).toBeUndefined();
+      }
+      expect(call('dispatch', 'superagent job exec --role general')).toBeUndefined();
+      expect(call('fresh')).toBeUndefined();
+    }
+  }, 30_000);
+
+  test('G-1 排查配置校验，advisory 只提示一次，损坏状态派单后恢复', () => {
+    const bad = hooksWith({ commander_gate: null });
+    expect(() => loadTiers(join(bad, '../tiers.json'))).toThrow('Invalid commander_gate policy');
+    expect(setup(bad).guard('claude', bash('git status'))?.systemMessage).toContain('已放行');
+    const { home, guard } = setup(
+      hooksWith({ commander_gate: { mode: 'advisory', investigate_calls: 0 } })
+    );
+    const call = (command = 'git status') =>
+      guard('claude', { ...bash(command), session_id: 'recover' });
+    expect(call()?.systemMessage).toContain('排查预算已用完');
+    const repeated = call();
+    expect(reason(repeated)).toBeUndefined();
+    expect(repeated?.systemMessage).not.toContain('排查预算已用完');
+    const hash = createHash('sha256').update('recover').digest('hex');
+    const file = join(home, 'hooks', `${hash}.json`);
+    writeFileSync(file, JSON.stringify({ investigate_calls: null }));
+    expect(call()?.systemMessage).toContain('排查计量状态损坏');
+    expect(reason(call('superagent quick'))).toBeUndefined();
+    expect(call()?.systemMessage).toContain('排查预算已用完');
+  }, 30_000);
+
+  test('G-1：元帅 Edit 31 行放行并提示、29 行及 ALLOW 静默放行', () => {
+    const { repo, guard } = setup(advisoryHooks());
     const out = guard('claude', edit(repo, 31));
     expect(reason(out)).toBeUndefined();
     expect(out?.systemMessage).toContain('本会话已改 31 行 / 1 个文件（超过微改 30 行/2 文件）');
@@ -1160,7 +1256,7 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('G-1：同一会话持续累计，首次超限及再增 100 行才提示', () => {
-    const { repo, guard } = setup();
+    const { repo, guard } = setup(advisoryHooks());
     const p = { ...edit(repo, 20), session_id: 'same' };
     expect(guard('claude', p)).toBeNull();
     expect(guard('claude', p)?.systemMessage).toContain('已改 40 行');
@@ -1169,7 +1265,7 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('G-1：文件超限每再增 2 个提示，新增与风险路径只提示，两端一致', () => {
-    const { repo, guard } = setup();
+    const { repo, guard } = setup(advisoryHooks());
     const write = (file: string): Out =>
       guard('codex', {
         session_id: 'files',
@@ -1187,7 +1283,17 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('元帅会话 Agent 放行；派发上下文仅 advisory', () => {
-    const { guard } = setup();
+    const { guard } = setup(advisoryHooks());
+    const block = setup().guard;
+    for (const tool_name of ['Agent', 'Task']) {
+      expect(reason(block('claude', { tool_name }))).toContain('superagent job exec');
+      expect(
+        reason(block('claude', { tool_name }, { SUPERAGENT_ROLE: 'general' }))
+      ).toBeUndefined();
+      expect(
+        reason(block('claude', { tool_name }, { SUPERAGENT_ALLOW_COMMANDER_WRITE: '1' }))
+      ).toBeUndefined();
+    }
     expect(
       guard('claude', { tool_name: 'Agent', tool_input: { prompt: 'x', subagent_type: 'coder-1' } })
     ).toBeNull();
@@ -1199,7 +1305,7 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('delivery defaults: dispatch context is advisory without mutating inputs', () => {
-    const { guard } = setup();
+    const { guard } = setup(advisoryHooks());
     for (const client of ['claude', 'codex']) {
       const input =
         client === 'claude'
@@ -1372,6 +1478,7 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('G-1：并发写入全部放行，在锁内累计且只提示首次超限', async () => {
+    const hooks = advisoryHooks();
     const { home, repo } = setup();
     const payload = JSON.stringify({
       hook_event_name: 'PreToolUse',
@@ -1381,7 +1488,7 @@ describe('guard.cjs', () => {
     });
     const outs = await Promise.all(
       Array.from({ length: 8 }, async () => {
-        const p = Bun.spawn(['node', join(HOOKS, 'guard.cjs'), 'claude'], {
+        const p = Bun.spawn(['node', join(hooks, 'guard.cjs'), 'claude'], {
           stdin: Buffer.from(payload),
           env: { ...baseEnv, SUPERAGENT_HOME: home },
           stdout: 'pipe',
@@ -1488,7 +1595,7 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('A-11: duplicate native event IDs consume G-1 exactly once; new IDs still accumulate', () => {
-    const { repo, guard } = setup();
+    const { repo, guard } = setup(advisoryHooks());
     const p = { ...edit(repo, 20), session_id: 'dedup', tool_use_id: 'event-1' };
     expect(guard('claude', p)).toBeNull();
     expect(guard('claude', p)).toBeNull();

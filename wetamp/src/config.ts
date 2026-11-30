@@ -217,6 +217,7 @@ export interface Tiers {
     };
     /** 以下四项写入 <gen>/policy.json，供 sa-check 推断交付风险（F-13）与预留未知用量（F-16）。 */
     risk_paths: string[];
+    commander_gate: { mode: 'block' | 'advisory'; investigate_calls: number };
     code_extensions: string[];
     exempt_paths: string[];
     budget_floor: { S: number };
@@ -249,6 +250,10 @@ export const isGeminiModel = (model: unknown): model is string =>
 // prettier-ignore
 export function loadTiers(path = join(WETAMP, 'tiers.json')): Tiers {
   const t = JSON.parse(readFileSync(path, 'utf8')) as Tiers;
+  const { validateCommanderGate } = createRequire(import.meta.url)('../hooks/micro-edit.cjs') as {
+    validateCommanderGate: (gate: unknown) => void;
+  };
+  validateCommanderGate(t.policy.commander_gate);
   const budget = obj(t.routing.budget);
   if ([budget.claude_daily_usd, budget.claude_medium_usd, budget.codex_warning_usd].some(n => typeof n !== 'number' || !Number.isFinite(n) || n < 0))
     throw new Error('tiers.routing.budget: expected nonnegative finite thresholds');

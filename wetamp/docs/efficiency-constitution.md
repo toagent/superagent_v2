@@ -7,7 +7,8 @@
 
 1. 合法等待是以下三类闭集：
    执行层明确拒绝的红线：以本节点任务书和动作入口的实际拒绝为准。
-   原生 hooks 仅拒绝凭据隐私与不可逆破坏；再委派、普通发布或进程操作本身不构成 hook 等待边界。
+   原生 hooks 的安全红线是凭据隐私与不可逆破坏。元帅 G-1 拒绝只要求改走引擎派单，不产生任务挂起。
+   再委派、普通发布或进程操作本身不构成任务等待边界。
    操作者显式声明：paused / held:paused、cancelled_source，尊重暂停或取消决定；
    plan 中工作包声明 signoff:"human" 时才允许 held:human / signoff / approval。
    自动补环境后仍缺外部资源的 held:environment，等价于带 needs 的 blocked。

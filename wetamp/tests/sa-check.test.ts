@@ -1976,9 +1976,8 @@ describe('F-13 delivery scope', () => {
           input: `*** Begin Patch\n*** Update File: ${file}\n-old\n+new\n*** End Patch`,
         },
       },
-      root,
       (p: string) => p,
-      root
+      () => root
     );
     const risk = scopeRisk([ch([file])], ['**'], loadTiers().policy, 'G1').risk;
     expect(risk).toBe(expected);
