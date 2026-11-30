@@ -446,6 +446,12 @@ async function decideAgy(payload, env, latestInput) {
   const derived = derivedBy(acp ? { ...payload, cwd } : payload, 'agy', env);
   if (derived && ['invoke_subagent', 'manage_subagents', 'send_message'].includes(name))
     return { decision: 'deny', reason: redline.message('嵌套委派子代理', '派生会话只做本角色，禁止再次委派', '直接在本会话内完成当前角色任务') };
+  const firewallActive = firewallInstalled(env);
+  if (acp && firewallActive) {
+    const prompt = latestInput()?.content;
+    if (!safePrompt(prompt, env))
+      return { decision: 'deny', reason: '检测到本回合输入含凭据；请立即轮换该凭据，并在新回合用 $NAME 引用。' };
+  }
   if (name === 'invoke_subagent') {
     const type = typeof args?.TypeName === 'string' ? args.TypeName.trim().toLowerCase() : '';
     if (type === 'self')
@@ -457,12 +463,7 @@ async function decideAgy(payload, env, latestInput) {
       };
   }
   // agy 的 PreToolUse 必须返回 decision，空对象会被视为拒绝。
-  if (!firewallInstalled(env)) return { decision: 'allow' };
-  if (acp) {
-    const prompt = latestInput()?.content;
-    if (!safePrompt(prompt, env))
-      return { decision: 'deny', reason: '检测到本回合输入含凭据；请立即轮换该凭据，并在新回合用 $NAME 引用。' };
-  }
+  if (!firewallActive) return { decision: 'allow' };
   if (acp && shell !== undefined && !shell.startsWith(REDACT_PREFIX))
     return {
       decision: 'deny',

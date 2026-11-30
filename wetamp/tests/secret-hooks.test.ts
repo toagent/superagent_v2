@@ -175,12 +175,11 @@ test.each([undefined, '', 'general'])('agy 防火墙按会话角色限制工具�
         decision: 'deny',
         reason: expect.stringContaining('superagent run'),
       });
-    for (const name of ['invoke_subagent', 'manage_subagents', 'send_message'])
+    for (const name of ['manage_subagents', 'send_message'])
       expect(tool(name, {}, active)).toMatchObject({ decision: role ? 'deny' : 'allow' });
-    expect(tool('invoke_subagent', { TypeName: ' SeLf ' }, active)).toMatchObject({
-      decision: 'deny',
-    });
-    expect(tool('invoke_subagent', { TypeName: '' }, active)).toMatchObject({
+    for (const TypeName of [undefined, '', 'custom', ' SeLf '])
+      expect(tool('invoke_subagent', { TypeName }, active)).toMatchObject({ decision: 'deny' });
+    expect(tool('invoke_subagent', { TypeName: 'research' }, active)).toMatchObject({
       decision: role ? 'deny' : 'allow',
     });
   }
