@@ -329,6 +329,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     const superagent = {
       PreToolUse: [{ matcher: '*', hooks: [handler] }],
       PreInvocation: [handler],
+      Stop: [handler],
     };
     const user = { custom: { enabled: false, Stop: [{ command: 'mine' }] }, extra: null };
     for (const initial of [
