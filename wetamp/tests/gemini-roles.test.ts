@@ -115,8 +115,9 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
   expect(Bun.spawnSync(['git', 'init', '-q', repo]).exitCode).toBe(0);
   writeFileSync(brief, 'neon-brief');
   let expected: string | null = 'gemini';
+  let requests = 0;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    const success = expected === 'gemini' && (await request.text()).includes('neon-brief');
+    const success = ++requests === 2 && expected === 'gemini' && (await request.text()).includes('neon-brief');
     return success ? Response.json(geminiReply(planFor(repo))) : new Response(null, { status: 201 });
   } });
   const restore = gatewayEnv(dir, server.url.href);
@@ -129,13 +130,14 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
   }));
   try {
     for (expected of ['gemini', 'codex', null]) {
+      requests = 0;
       const out = join(dir, `plan-${expected}.json`);
       const { ok, execution } = await draftPlan(brief, out);
       expect([ok, existsSync(out)]).toEqual([Boolean(expected), Boolean(expected)]);
       expect(execution.at(-1)).toMatchObject(expected ? { provider: expected, status: 'completed' } : { provider: 'claude', status: 'failed' });
       const gemini = execution.filter(a => a.provider === 'gemini');
-      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh']);
-      expect(gemini.map(a => a.status)).toEqual([expected === 'gemini' ? 'completed' : 'failed']);
+      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh', 'gemini-4-neon-%78high', 'gemini-4-neon-%68igh'].slice(0, expected === 'gemini' ? 2 : 3));
+      expect(gemini.map(a => a.status)).toEqual(expected === 'gemini' ? ['failed', 'completed'] : ['failed', 'failed', 'failed']);
       if (expected) expect(JSON.parse(readFileSync(out, 'utf8')).gemini_review).toBe(true);
     }
     delete tiers.routing.commander.by_console.gemini;
@@ -174,7 +176,10 @@ test('plan draft CLI returns one JSON receipt when native fallback logs', async 
     const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect({ receipt: JSON.parse(stdout), exit }).toMatchObject({ exit: 0, receipt: { ok: true, path: out, execution: [
       { provider: 'gemini', model: 'gemini-4-carbon-%68igh', status: 'failed', error: 'gateway HTTP 429' },
+      { provider: 'gemini', model: 'gemini-4-neon-%78high', status: 'failed', error: 'gateway HTTP 429' },
+      { provider: 'gemini', model: 'gemini-4-neon-%68igh', status: 'failed', error: 'gateway HTTP 429' },
       { provider: 'codex', model: 'gpt-6-astra', status: 'failed' },
+      { provider: 'codex', model: 'gpt-6.2-sol', status: 'failed' },
       { provider: 'claude', model: 'claude-fable-5-2', status: 'completed' },
     ] } });
     expect(stderr).toContain('codex.turn_ended_without_completion');

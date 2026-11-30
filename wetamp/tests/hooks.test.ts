@@ -1153,6 +1153,24 @@ describe('两条底线', () => {
 });
 
 describe('guard.cjs', () => {
+  test('G-1：Sol 6.2 根会话按元帅计量，Archon 工作区按将军放行', () => {
+    const { home, guard } = setup();
+    const model = 'gpt-6.2-sol';
+    const patch = {
+      tool_name: 'apply_patch',
+      tool_input: {
+        input: `*** Begin Patch\n*** Add File: large.txt\n+${lines(31).replaceAll('\n', '\n+')}\n*** End Patch`,
+      },
+    };
+    expect(reason(guard('codex', { ...patch, model }))).toContain('微改超限');
+    expect(reason(guard('codex', patch))).toContain('微改超限');
+    expect(reason(guard('codex', { ...patch, model: '' }))).toContain('微改超限');
+    expect(guard('codex', { ...patch, model: 'gpt-5.6-sol' })).toBeNull();
+
+    const workspace = gitRepo(join(home, 'archon', 'workspaces', 'test'));
+    expect(guard('codex', { ...patch, cwd: workspace, model })).toBeNull();
+  });
+
   test('G-1 block：三端拒绝超限，git 外与文档放行', () => {
     const { repo, guard } = setup();
     const agy = agyFixture();

@@ -26,13 +26,18 @@ const POLICY_ROUNDS = reviewRoundLimit(snapshotPolicy(loadTiers()));
 test('configured commander and coder routes follow their role pools', () => {
   const tiers = loadTiers();
   for (const [console, models] of [
-    ['codex', ['gpt-6-astra']],
-    ['gemini', ['gemini-4-carbon-%68igh']],
+    ['codex', ['gpt-6-astra', 'gpt-6.2-sol']],
+    ['gemini', ['gemini-4-carbon-%68igh', 'gemini-4-neon-%78high', 'gemini-4-neon-%68igh']],
     ['claude', ['claude-fable-5-2', 'claude-opus-5-5']],
   ] as const) {
     expect(resolveRoute(tiers, console, 'auto', 'command').candidates.map(a => a.model)).toEqual([
       ...models,
     ]);
+    if (console === 'codex') expect(tiers.tiers.commander.pools.chatgpt).toEqual([...models]);
+    if (console === 'gemini') {
+      expect(tiers.tiers.commander.pools.gemini).toEqual([...models]);
+      expect(tiers.routing.gemini?.command).toEqual([...models]);
+    }
     for (const [mode, models] of [
       ['auto', ['gpt-6.2-sol', 'gpt-5.6-sol', 'gpt-6.1-sol']],
       ['single:claude', ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
