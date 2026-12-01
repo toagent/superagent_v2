@@ -292,7 +292,21 @@ function main(input, client = 'claude') {
           )
         );
     } catch {} // Advisory cannot deny; failed transactions never reset usage state.
-  const additionalContext = [rollover, context, advisory].filter(Boolean).join('\n');
+  let route = null;
+  if (client === 'codex' && input?.hook_event_name === 'UserPromptSubmit') {
+    try {
+      const script = path.join(require('node:os').homedir(), '.ai-agent-shared/skills/agent-contract/scripts/kernel-route.py');
+      const { stdout, status } = require('node:child_process').spawnSync('python3', [script, client], {
+        input: JSON.stringify({ hook_event_name: input.hook_event_name, prompt: input.prompt, session_id: input.session_id }),
+        encoding: 'utf8',
+        timeout: 1000,
+        maxBuffer: 4096,
+      });
+      if (status === 0 && stdout)
+        route = JSON.parse(stdout).hookSpecificOutput?.additionalContext;
+    } catch {} // 路由失败时保留原有通知。
+  }
+  const additionalContext = [rollover, context, advisory, route].filter(Boolean).join('\n');
   return additionalContext
     ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } }
     : null;
