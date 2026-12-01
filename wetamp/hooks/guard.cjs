@@ -75,6 +75,32 @@ function gitRoot(cwd, reportError = false) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+function hasWorkerMarker(cwd) {
+  try {
+    for (let dir = cwd; ; dir = path.dirname(dir)) {
+      const dotGit = path.join(dir, '.git');
+      const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+      if (entry) {
+        if (!entry.isFile()) return false;
+        const pointer = /^gitdir: (.+)$/.exec(fs.readFileSync(dotGit, 'utf8').trim())?.[1];
+        if (!pointer) return false;
+        const gitDir = fs.realpathSync(path.resolve(dir, pointer));
+        const commonFile = path.join(gitDir, 'commondir');
+        if (!fs.lstatSync(commonFile).isFile()) return false;
+        const common = fs.readFileSync(commonFile, 'utf8').trim();
+        if (!common) return false;
+        const commonDir = fs.realpathSync(path.resolve(gitDir, common));
+        if (commonDir === gitDir || !fs.statSync(commonDir).isDirectory()) return false;
+        const marker = path.join(gitDir, 'superagent-role');
+        return fs.lstatSync(marker).isFile() && fs.readFileSync(marker, 'utf8').trim() === 'worker';
+      }
+      if (path.dirname(dir) === dir) return false;
+    }
+  } catch {
+    return false; // Unreadable or invalid Git metadata cannot confer the worker role.
+  }
+}
+
 // Why this session is derived (general/reviewer/worker), or null for the commander.
 function derivedBy(payload, client, env = process.env) {
   if (['general', 'strategist', 'reviewer', 'worker'].includes(env.SUPERAGENT_ROLE))
@@ -86,6 +112,7 @@ function derivedBy(payload, client, env = process.env) {
   if (typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd)) {
     const cwd = resolvePath(payload.cwd);
     if (cwd !== workspaces && within(cwd, workspaces)) return 'archon workspace';
+    if (hasWorkerMarker(cwd)) return 'worktree marker superagent-role=worker';
   }
   // Codex hook payloads carry the turn model; a model in both pools stays commander.
   if (
@@ -322,7 +349,8 @@ function commanderGate(payload, client, env, text) {
       (RESET_COMMANDS.includes(verb) || (verb === 'job' && action === 'exec'));
     const exemptCommand = ([command]) =>
       ['superagent', 'date', 'orca'].includes(path.basename(command)) ||
-      redline.expand(command, env) === path.join(home, '.wetamp/bin/tasks.sh');
+      [path.join(home, '.wetamp/bin/tasks.sh'), path.join(home, '.config/wetamp-bot/bot-api.sh')]
+        .includes(redline.expand(command, env));
     const [first, ...filters] = parsed?.argvs ?? [];
     let exempt = false;
     let reset = false;

@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { buildSecrets } from '../src/secrets/build';
 import { loadTiers } from '../src/config';
 import { Intake, intakeRoot, type Input } from '../src/intake';
-import { gitRepo, privatePathCases, tmp } from './helpers';
+import { gitRepo, privatePathCases, sh, tmp } from './helpers';
 import { testTimeout } from '@archon/paths/test-utils';
 await (
   createRequire(import.meta.url)('../hooks/redline.cjs') as { init: () => Promise<unknown> }
@@ -75,6 +75,8 @@ type Out = {
 } | null;
 const hookGuard = createRequire(import.meta.url)('../hooks/guard.cjs') as {
   decide: (payload: object, client: string, env: Record<string, string>) => Out;
+  derivedBy: (payload: object, client: string, env: Record<string, string>) => string | null;
+  sessionRole: (payload: object, client: string, env: Record<string, string>) => string;
 };
 
 function run(
@@ -1227,6 +1229,10 @@ describe('guard.cjs', () => {
       for (const fragment of ['排查预算已用完', 'job exec'])
         expect(call('over')).toContain(fragment);
       expect(call('exempt', 'superagent status && date')).toBeUndefined();
+      expect(
+        call('bot-delivery', '~/.config/wetamp-bot/bot-api.sh request-delivery 1')
+      ).toBeUndefined();
+      expect(call('same-name', '/tmp/bot-api.sh request-delivery 1')).toContain('排查预算');
       expect(call('mixed', 'superagent status && git status')).toContain('排查预算');
       if (client === 'claude') {
         const read = (base: string) => ({
@@ -1241,6 +1247,42 @@ describe('guard.cjs', () => {
       expect(call('fresh')).toBeUndefined();
     }
   }, 30_000);
+
+  test('G-1 仅识别 linked worktree 私有 Git 目录的 worker 标记', () => {
+    const { home, repo, guard } = setup(
+      hooksWith({ commander_gate: { mode: 'block', investigate_calls: 0 } })
+    );
+    sh('git worktree add -q --detach ../worker', repo);
+    const worktree = join(repo, '../worker');
+    const cwd = join(worktree, 'subdir');
+    mkdirSync(cwd);
+    const gitDir = sh('git rev-parse --absolute-git-dir', worktree).trim();
+    const marker = join(gitDir, 'superagent-role');
+    const role = (dir: string) =>
+      hookGuard.sessionRole({ cwd: dir }, 'claude', {
+        SUPERAGENT_HOME: home,
+      });
+    const call = (dir: string) => reason(guard('claude', { ...bash('git status'), cwd: dir }));
+
+    writeFileSync(join(repo, '.git/superagent-role'), 'worker\n');
+    expect(role(repo)).toBe('commander');
+    expect(call(repo)).toContain('排查预算');
+    expect(role(cwd)).toBe('commander');
+    expect(call(cwd)).toContain('排查预算');
+
+    writeFileSync(marker, ' worker\n');
+    expect(hookGuard.derivedBy({ cwd }, 'claude', { SUPERAGENT_HOME: home })).toBe(
+      'worktree marker superagent-role=worker'
+    );
+    expect(role(cwd)).toBe('general');
+    expect(call(cwd)).toBeUndefined();
+
+    for (const value of ['', 'general\n']) {
+      writeFileSync(marker, value);
+      expect(role(cwd)).toBe('commander');
+      expect(call(cwd)).toContain('排查预算');
+    }
+  });
 
   test('G-1 排查预算：三端仅对只读过滤管道沿用首段分类', () => {
     const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } });
