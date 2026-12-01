@@ -1248,40 +1248,47 @@ describe('guard.cjs', () => {
     }
   }, 30_000);
 
-  test('G-1 仅识别 linked worktree 私有 Git 目录的 worker 标记', () => {
+  test('G-1 识别 wetamp-bot worktree 子目录及符号链接', () => {
     const { home, repo, guard } = setup(
       hooksWith({ commander_gate: { mode: 'block', investigate_calls: 0 } })
     );
     sh('git worktree add -q --detach ../worker', repo);
     const worktree = join(repo, '../worker');
+    const tasks = join(home, '.config/wetamp-bot/tasks');
+    const alias = join(home, 'worker-link');
+    mkdirSync(join(worktree, 'subdir'));
+    mkdirSync(tasks, { recursive: true });
+    symlinkSync(worktree, alias);
+    writeFileSync(join(tasks, 'a.repo.json'), '{');
+    writeFileSync(join(tasks, 'b.repo.json'), JSON.stringify({ wt: alias, repo_path: repo }));
     const cwd = join(worktree, 'subdir');
-    mkdirSync(cwd);
-    const gitDir = sh('git rev-parse --absolute-git-dir', worktree).trim();
-    const marker = join(gitDir, 'superagent-role');
-    const role = (dir: string) =>
-      hookGuard.sessionRole({ cwd: dir }, 'claude', {
-        SUPERAGENT_HOME: home,
-      });
-    const call = (dir: string) => reason(guard('claude', { ...bash('git status'), cwd: dir }));
+    const env = { HOME: home, SUPERAGENT_HOME: home };
+    expect(hookGuard.derivedBy({ cwd }, 'claude', env)).toBe('wetamp-bot worktree');
+    expect(hookGuard.sessionRole({ cwd }, 'claude', env)).toBe('general');
+    expect(
+      reason(guard('claude', { ...bash('git status'), cwd: join(alias, 'subdir') }, env))
+    ).toBeUndefined();
+  });
 
-    writeFileSync(join(repo, '.git/superagent-role'), 'worker\n');
-    expect(role(repo)).toBe('commander');
-    expect(call(repo)).toContain('排查预算');
-    expect(role(cwd)).toBe('commander');
-    expect(call(cwd)).toContain('排查预算');
-
-    writeFileSync(marker, ' worker\n');
-    expect(hookGuard.derivedBy({ cwd }, 'claude', { SUPERAGENT_HOME: home })).toBe(
-      'worktree marker superagent-role=worker'
+  test('G-1 主检出、无有效 BOT 状态和旧标记均保留元帅预算', () => {
+    const { home, repo, guard } = setup(
+      hooksWith({ commander_gate: { mode: 'block', investigate_calls: 0 } })
     );
-    expect(role(cwd)).toBe('general');
-    expect(call(cwd)).toBeUndefined();
-
-    for (const value of ['', 'general\n']) {
-      writeFileSync(marker, value);
-      expect(role(cwd)).toBe('commander');
-      expect(call(cwd)).toContain('排查预算');
-    }
+    sh('git worktree add -q --detach ../worker', repo);
+    const worktree = join(repo, '../worker');
+    const gitDir = sh('git rev-parse --absolute-git-dir', worktree).trim();
+    writeFileSync(join(gitDir, 'superagent-role'), 'worker\n');
+    const env = { HOME: home, SUPERAGENT_HOME: home };
+    const check = (cwd: string) =>
+      expect(reason(guard('claude', { ...bash('git status'), cwd }, env))).toContain('排查预算');
+    check(worktree);
+    const tasks = join(home, '.config/wetamp-bot/tasks');
+    mkdirSync(tasks, { recursive: true });
+    writeFileSync(join(tasks, 'a.repo.json'), '{');
+    writeFileSync(join(tasks, 'b.repo.json'), JSON.stringify({ wt: worktree, repo_path: '' }));
+    check(worktree);
+    writeFileSync(join(tasks, 'c.repo.json'), JSON.stringify({ wt: repo, repo_path: repo }));
+    check(repo);
   });
 
   test('G-1 排查预算：三端仅对只读过滤管道沿用首段分类', () => {

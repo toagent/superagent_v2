@@ -75,30 +75,27 @@ function gitRoot(cwd, reportError = false) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-function hasWorkerMarker(cwd) {
+function isBotWorktree(cwd, env) {
+  const tasks = redline.expand('~/.config/wetamp-bot/tasks', env);
+  let entries;
   try {
-    for (let dir = cwd; ; dir = path.dirname(dir)) {
-      const dotGit = path.join(dir, '.git');
-      const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
-      if (entry) {
-        if (!entry.isFile()) return false;
-        const pointer = /^gitdir: (.+)$/.exec(fs.readFileSync(dotGit, 'utf8').trim())?.[1];
-        if (!pointer) return false;
-        const gitDir = fs.realpathSync(path.resolve(dir, pointer));
-        const commonFile = path.join(gitDir, 'commondir');
-        if (!fs.lstatSync(commonFile).isFile()) return false;
-        const common = fs.readFileSync(commonFile, 'utf8').trim();
-        if (!common) return false;
-        const commonDir = fs.realpathSync(path.resolve(gitDir, common));
-        if (commonDir === gitDir || !fs.statSync(commonDir).isDirectory()) return false;
-        const marker = path.join(gitDir, 'superagent-role');
-        return fs.lstatSync(marker).isFile() && fs.readFileSync(marker, 'utf8').trim() === 'worker';
-      }
-      if (path.dirname(dir) === dir) return false;
-    }
+    entries = fs.readdirSync(tasks, { withFileTypes: true });
   } catch {
-    return false; // Unreadable or invalid Git metadata cannot confer the worker role.
+    return false;
   }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.repo.json')) continue;
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(tasks, entry.name), 'utf8'));
+      const { wt, repo_path: repo } = record ?? {};
+      if (![wt, repo].every(value => typeof value === 'string' && path.isAbsolute(value))) continue;
+      const worktree = resolvePath(wt);
+      if (within(cwd, worktree) && worktree !== resolvePath(repo)) return true;
+    } catch {
+      // A missing or invalid record cannot confer the worker role.
+    }
+  }
+  return false;
 }
 
 // Why this session is derived (general/reviewer/worker), or null for the commander.
@@ -112,7 +109,7 @@ function derivedBy(payload, client, env = process.env) {
   if (typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd)) {
     const cwd = resolvePath(payload.cwd);
     if (cwd !== workspaces && within(cwd, workspaces)) return 'archon workspace';
-    if (hasWorkerMarker(cwd)) return 'worktree marker superagent-role=worker';
+    if (isBotWorktree(cwd, env)) return 'wetamp-bot worktree';
   }
   // Codex hook payloads carry the turn model; a model in both pools stays commander.
   if (

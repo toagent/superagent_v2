@@ -183,7 +183,7 @@ Orca 对话版 Neon 的默认目录为 `~/Library/Application Support/orca/antig
 执行 superagent 的 run、quick、job exec、wait、land、merge、decide、resume 会清零排查计数。
 Claude 的 Agent 和 Task 在 block 模式下会被拒绝。
 
-派生会话不受 G-1 限制。wetamp-bot 等外部启动器可在 linked worktree 的私有 Git 目录写入内容为 `worker` 的 `superagent-role` 文件来标记派生会话。
+派生会话不受 G-1 限制。守卫读取 wetamp-bot 自有的 `~/.config/wetamp-bot/tasks/*.repo.json`，解析路径后将工作目录位于 `wt` 且 `wt` 与 `repo_path` 不同的会话识别为派生会话。wetamp-bot 无需依赖 superagent。
 设 `SUPERAGENT_ALLOW_COMMANDER_WRITE=1` 可放行 G-1，
 设 `mode: advisory` 可降级为提示。计量或解析出错时提示并放行，原有安全护栏仍适用。
 
