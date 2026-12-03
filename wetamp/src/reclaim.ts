@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 // prettier-ignore
 import { Coordination, caller, coord, identityKey, ownerLabel, runScope, same, type Identity, type RunRef } from './coord';
-import { getRun, runStatuses } from './archon';
+import { getRun, QUERY_TIMEOUT_MS, runStatuses } from './archon';
 import { formatEngineTime, writeAtomic } from './config';
-import { loadLedger, mutateLedger } from './ledger';
+import { loadLedger, mutateLedger, type Ledger } from './ledger';
 import { cleanJob, readJobs } from './jobs';
 import { askNtfy, supersedeNtfyDecisions } from './ntfy';
 
@@ -33,6 +33,76 @@ const saveHeld = (c: Coordination, value: HeldAsk[]): void => {
   mkdirSync(join(c.d.sa, 'reclaim'), { recursive: true });
   writeAtomic(heldPath(c), JSON.stringify(value, null, 2) + '\n');
 };
+
+export const containsDelivery = (refs: string, target?: Ledger['delivery']): boolean =>
+  refs
+    .split('\n')
+    .some(ref =>
+      target
+        ? ref === `refs/heads/${target.branch}`
+        : ref.startsWith('refs/heads/') && !ref.startsWith('refs/heads/sa/')
+    );
+
+export function deliveryEmpty(l: Ledger, workingPath?: string | null): boolean {
+  const ref = `refs/heads/${l.branch}`;
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(['git', '-C', l.repo, ...args], {
+      timeout: QUERY_TIMEOUT_MS,
+      stderr: 'pipe',
+    });
+    if (result.exitCode !== 0) throw new Error('cannot resolve task delivery');
+    return result.stdout.toString().trim();
+  };
+  try {
+    if (!l.branch) return false;
+    const head = git('for-each-ref', '--format=%(refname) %(objectname)', ref)
+      .split('\n')
+      .find(line => line.startsWith(`${ref} `))
+      ?.slice(ref.length + 1);
+    if (!head) return !workingPath;
+    if (l.delivery?.branch === l.branch) return false;
+    const containing = git(
+      'for-each-ref',
+      '--contains',
+      head,
+      '--format=%(refname)',
+      'refs/heads/'
+    );
+    if (
+      containsDelivery(
+        containing
+          .split('\n')
+          .filter(line => line !== ref)
+          .join('\n'),
+        l.delivery
+      )
+    )
+      return true;
+    // An expired reflog cannot certify the branch's original baseline.
+    const log = git('rev-parse', '--path-format=absolute', '--git-path', `logs/${ref}`);
+    const [old, base] = readFileSync(log, 'utf8').split(' ', 2);
+    if (
+      !old ||
+      !/^0{40}(0{24})?$/.test(old) ||
+      !base ||
+      !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(base)
+    )
+      return false;
+    return (
+      head === base ||
+      !git(
+        'rev-list',
+        '-1',
+        head,
+        '--not',
+        base,
+        ...(l.delivery ? [`refs/heads/${l.delivery.branch}`] : [])
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 
 // prettier-ignore
 export class Reclaimer {
@@ -66,7 +136,9 @@ export class Reclaimer {
       if (!same(view.owner, o.owner) || view.generation !== o.generation || view.presence.state !== 'offline' || repo.presence.state === 'online' || this.successorOnline(o.owner, o.first_offline_at ?? this.now())) return;
       const ledger = loadLedger(run.run_id);
       mutateLedger(ledger, cur => {
-        if (cur.rejected === cur.archon_run_id) return;
+        if (cur.archon_run_id !== run.archon_run_id || cur.rejected === cur.archon_run_id) return;
+        let current; try { current = this.run(cur.archon_run_id, cur.repo); } catch { return; }
+        if (current.id !== cur.archon_run_id || !['failed', 'cancelled'].includes(current.status) || !deliveryEmpty(cur, current.working_path)) return;
         (cur.intervention_events ??= []).push({ at: new Date(this.now()).toISOString(), action: 'abandon', reason: 'offline_owner_cleanup', origin: 'engine', source: 'superagent', ok: true, evidence: { owner: o.owner, generation: o.generation } });
         cur.rejected = cur.archon_run_id;
       });

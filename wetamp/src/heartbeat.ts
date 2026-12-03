@@ -11,6 +11,8 @@ import { unknownProgress, type Progress } from './board/eta';
 import { HOLD_POLICY, holdAction, reasonOf } from './reasons';
 import { generalKey, type GeneralAssessment } from './stall';
 import type { NodeProgress } from './node-progress';
+import { loadLedger } from './ledger';
+import { deliveryEmpty } from './reclaim';
 
 // prettier-ignore
 interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; node?: string; coder?: boolean; role: string; model?: string | null; state: string; elapsed_s: number | null; last_activity_s: number | null; estimate: Progress; attention?: string; general?: GeneralAssessment; progress?: NodeProgress }
@@ -109,16 +111,28 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
   const projected = new Map(cockpit.runs.map(run => [run.id, run])), active = new Set(cockpit.active.map(run => run.id));
   for (const row of snapshot.rows) {
     if (row.archon_id && adopted.has(row.archon_id)) continue;
-    if (['completed', 'cancelled', 'abandoned'].includes(row.state)) continue;
+    if (['completed', 'abandoned'].includes(row.state)) continue;
     if (row.state === 'unreadable') { unreadable++; continue; }
     const owner = row.coordination?.owner;
     const repoPath = row.repo_path === '' ? undefined : row.repo_path;
     const running = row.state === 'running' && active.has(row.run_id);
-    const online = owner ? group(owner, row.repo, repoPath) : undefined;
+    if (row.state === 'cancelled' && (!owner || presenceOf(owner).state === 'online')) continue;
+    const online = owner && row.state !== 'cancelled' ? group(owner, row.repo, repoPath) : undefined;
     let marshal = online;
     if (!marshal) {
-      if (owner && row.state === 'failed') {
-        if (historical.has(row.run_id)) legacy++; else reclaim++;
+      if (owner && ['failed', 'cancelled'].includes(row.state)) {
+        const legacyRun = historical.has(row.run_id);
+        if (legacyRun || row.state === 'cancelled') {
+          let keep = false;
+          try {
+            const ledger = loadLedger(row.run_id);
+            keep = ledger.rejected !== ledger.archon_run_id && !deliveryEmpty(ledger, row.working_path);
+          } catch { /* Unreadable ledgers cannot confirm recoverable work. */ }
+          if (!keep) { if (legacyRun && row.state === 'failed') legacy++; continue; }
+        }
+        reclaim++;
+        const since = row.lastEvent ?? row.started_at;
+        orphanGroup(repoPath ?? row.repo).waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '负责人离线', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}` });
         continue;
       }
       const cwd = repoPath ?? row.repo;

@@ -8,7 +8,8 @@ import { Coordination, runScope, same, type Identity, type Presence, type RunRef
 import { lock } from '../src/archon';
 import { answerHeldOwnerAsk, Reclaimer, reclaimCoord } from '../src/reclaim';
 import { publishPendingNtfy, syncNtfy, type NtfyConfig } from '../src/ntfy';
-import { gitRepo, tmp } from './helpers';
+import { gitRepo, sh, tmp } from './helpers';
+import { loadLedger, mutateLedger } from '../src/ledger';
 
 // prettier-ignore
 const a: Identity = { client: 'codex', session_id: 'dead', host: hostname(), pid: 111, pid_start: 'old' };
@@ -100,6 +101,47 @@ test('reclaim leaves historically offline owners untouched and batch statuses pr
   ]);
 });
 
+test.each([true, false])(
+  'offline cleanup checks task commits and fresh run status (commits=%s)',
+  commits => {
+    const s = setup(() => ({ state: 'offline' })),
+      path = join(s.root, 'worktree');
+    const git = (args: string) => sh(`git ${args}`, s.run.repo).trim();
+    const head = git('rev-parse HEAD');
+    git('branch delivery');
+    if (!commits) git('commit --allow-empty -qm base');
+    git(`worktree add -qb feature "${path}"`);
+    mutateLedger(loadLedger('r1'), l => {
+      l.delivery = { branch: 'delivery', checkout: s.run.repo, head };
+    });
+    if (commits) {
+      git(`-C "${path}" commit --allow-empty -qm task`);
+      git('branch unrelated feature');
+    }
+    s.c.d.status = () => 'failed';
+    let status: 'failed' | 'cancelled' | 'running' = 'running',
+      now = 0;
+    const r = new Reclaimer(
+      s.c,
+      () => now,
+      () => ({ id: 'engine', status, working_path: path })
+    );
+    r.observe();
+    now = 86_400_000;
+    const observations = r.observe();
+    r.reclaim(observations);
+    expect(loadLedger('r1').rejected).toBeUndefined();
+    status = commits ? 'failed' : 'cancelled';
+    r.reclaim(observations);
+    expect(loadLedger('r1').rejected).toBe(commits ? undefined : 'engine');
+    if (commits) git('branch -f delivery feature');
+    r.reclaim(observations);
+    expect(loadLedger('r1').intervention_events).toMatchObject([
+      { reason: 'offline_owner_cleanup' },
+    ]);
+  }
+);
+
 test('reclaim observation isolates deleted repositories in saved and current evidence', () => {
   const s = setup(),
     missing = { ...s.run, run_id: 'missing', repo: join(s.root, 'deleted') },
@@ -133,7 +175,7 @@ test('accepted rollover rehabilitates legacy evidence while aged terminal owners
   expect(new Reclaimer(s.c, () => 120_002, () => ({ id: 'engine', status: 'running' })).reclaim([legacy]).transferred).toEqual(['r1']);
   let target: Presence['state'] = 'online', heir: Presence['state'] = 'online'; const next = { ...b, session_id: 'heir' }, probe = (who: Identity): Presence => { const state = same(who, a) ? 'offline' : same(who, next) ? heir : target; return state === 'online' ? { state, activity: 'idle' } : { state }; }, old = setup(probe), oldScope = runScope(old.run), observation = { ...legacy, generation: old.c.owner(oldScope).generation, first_offline_at: 0, last_offline_at: 86_400_000 }; old.c.d.status = () => 'failed';
   const reject = () => JSON.parse(readFileSync(join(old.sa, 'runs/r1.json'), 'utf8')).rejected; new Reclaimer(old.c, () => 86_400_000).reclaim([observation]); expect(reject()).toBeUndefined(); target = 'offline'; mkdirSync(join(old.sa, 'coord/rollovers'), { recursive: true }); writeFileSync(join(old.sa, 'coord/rollovers/heir.json'), JSON.stringify({ state: 'accepted', from: a, to: next, accepted_at: new Date(1).toISOString() })); new Reclaimer(old.c, () => 86_400_000).reclaim([observation]); expect(reject()).toBeUndefined(); heir = 'offline';
-  new Reclaimer(old.c, () => 86_399_999).reclaim([observation]); expect(reject()).toBeUndefined(); new Reclaimer(old.c, () => 86_400_000).reclaim([observation]);
+  new Reclaimer(old.c, () => 86_399_999).reclaim([observation]); expect(reject()).toBeUndefined(); new Reclaimer(old.c, () => 86_400_000, () => ({ id: 'engine', status: 'failed' })).reclaim([observation]);
   expect(JSON.parse(readFileSync(join(old.sa, 'runs/r1.json'), 'utf8'))).toMatchObject({ rejected: 'engine', intervention_events: [{ action: 'abandon', origin: 'engine', ok: true }] });
 });
 

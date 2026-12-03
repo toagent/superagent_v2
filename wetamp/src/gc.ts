@@ -30,6 +30,7 @@ import { makeWritable, runningEngineSnapshot } from './engine';
 import { inspectProcess } from './launcher';
 import { alive, parseJobRecord } from './jobs';
 import { createRequire } from 'node:module';
+import { containsDelivery } from './reclaim';
 export interface ScratchAction {
   path: string;
   action: 'removed' | 'skipped' | 'would_remove';
@@ -1045,16 +1046,10 @@ export function gc(
             if (!tree && removed) return;
             throw new GcSkip('registered branch missing');
           }
-          const merged = git(
-            'for-each-ref',
-            '--contains',
-            sha,
-            '--format=%(refname)',
-            'refs/heads/'
-          )
-            .trim()
-            .split('\n')
-            .some(r => r.startsWith('refs/heads/') && !r.startsWith('refs/heads/sa/'));
+          const merged = containsDelivery(
+            git('for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/heads/'),
+            run.status === 'cancelled' ? l.delivery : undefined
+          );
           // A failed run stays retryable through tick/decide whether or not it is fake.
           const disposable = engine.fake === true && run.status !== 'failed';
           if (run.status === 'failed' && l.rejected !== run.id && !finalReason)

@@ -11,7 +11,7 @@ import { EXIT, type Ledger } from '../src/cli';
 import { inspectProcess } from '../src/launcher';
 import { cwdFilter, renderPanel } from '../src/panel';
 import { generalKey } from '../src/stall';
-import { gitRepo, tmp } from './helpers';
+import { gitRepo, sh, tmp } from './helpers';
 const now = Date.parse('2026-10-29T10:00:00Z');
 // prettier-ignore
 const owner = (pid: number): Identity => ({ client: 'codex', host: 'host', pid, pid_start: `start-${String(pid)}` });
@@ -117,6 +117,52 @@ function runningSnapshot(repo: string): Snapshot {
 }
 
 const offline = (): Presence => ({ state: 'offline' });
+
+test('heartbeat counts historical failed and cancelled deliveries and shows how to claim them', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    sa = join(root, 'sa'),
+    path = join(root, 'worktree');
+  const previous = process.env.SUPERAGENT_HOME;
+  process.env.SUPERAGENT_HOME = sa;
+  try {
+    const head = sh('git rev-parse HEAD', repo).trim();
+    sh(
+      `git worktree add -qb sa/quick "${path}" && git -C "${path}" commit --allow-empty -qm task`,
+      repo
+    );
+    mkdirSync(join(sa, 'runs'), { recursive: true });
+    writeFileSync(
+      join(sa, 'runs/run-quick.json'),
+      JSON.stringify({
+        run_id: 'run-quick',
+        archon_run_id: 'archon-quick',
+        repo,
+        branch: 'sa/quick',
+        gen_dir: '',
+        workflow: 'quick',
+        delivery: { branch: 'main', checkout: repo, head },
+      })
+    );
+    for (const state of ['failed', 'cancelled']) {
+      const snap = runningSnapshot(repo);
+      snap.rows[0] = { ...snap.rows[0]!, state, working_path: path };
+      const result = heartbeat(
+        snap,
+        cockpit(snap, now),
+        now,
+        offline,
+        new Set(['run-quick']),
+        new Set()
+      );
+      expect(result.reclaim_pending).toBe(1);
+      expect(result.marshals[0]?.waiting[0]?.next).toBe('superagent claim run-quick');
+    }
+  } finally {
+    if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = previous;
+  }
+});
 
 test('负责人离线时保留运行详情与认领提示，排除过期的运行快照', () => {
   const snap = runningSnapshot(tmp());
