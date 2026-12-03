@@ -190,6 +190,54 @@ test('running stalled episode keeps its registered transient reason', () => {
   expect(folded).toMatchObject({ category: 'transient', signature: 'stalled' });
   expect(folded.retro).toEqual(ledger.retro);
 });
+test('诊断回归 A：自动恢复处置保留实际挂起原因', () => {
+  raw = { ...raw, status: 'running', completed_at: null, nodes: [] };
+  writeFileSync(join(artifactsOf(raw), 'verify-core.json'), JSON.stringify({ ok: true }));
+  ledger.dispositions = [
+    { at: ledger.started_at, reason: 'auto_recover', action: 'ask', ok: true },
+  ];
+  for (const reason of ['recovery_admission_unknown', 'effects_unknown']) {
+    ledger.auto_recover_paused = reason;
+    expect(episode()).toMatchObject({
+      category: 'transient',
+      reasons: ['recovery_admission_unknown'],
+    });
+  }
+  delete ledger.auto_recover_paused;
+  expect(episode().reasons).toEqual([]);
+});
+test('诊断回归 B：scope 挂起从本次失败起算', () => {
+  ledger.started_at = raw.last_activity_at = new Date(NOW - 900_000).toISOString();
+  writeFileSync(
+    join(artifactsOf(raw), 'verify-core.json'),
+    JSON.stringify({ decision: { kind: 'block', reason: 'scope_approval' } })
+  );
+  expect(foldEpisode(ledger, plan, raw, [], {}, NOW + 17_000).signals.orphan_hold).toBe(0);
+  expect(foldEpisode(ledger, plan, raw, [], {}, NOW + 600_001).signals.orphan_hold).toBe(1);
+});
+test('诊断回归 C：缺少退出证据的 lost 作业原因未知', () => {
+  mkdirSync(join(sa, 'jobs'));
+  const file = join(sa, 'jobs/lost.json');
+  const job = {
+    id: 'lost',
+    kind: 'codex',
+    state: 'lost',
+    role: 'general',
+    cwd: root,
+    title: 'review',
+    started_at: ledger.started_at,
+    signal: '',
+    exit_code: null,
+  };
+  writeFileSync(file, JSON.stringify(job));
+  expect(memoryTick({}, NOW, false).episodes[0]).toMatchObject({
+    category: 'transient',
+    signature: 'unclassified',
+    signals: zeros,
+  });
+  writeFileSync(file, JSON.stringify({ ...job, signal: 'SIGKILL' }));
+  expect(memoryTick({}, NOW, false).episodes[0]?.signature).toBe('engine_suspect');
+});
 test('cancelled and abandoned runs do not retain immutable orphan holds', () => {
   writeFileSync(
     join(artifactsOf(raw), 'verify-core.json'),
@@ -426,7 +474,7 @@ describe('EV1 incident replay', () => {
       saveEpisode(engineEpisode({ id: `job-${id}`, source: 'job', status: 'lost' }));
       writeFileSync(
         join(sa, `jobs/${id}.json`),
-        `{"id":"${id}","state":"${state}","started_at":"${new Date(NOW).toISOString()}","wrapper_pid":${process.pid},"pid":${process.pid}}`
+        `{"id":"${id}","state":"${state}","signal":"SIGKILL","started_at":"${new Date(NOW).toISOString()}","wrapper_pid":${process.pid},"pid":${process.pid}}`
       );
     }
     deliverEngineDefects({});

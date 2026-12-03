@@ -24,7 +24,7 @@ import { etaInput } from './board/eta';
 import { confined, workflowRoles } from './board/workflow';
 import { callsOf } from './report';
 import { readUsage } from './usage';
-import { readJobs } from './jobs';
+import { lostJobHasExitEvidence, readJobs } from './jobs';
 import { CLASSIFIED_HOLD_REASONS, reasonOf } from './reasons';
 import { redact } from './redact';
 import { caller, coord, repoScope } from './coord';
@@ -421,6 +421,14 @@ const mechanismAccuracy = (signature: string): string => {
     done = outcomes.filter(outcome => outcome.state === 'done').length;
   return outcomes.length ? `${String(Math.round((done / outcomes.length) * 100))}%` : '';
 };
+const holdSince = (run: RunView, ledger: Ledger): string =>
+  [run.metadata?.wait?.waitingSince, run.completed_at, run.last_activity_at].find(
+    at => at && Number.isFinite(parseDbTimestamp(at))
+  ) ?? ledger.started_at;
+const holdDisposed = (ledger: Ledger, since: string): boolean =>
+  ledger.dispositions?.some(
+    d => (d.ok || d.action === 'blocked') && Date.parse(d.at) >= parseDbTimestamp(since)
+  ) ?? false;
 const liveDefect = (
   episode: Episode,
   asks: Asks,
@@ -429,18 +437,20 @@ const liveDefect = (
   const hash = createHash('sha256').update(JSON.stringify(episode)).digest('hex');
   if (episode.source === 'job') {
     const job = jobs.find(current => `job-${current.id}` === episode.id);
-    return job?.state === episode.status ? `sha256=${hash} live=job:${job.state}` : null;
+    if (
+      job?.state !== episode.status ||
+      (episode.signature === 'engine_suspect' && !lostJobHasExitEvidence(job))
+    )
+      return null;
+    return `sha256=${hash} live=job:${job.state}`;
   }
   const ledger = loadLedger(episode.id),
     run = getRun(ledger.archon_run_id, ledger.repo),
     current = classifyRun(ledger, run);
   if (episode.signature === 'orphan_hold') {
     const hold = current.state.startsWith('held:') ? current.state.slice(5) : undefined,
-      since = run.metadata?.wait?.waitingSince ?? run.last_activity_at ?? ledger.started_at,
-      disposed =
-        ledger.dispositions?.some(
-          d => (d.ok || d.action === 'blocked') && Date.parse(d.at) >= Date.parse(since)
-        ) ?? false;
+      since = holdSince(run, ledger),
+      disposed = holdDisposed(ledger, since);
     if (!cockpitSignals([{ run_id: ledger.run_id, hold, since, disposed }], asks).orphan_hold)
       return null;
   } else if (run.status !== episode.status) return null;
@@ -659,8 +669,7 @@ const holdCodes: Partial<Record<string, string>> = {
   redline: 'coder_redline',
   needs: 'coder_needs',
 };
-const holdReason = (s: string): string =>
-  holdCodes[s] ?? reasonOf(s)?.code ?? 'unregistered_reason';
+const holdReason = (s: string): string | undefined => holdCodes[s] ?? reasonOf(s)?.code;
 const rowReasons = (rows: ReturnType<typeof evidenceRows>): string[] => [
   ...new Set(
     rows.flatMap(r =>
@@ -712,6 +721,10 @@ export function foldEpisode(
   prior?: Prior
 ): Episode {
   const run = etaInput(l, raw, events).run,
+    c = classifyRun(l, run),
+    recoveryUnknown =
+      c.state === 'held:recovery_admission_unknown' ||
+      ['effects_unknown', 'recovery_admission_unknown'].includes(l.auto_recover_paused ?? ''),
     ownAsks = Object.fromEntries(
       Object.entries(asks).filter(([k]) => k.startsWith(`${l.run_id}:`))
     ),
@@ -725,9 +738,8 @@ export function foldEpisode(
           : []),
         ...(abandoned(l) ? ['abandoned'] : []),
         ...(l.reason ? [l.reason] : []),
-        ...(l.dispositions ?? []).flatMap(d =>
-          ['recover', 'adopt', 'owner_lost'].includes(d.reason) ? [] : [holdReason(d.reason)]
-        ),
+        ...(recoveryUnknown ? ['recovery_admission_unknown'] : []),
+        ...(l.dispositions ?? []).flatMap(d => holdReason(d.reason) ?? []),
         ...[
           run.terminal_record?.error,
           run.metadata?.error,
@@ -741,22 +753,14 @@ export function foldEpisode(
     )
   );
   if (run.status === 'cancelled' && cancelled) reasons.push('cancelled_source');
-  const c = classifyRun(l, run),
+  const since = holdSince(run, l),
     signals = cockpitSignals(
       [
         {
           run_id: l.run_id,
           hold: c.state.startsWith('held:') ? c.state.slice(5) : undefined,
-          since: run.metadata?.wait?.waitingSince ?? run.last_activity_at ?? l.started_at,
-          disposed:
-            l.dispositions?.some(
-              d =>
-                (d.ok || d.action === 'blocked') &&
-                Date.parse(d.at) >=
-                  Date.parse(
-                    run.metadata?.wait?.waitingSince ?? run.last_activity_at ?? l.started_at
-                  )
-            ) ?? false,
+          since,
+          disposed: holdDisposed(l, since),
         },
       ],
       ownAsks,
@@ -1680,12 +1684,7 @@ export function memoryTick(
                 run_id: l.run_id,
                 hold: cache.hold,
                 since: cache.since,
-                disposed:
-                  l.dispositions?.some(
-                    d =>
-                      (d.ok || d.action === 'blocked') &&
-                      Date.parse(d.at) >= Date.parse(cache.since)
-                  ) ?? false,
+                disposed: holdDisposed(l, cache.since),
               },
             ],
             asks,
@@ -1707,10 +1706,7 @@ export function memoryTick(
           ),
           e = foldEpisode(l, plan, raw, events, asks, now, prior),
           etaMs = (eta?.[l.run_id]?.weight ?? 0) * 1000;
-        const heldSince =
-          raw.status === 'paused'
-            ? (raw.metadata?.wait?.waitingSince ?? raw.last_activity_at ?? l.started_at)
-            : undefined;
+        const heldSince = raw.status === 'paused' ? holdSince(raw, l) : undefined;
         if (
           triggered(e, heldSince, etaMs, now) ||
           existsSync(join(root(), 'episodes', `${e.id}.json`))
@@ -1791,7 +1787,7 @@ export function memoryTick(
             stamp: revision,
             episode: e,
             hold: c.state.startsWith('held:') ? c.state.slice(5) : undefined,
-            since: raw.metadata?.wait?.waitingSince ?? raw.last_activity_at ?? l.started_at,
+            since: holdSince(raw, l),
             prior_ms: prior.duration.p50,
           };
         }
@@ -1803,7 +1799,15 @@ export function memoryTick(
     for (const j of jobs)
       try {
         const id = `job-${j.id}`,
-          stamp = JSON.stringify([j.state, j.ended_at, j.exit_code, j.role, j.card]);
+          lostWithEvidence = lostJobHasExitEvidence(j),
+          stamp = JSON.stringify([
+            j.state,
+            j.ended_at,
+            j.exit_code,
+            j.role,
+            j.card,
+            ...(j.state === 'lost' ? [lostWithEvidence] : []),
+          ]);
         if (
           !j.role ||
           j.state === 'running' ||
@@ -1818,7 +1822,7 @@ export function memoryTick(
           p50 = quantiles(history).p50;
         if (['failed', 'lost'].includes(j.state) || (p50 > 0 && duration_ms > p50 * 2)) {
           const signals = {
-              engine_suspect: Number(j.state === 'lost'),
+              engine_suspect: Number(lostWithEvidence),
               dup_ask: 0,
               orphan_hold: 0,
               stale_answer: 0,
@@ -1828,7 +1832,9 @@ export function memoryTick(
                 ? ['review_failed']
                 : j.state === 'failed' && j.role === 'general'
                   ? ['coder_partial']
-                  : [],
+                  : j.state === 'lost' && !lostWithEvidence
+                    ? ['unclassified']
+                    : [],
             decision =
               j.state === 'failed'
                 ? { category: 'role' as const, signature: `${j.role}_job_failed` }
