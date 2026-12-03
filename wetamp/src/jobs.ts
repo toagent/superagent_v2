@@ -150,6 +150,11 @@ export function parseJobRecord(raw: string): Job {
   return job;
 }
 
+export const lostJobHasExitEvidence = (j: Job): boolean =>
+  j.state === 'lost' &&
+  ((typeof j.exit_code === 'number' && Number.isInteger(j.exit_code) && j.exit_code > 0) ||
+    (typeof j.signal === 'string' && j.signal.trim().length > 0));
+
 /** 全部登记作业（新的在前）。lost 仅作显示投影，不回写、不删除、不制造 ended_at；坏文件单列 bad。 */
 export function readJobs(): { jobs: Job[]; bad: string[] } {
   const jobs: Job[] = [];
