@@ -347,6 +347,22 @@ describe('syncOrca (injected only)', () => {
     await syncOrca(s.deps);
     expect(s.sets().at(-1)?.args).toContain('--read');
   });
+  test('offline failed run is reclaimable without adding an Orca need or unread flag', async () => {
+    const snapshot = frame(['failed']);
+    snapshot.rows[0] = { ...snapshot.rows[0]!, state: 'failed', nativeState: 'failed' };
+    const s = harness(snapshot);
+    s.deps.presence = () => ({ state: 'offline' });
+    const saved = { ...process.env };
+    process.env.SUPERAGENT_HOME = tmp();
+    try {
+      expect(await syncOrca(s.deps)).toEqual({ synced: true });
+      expect(s.sets()[0]?.args).toContain('跑 0 · 等你 0｜待回收 1');
+      expect(s.sets()[0]?.args).not.toContain('--unread');
+      expect(JSON.parse(s.h.saved ?? '')).toHaveProperty('needs', []);
+    } finally {
+      process.env = saved;
+    }
+  });
   test('unowned identity changes are compacted while removed needs preserve manual read status', async () => {
     const unowned = (active: string[], needs: string[] = []) => {
       const snapshot = frame(active, needs);

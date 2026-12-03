@@ -157,6 +157,7 @@ test('heartbeat counts historical failed and cancelled deliveries and shows how 
       );
       expect(result.reclaim_pending).toBe(1);
       expect(result.marshals[0]?.waiting[0]?.next).toBe('superagent claim run-quick');
+      expect(result.marshals[0]?.waiting[0]?.actionable).toBe(false);
     }
   } finally {
     if (previous === undefined) delete process.env.SUPERAGENT_HOME;

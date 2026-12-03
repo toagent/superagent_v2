@@ -132,7 +132,7 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
         }
         reclaim++;
         const since = row.lastEvent ?? row.started_at;
-        orphanGroup(repoPath ?? row.repo).waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '负责人离线', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}` });
+        orphanGroup(repoPath ?? row.repo).waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '负责人离线', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}`, actionable: false });
         continue;
       }
       const cwd = repoPath ?? row.repo;
