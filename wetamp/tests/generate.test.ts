@@ -866,6 +866,16 @@ test('coder command templates share the same scope decision rules', () => {
     expect(rules[0]).toContain(requirement);
 });
 
+test('repair templates classify fixture failures by ownership', () => {
+  for (const command of ['sa-repair', 'sa-fix']) {
+    const prompt = readFileSync(join(WETAMP, `templates/.archon/commands/${command}.md`), 'utf8');
+    expect(prompt).toContain(
+      '本包改动使授权写入范围内的测试数据、夹具或截图遮罩/基线失效时，就地更新这些测试资产'
+    );
+    expect(prompt).toContain('与本包改动无关的既有测试资产、环境或基线问题不修');
+  }
+});
+
 test('SHIFT_LEFT_ACCEPT HF3 fingerprint is stable and changes with template bytes or generation logic', () => {
   const root = join(tmp(), 'wetamp');
   for (const path of ['templates', 'src', 'schemas', 'bin', 'scripts'])
