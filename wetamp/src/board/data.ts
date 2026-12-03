@@ -89,6 +89,7 @@ export interface BoardRow {
   auto_retries: number;
   console: string;
   repo: string;
+  repo_path?: string;
   branch: string;
   evidence: string;
   plan: string;
@@ -377,6 +378,7 @@ export function rowOf(
     auto_retries: l.auto_retries?.length ?? 0,
     console: l.console,
     repo: basename(l.repo),
+    repo_path: l.repo,
     branch: l.branch,
     evidence: artifactsOf(run),
     plan: l.plan,

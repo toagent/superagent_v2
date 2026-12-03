@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { cockpit } from '../src/board/cockpit';
-import type { BoardRow, Snapshot } from '../src/board/data';
+import { rowOf, type BoardRow, type Snapshot } from '../src/board/data';
 // prettier-ignore
 import { adoptedRuns, heartbeat, responsibilities, queueTickStaleAlert, shouldWriteHeartbeat, tickHealth, type TickRecord } from '../src/heartbeat';
 import { coord, repoScope, same, type Identity, type Presence } from '../src/coord';
-import { EXIT } from '../src/cli';
+import { EXIT, type Ledger } from '../src/cli';
+import { inspectProcess } from '../src/launcher';
+import { cwdFilter, renderPanel } from '../src/panel';
 import { generalKey } from '../src/stall';
 import { gitRepo, tmp } from './helpers';
 const now = Date.parse('2026-10-29T10:00:00Z');
@@ -55,7 +58,10 @@ test('heartbeat groups only online owners and counts unreadable and unowned rows
       row('b', b),
       row('dead', dead, 'failed'),
       row('orphan', dead, 'held:gate'),
-      ...Array.from({ length: 100 }, (_, i) => row(`unowned-${String(i)}`, null)),
+      ...Array.from({ length: 100 }, (_, i) => ({
+        ...row(`unowned-${String(i)}`, null),
+        stale: true,
+      })),
       ...Array.from({ length: 100 }, (_, i) => row(`unreadable-${String(i)}`, a, 'unreadable')),
     ],
   };
@@ -76,6 +82,124 @@ test('heartbeat groups only online owners and counts unreadable and unowned rows
     id: 'orphan',
     waiting_for: '无人负责',
   });
+});
+
+function runningSnapshot(repo: string): Snapshot {
+  const ledger: Ledger = {
+    run_id: 'run-quick',
+    archon_run_id: 'archon-quick',
+    repo,
+    branch: 'sa/quick',
+    workflow: 'quick',
+    console: 'codex',
+    started_at: new Date(now - 120_000).toISOString(),
+    gen_dir: join(repo, 'gen'),
+    plan: 'plan.json',
+    log: join(repo, 'run.log'),
+    transcript: join(repo, 'run.jsonl'),
+    recoveries: [],
+  };
+  const current = rowOf(
+    ledger,
+    {
+      id: ledger.archon_run_id,
+      status: 'running',
+      metadata: { execution_owner: { host: hostname(), pid: process.pid } },
+      nodes: [{ nodeId: 'code-quick', state: 'running' }],
+    },
+    {
+      now,
+      roles: new Map([['code-quick', 'coder']]),
+      coordination: { owner: owner(3), presence: { state: 'offline' } },
+    }
+  );
+  return { at: new Date(now).toISOString(), summary: {}, rows: [current] };
+}
+
+const offline = (): Presence => ({ state: 'offline' });
+
+test('负责人离线时保留运行详情与认领提示，排除过期的运行快照', () => {
+  const snap = runningSnapshot(tmp());
+  snap.rows.push({ ...snap.rows[0]!, run_id: 'stale-run', stale: true });
+  const result = heartbeat(snap, cockpit(snap, now), now, offline, new Set(), new Set());
+  expect(result.unowned).toBe(2);
+  expect(result.marshals[0]?.running).toMatchObject([
+    { id: 'run-quick', node: 'code-quick', elapsed_s: 120, coder: true },
+  ]);
+  expect(result.marshals[0]?.waiting[0]).toMatchObject({
+    id: 'run-quick',
+    code: 'unowned',
+    next: 'superagent claim run-quick',
+  });
+});
+
+test('孤儿组用仓库绝对路径，真实路径和符号链接均能筛选并渲染', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    alias = join(root, 'alias');
+  symlinkSync(repo, alias);
+  const snap = runningSnapshot(repo);
+  const result = heartbeat(snap, cockpit(snap, now), now, offline, new Set(), new Set());
+  expect(result.marshals[0]).toMatchObject({ cwd: repo, project: 'repo', owner: 'unknown' });
+  for (const path of [repo, alias]) {
+    const output = renderPanel(result, { at: snap.at }, now, cwdFilter(path), 120);
+    expect(output).toContain('superagent claim run-quick');
+    expect(output).toContain('进行中\nrun-quick｜repo');
+    expect(output).toContain('已用 2m');
+    expect(output).toContain('将军 未知');
+    expect(output).not.toContain('暂无在跑任务');
+  }
+});
+
+test('仓库元帅在线时保留运行详情、认领提示和待回收计数', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    sa = join(root, 'sa');
+  const previous = process.env.SUPERAGENT_HOME;
+  mkdirSync(sa);
+  process.env.SUPERAGENT_HOME = sa;
+  try {
+    const scope = repoScope(repo);
+    const repositoryOwner: Identity = {
+      ...owner(process.pid),
+      host: hostname(),
+      pid_start: inspectProcess(process.pid).start!,
+    };
+    coord().claim(scope, repositoryOwner);
+    const ownership = coord().owner(scope);
+    expect(ownership.presence.state).toBe('online');
+    const snap = runningSnapshot(repo);
+    const result = heartbeat(snap, cockpit(snap, now), now, offline, new Set(), new Set());
+    expect(result).toMatchObject({ reclaim_pending: 1, unowned: 0 });
+    expect(result.marshals[0]).toMatchObject({
+      owner: 'unknown',
+      running: [{ id: 'run-quick' }],
+      waiting: [{ next: 'superagent claim run-quick' }],
+    });
+    expect(coord().owner(scope)).toEqual(ownership);
+  } finally {
+    if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = previous;
+  }
+});
+
+test('旧快照缺少或留空路径和负责人时仍按原仓库路径展示', () => {
+  const repo = tmp();
+  const snap = runningSnapshot(repo);
+  for (const repo_path of [undefined, '']) {
+    snap.rows[0] = {
+      ...snap.rows[0]!,
+      repo,
+      repo_path,
+      coordination: { owner: null, presence: { state: 'unknown' }, pending: 0 },
+      activeNodes: [],
+    };
+    const result = heartbeat(snap, cockpit(snap, now), now, offline, new Set(), new Set());
+    expect(result).toMatchObject({ reclaim_pending: 0, unowned: 1 });
+    expect(result.marshals.filter(cwdFilter(repo))[0]?.running).toMatchObject([
+      { id: 'run-quick', node: 'code-quick' },
+    ]);
+  }
 });
 
 test('heartbeat omits cleaned lost jobs from responsibilities', () => {

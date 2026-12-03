@@ -12,13 +12,16 @@ export const allMarshals: PanelFilter = () => true;
 export function cwdFilter(cwd: string): PanelFilter {
   if (!isAbsolute(cwd)) throw new Error('heartbeat --cwd requires an absolute path');
   const target = realpathSync(cwd);
+  const matches = (path: string): boolean => {
+    try {
+      return realpathSync(path) === target;
+    } catch {
+      return resolve(path) === target;
+    }
+  };
   return marshal => {
     const owner = marshal.owner === 'unknown' ? undefined : (marshal.owner as { cwd?: string }).cwd;
-    try {
-      return realpathSync(owner ?? marshal.cwd) === target;
-    } catch {
-      return resolve(owner ?? marshal.cwd) === target;
-    }
+    return matches(owner ?? marshal.cwd) || (!!marshal.repo_path && matches(marshal.repo_path));
   };
 }
 

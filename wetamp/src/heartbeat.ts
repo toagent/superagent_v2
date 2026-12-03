@@ -17,7 +17,7 @@ interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; 
 // prettier-ignore
 export interface Responsibility { id: string; kind?: 'run' | 'coord' | 'decision' | 'job'; since?: string; what: string; code: string; waiting_for: string; waited_s: number; next?: string; actionable?: boolean }
 // prettier-ignore
-interface Marshal { owner: Identity | 'unknown'; owner_key: (string | number | null)[] | 'unknown'; cwd: string; project: string; running: Item[]; waiting: Responsibility[]; line: string }
+interface Marshal { owner: Identity | 'unknown'; owner_key: (string | number | null)[] | 'unknown'; cwd: string; repo_path?: string; project: string; running: Item[]; waiting: Responsibility[]; line: string }
 // prettier-ignore
 export interface Heartbeat { at: string; reclaim_pending: number; legacy?: number; unowned: number; unreadable: number; heavy_queue?: Snapshot['heavy_queue']; marshals: Marshal[] }
 export const HEARTBEAT_INTERVAL_MS = 900_000;
@@ -92,17 +92,19 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
     coordination.set(key, { count: (found?.count ?? 0) + 1, oldest: found && found.oldest < message.at ? found.oldest : message.at });
   }
   let reclaim = 0, legacy = 0, unowned = 0, unreadable = 0;
-  const group = (owner: Identity, cwd: string): Marshal | undefined => {
+  const group = (owner: Identity, cwd: string, repoPath?: string): Marshal | undefined => {
     if (presenceOf(owner).state !== 'online') return;
-    const key = `${ownerId(owner)}\0${cwd}`, found = groups.get(key);
+    const key = `${ownerId(owner)}\0${cwd}\0${repoPath ?? ''}`, found = groups.get(key);
     if (found) return found;
-    const value: Marshal = { owner, owner_key: ownerKey(owner), cwd, project: basename(cwd), running: [], waiting: [], line: '' };
+    // Keep cwd stable for held-run cleanup records written by reclaim.
+    const value: Marshal = { owner, owner_key: ownerKey(owner), cwd, ...(repoPath ? { repo_path: repoPath } : {}), project: basename(cwd), running: [], waiting: [], line: '' };
     groups.set(key, value);
     return value;
   };
-  const orphan = (cwd: string, item: Responsibility): void => {
+  const orphanGroup = (cwd: string): Marshal => {
     const key = `unknown\0${cwd}`, found = groups.get(key), value = found ?? { owner: 'unknown' as const, owner_key: 'unknown' as const, cwd, project: basename(cwd), running: [], waiting: [], line: '无人负责' };
-    value.waiting.push(item); groups.set(key, value); unowned++;
+    groups.set(key, value);
+    return value;
   };
   const projected = new Map(cockpit.runs.map(run => [run.id, run])), active = new Set(cockpit.active.map(run => run.id));
   for (const row of snapshot.rows) {
@@ -110,20 +112,26 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
     if (['completed', 'cancelled', 'abandoned'].includes(row.state)) continue;
     if (row.state === 'unreadable') { unreadable++; continue; }
     const owner = row.coordination?.owner;
-    if (!owner) { unowned++; continue; }
-    if (presenceOf(owner).state !== 'online') {
-      if (row.state === 'failed') { if (historical.has(row.run_id)) legacy++; else reclaim++; }
-      else {
-        let repoOnline = false; try { repoOnline = coord().owner(repoScope(row.repo)).presence.state === 'online'; } catch { /* Historical repository may be gone. */ }
-        if (repoOnline) reclaim++;
-        else orphan(row.repo, { id: row.run_id, kind: 'run', since: row.lastEvent ?? row.started_at, what: row.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(row.lastEvent ?? row.started_at, now) ?? 0, next: `superagent claim ${row.run_id}` });
+    const repoPath = row.repo_path === '' ? undefined : row.repo_path;
+    const running = row.state === 'running' && active.has(row.run_id);
+    const online = owner ? group(owner, row.repo, repoPath) : undefined;
+    let marshal = online;
+    if (!marshal) {
+      if (owner && row.state === 'failed') {
+        if (historical.has(row.run_id)) legacy++; else reclaim++;
+        continue;
       }
-      continue;
+      const cwd = repoPath ?? row.repo;
+      let repoOnline = false;
+      if (owner) try { repoOnline = coord().owner(repoScope(cwd)).presence.state === 'online'; } catch { /* Historical repository may be gone. */ }
+      if (repoOnline) reclaim++; else unowned++;
+      if (!running && (!owner || repoOnline)) continue;
+      marshal = orphanGroup(cwd);
+      const since = row.lastEvent ?? row.started_at;
+      marshal.waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}` });
     }
-    const marshal = group(owner, row.repo);
-    if (!marshal) continue;
     const run = projected.get(row.run_id), nodes = row.activeNodes?.length ? row.activeNodes : [{ id: row.nodes.current ?? '', role: row.nodes.currentRole, model: row.model, progress: undefined }];
-    if (row.state === 'running' && active.has(row.run_id)) for (const node of nodes) marshal.running.push({
+    if (running) for (const node of nodes) marshal.running.push({
       id: row.run_id, kind: 'run', title: row.engine?.title ?? '任务标题未知', stage: run?.stage ?? row.state,
       ...(node.id ? { node: node.id } : {}), coder: node.role === 'coder', role: roleTag(node.role, node.model), model: node.model, state: row.state,
       elapsed_s: elapsedAt(row, now), last_activity_s: age(row.lastEvent, now),
@@ -132,6 +140,7 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
       ...(run?.reason ? { attention: run.reason } : {}),
       ...(snapshot.general?.[generalKey(row.run_id, node.id)] ? { general: snapshot.general[generalKey(row.run_id, node.id)] } : {}),
     });
+    if (!online) continue;
     const runPending = coordination.get(`run:${row.run_id}`);
     if (row.state !== 'running') {
       const code = row.engine?.reason.trim() ? row.engine.reason : row.askReason ?? row.state.replace('held:', ''), registered = reasonOf(code), hold = registered?.hold ?? code, translated = reasonText(code), policy = (HOLD_POLICY as Partial<Record<string, { next?: string }>>)[hold];
@@ -149,7 +158,14 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
     let owner: Identity = job.launcher;
     if (presenceOf(owner).state !== 'online') try { owner = coord().owner(repoScope(job.cwd)).owner ?? owner; } catch { /* Historical cwd may no longer resolve. */ }
     const marshal = group(owner, job.cwd), run = cockpit.active.find(item => item.id === job.id);
-    if (!marshal) { if (job.state === 'lost') reclaim++; else orphan(job.cwd, { id: job.id, kind: 'job', since: job.started_at, what: job.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(job.started_at, now) ?? 0, next: `superagent job clean ${job.id}` }); continue; }
+    if (!marshal) {
+      if (job.state === 'lost') reclaim++;
+      else {
+        orphanGroup(job.cwd).waiting.push({ id: job.id, kind: 'job', since: job.started_at, what: job.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(job.started_at, now) ?? 0, next: `superagent job clean ${job.id}` });
+        unowned++;
+      }
+      continue;
+    }
     if (job.state === 'running' && active.has(job.id)) marshal.running.push({ id: job.id, kind: 'job', title: job.title, stage: run?.stage ?? job.state, role: roleTag(job.tier, job.model), model: job.model, state: job.state, elapsed_s: age(job.started_at, now), last_activity_s: null, estimate: run?.progress ?? unknownProgress() });
     if (job.state === 'lost' && !job.ended_at) marshal.waiting.push({ id: job.id, kind: 'job', since: job.started_at, what: '作业丢失', code: 'lost', waiting_for: job.title, waited_s: age(job.started_at, now) ?? 0, next: `superagent job clean ${job.id}` });
   }
