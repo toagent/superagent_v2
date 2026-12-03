@@ -131,6 +131,7 @@ test('负责人离线时保留运行详情与认领提示，排除过期的运�
     code: 'unowned',
     next: 'superagent claim run-quick',
   });
+  expect(result.marshals[0]?.waiting[0]?.actionable).not.toBe(false);
 });
 
 test('孤儿组用仓库绝对路径，真实路径和符号链接均能筛选并渲染', () => {
@@ -174,7 +175,7 @@ test('仓库元帅在线时保留运行详情、认领提示和待回收计数',
     expect(result.marshals[0]).toMatchObject({
       owner: 'unknown',
       running: [{ id: 'run-quick' }],
-      waiting: [{ next: 'superagent claim run-quick' }],
+      waiting: [{ next: 'superagent claim run-quick', actionable: false }],
     });
     expect(coord().owner(scope)).toEqual(ownership);
   } finally {
@@ -199,6 +200,7 @@ test('旧快照缺少或留空路径和负责人时仍按原仓库路径展示',
     expect(result.marshals.filter(cwdFilter(repo))[0]?.running).toMatchObject([
       { id: 'run-quick', node: 'code-quick' },
     ]);
+    expect(result.marshals[0]?.waiting[0]?.actionable).toBe(false);
   }
 });
 

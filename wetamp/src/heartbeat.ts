@@ -128,7 +128,7 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
       if (!running && (!owner || repoOnline)) continue;
       marshal = orphanGroup(cwd);
       const since = row.lastEvent ?? row.started_at;
-      marshal.waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}` });
+      marshal.waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}`, ...(!owner || repoOnline ? { actionable: false } : {}) });
     }
     const run = projected.get(row.run_id), nodes = row.activeNodes?.length ? row.activeNodes : [{ id: row.nodes.current ?? '', role: row.nodes.currentRole, model: row.model, progress: undefined }];
     if (running) for (const node of nodes) marshal.running.push({

@@ -335,6 +335,16 @@ export async function syncOrcaDeliveries(): Promise<void> {
   }
 }
 
+// Orca shows only the running count and actionable waits for unknown owners.
+const orcaHeartbeat = (pulse: Heartbeat): Heartbeat => ({
+  ...pulse,
+  marshals: pulse.marshals.flatMap(marshal => {
+    if (marshal.owner !== 'unknown') return [marshal];
+    const waiting = marshal.waiting.filter(item => item.actionable !== false);
+    return waiting.length ? [{ ...marshal, running: [], waiting }] : [];
+  }),
+});
+
 export async function syncOrca(
   snapshotOrOverrides: Snapshot | Partial<OrcaDeps> = {},
   overrides: Partial<OrcaDeps> = {}
@@ -374,7 +384,8 @@ export async function syncOrca(
       source = snapshot ?? (await bounded(signal, () => d.load(signal))),
       c = cockpit(source, now);
     const pulse = heartbeat(source, c, now, d.presence),
-      next = orcaView(c, pulse);
+      next = orcaView(c, pulse),
+      compactPulse = orcaHeartbeat(pulse);
     signal.throwIfAborted();
     const saved = d.read(state);
     let previous: (OrcaView & { heartbeat: Heartbeat }) | undefined;
@@ -406,7 +417,7 @@ export async function syncOrca(
         };
     }
     if (
-      !shouldWriteHeartbeat(previous?.heartbeat, pulse, now) &&
+      !shouldWriteHeartbeat(previous?.heartbeat, compactPulse, now) &&
       previous?.status === next.status &&
       previous.comment.split('｜', 1)[0] === next.comment.split('｜', 1)[0] &&
       JSON.stringify(previous.needs) === JSON.stringify(next.needs)
@@ -436,7 +447,7 @@ export async function syncOrca(
       );
     }
     signal.throwIfAborted();
-    d.write(state, JSON.stringify({ ...next, heartbeat: pulse }) + '\n');
+    d.write(state, JSON.stringify({ ...next, heartbeat: compactPulse }) + '\n');
     return { synced: true };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };

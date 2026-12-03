@@ -368,6 +368,15 @@ describe('syncOrca (injected only)', () => {
     expect(await syncOrca(active.deps)).toEqual({ skipped: 'unchanged' });
     expect(active.sets().at(-1)?.args).not.toContain('--read');
   });
+  test('unowned running count changes refresh Orca without marking unread', async () => {
+    const s = harness(frame(['active']));
+    s.h.snapshot.rows[0]!.coordination = undefined;
+    expect(await syncOrca(s.deps)).toEqual({ synced: true });
+    s.h.snapshot.rows[0]!.stale = true;
+    expect(await syncOrca(s.deps)).toEqual({ synced: true });
+    expect(s.sets().at(-1)?.args).toContain('跑 0 · 等你 0｜归属未知 1');
+    expect(s.sets().at(-1)?.args).not.toContain('--unread');
+  });
   test('EV-R1-02 liveness expiry never completes nonterminal Orca work', async () => {
     const s = harness(frame(['active']));
     expect(await syncOrca(s.deps)).toEqual({ synced: true });
