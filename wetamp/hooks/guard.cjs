@@ -267,6 +267,8 @@ const DISPATCH_HELP =
 const RESET_COMMANDS = ['run', 'quick', 'wait', 'land', 'merge', 'decide', 'resume'];
 const READ_TOOLS = ['Read', 'NotebookRead', 'read_file', 'view_file'];
 const TEXT_FILTERS = ['head', 'tail', 'jq', 'grep', 'rg', 'wc', 'cut', 'sort', 'uniq', 'awk', 'sed'];
+const SHELL_READ_COMMANDS = ['cat', 'less', 'more', 'find', 'fd', 'ls', 'tree', 'bat'];
+const GIT_READ_COMMANDS = ['status', 'show', 'log', 'diff', 'blame', 'grep', 'ls-files'];
 const LIST_OPERATORS = ['&&', '||', ';', ';;', '&', '\n'];
 
 function readOnlyFilter([command, ...args]) {
@@ -306,6 +308,25 @@ function readOnlyFilter([command, ...args]) {
   return true;
 }
 
+function shellRead(argv) {
+  const [command, ...args] = argv;
+  const name = path.basename(command);
+  if (name === 'git') {
+    let i = 0;
+    while (args[i]?.startsWith('-')) {
+      const option = args[i++];
+      if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(option))
+        i++;
+    }
+    return GIT_READ_COMMANDS.includes(args[i]) && !args.slice(i + 1).includes('--output');
+  }
+  if (name === 'find') return !args.some(arg => /^-(?:delete|fprint|fprint0|fprintf|fls)$/.test(arg));
+  if (name === 'fd') return !args.some(arg => /^(-[xX]|--exec)/.test(arg));
+  if (name === 'tree') return !args.some(arg => /^(-o|--output)/.test(arg));
+  if (name === 'uniq') return args.filter(arg => arg === '-' || !arg.startsWith('-')).length < 2;
+  return SHELL_READ_COMMANDS.includes(name) || readOnlyFilter(argv);
+}
+
 function commanderGate(payload, client, env, text) {
   if (env.SUPERAGENT_ALLOW_COMMANDER_WRITE === '1') return null;
   const name = String(payload.tool_name || '');
@@ -316,10 +337,10 @@ function commanderGate(payload, client, env, text) {
     client === 'agy' ? AGY_WRITES.has(name) || AGY_EDITS.has(name) : microEdit.isEdit(client, name);
   const agent = client === 'claude' && ['Agent', 'Task'].includes(name);
   const investigate =
-    shell || read ||
+    read ||
     ['Grep', 'Glob', 'LS', 'LSP', 'list_dir', 'find_by_name', 'grep_search'].includes(name) ||
     name.startsWith('mcp__codegraph__') || name.startsWith('mcp__serena__');
-  if (!investigate && !edit && !agent) return null;
+  if (!shell && !investigate && !edit && !agent) return null;
   try {
     const gate = policy.commander_gate;
     microEdit.validateCommanderGate(gate);
@@ -367,7 +388,11 @@ function commanderGate(payload, client, env, text) {
     }
     if (exempt && !reset) return null;
     const write = edit || (parsed && !exempt) ? commanderWrite(payload, client, env, parsed, block) : null;
-    if (write || !investigate) return write;
+    if (write) return write;
+    const shellInvestigation = parsed && !parsed.writes.length &&
+      parsed.argvs.some(shellRead) &&
+      parsed.argvs.every(argv => argv[0] === 'cd' || exemptCommand(argv) || shellRead(argv));
+    if (!reset && !investigate && !shellInvestigation) return null;
     const file = stateFile(payload, env);
     if (!file) throw new Error('缺少会话身份');
     return withState(file, state =>
@@ -379,7 +404,7 @@ function commanderGate(payload, client, env, text) {
         const calls = state.investigate_calls === undefined ? 0 : state.investigate_calls;
         if (!Number.isSafeInteger(calls) || calls < 0) throw new Error('排查计量状态损坏');
         const message =
-          `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。`;
+          `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。测试、构建、部署与线上核验等执行命令不计入预算。`;
         if (calls >= gate.investigate_calls && block) return deny(`G-1 ${message}`);
         state.investigate_calls = calls + Number(calls <= gate.investigate_calls);
         return calls === gate.investigate_calls ? { systemMessage: `SUPERAGENT advisory G-1: ${message}` } : null;

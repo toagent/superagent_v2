@@ -1232,7 +1232,7 @@ describe('guard.cjs', () => {
       expect(
         call('bot-delivery', '~/.config/wetamp-bot/bot-api.sh request-delivery 1')
       ).toBeUndefined();
-      expect(call('same-name', '/tmp/bot-api.sh request-delivery 1')).toContain('排查预算');
+      expect(call('same-name', '/tmp/bot-api.sh request-delivery 1')).toBeUndefined();
       expect(call('mixed', 'superagent status && git status')).toContain('排查预算');
       if (client === 'claude') {
         const read = (base: string) => ({
@@ -1291,23 +1291,33 @@ describe('guard.cjs', () => {
     check(repo);
   });
 
-  test('G-1 排查预算：三端仅对只读过滤管道沿用首段分类', () => {
+  test('G-1 排查预算：三端仅计纯读调用，保留派单管道清零', () => {
     const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } });
-    const { guard } = setup(hooks);
+    const { home, guard } = setup(hooks);
     const agy = agyFixture(hooks);
     const cwd = tmp(); // Isolate investigation accounting from the repo write advisory.
     const cases = [
       ['cat a | head', false],
+      ['bun test', false],
+      ['shasum -a 256 x', false],
+      ['curl -s http://127.0.0.1/health', false],
+      ['bun test 2>&1 | tail -20', false],
+      ['cd .', false],
+      ['cd . && date && cat a.ts', true],
+      ['grep -n x a.ts', true],
+      ['git -C . log -3', true],
       ['superagent jobs | jq .', false],
       ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', false],
-      ['superagent jobs | tee out.txt', true],
-      ['superagent jobs | head >out.txt', true],
-      ['superagent jobs | sed -ni "1p" out.txt', true],
-      ['superagent jobs | sed "w out.txt"', true],
-      ['superagent jobs | awk \'{print > "out.txt"}\'', true],
-      ['superagent wait x 2>&1 | head -1', false],
+      ['superagent jobs | tee out.txt', false],
+      ['superagent jobs | head >out.txt', false],
+      ['superagent jobs | sed -ni "1p" out.txt', false],
+      ['superagent jobs | sed "w out.txt"', false],
+      ['superagent jobs | awk \'{print > "out.txt"}\'', false],
       ['superagent wait x | tee out.txt', false],
       ['git status', true],
+      ['superagent wait x 2>&1 | head -1', false],
+      ['git log -3', false],
+      ['cat a.ts', true],
     ] as const;
     for (const client of ['claude', 'codex', 'agy']) {
       for (const [i, [command, denied]] of cases.entries()) {
@@ -1328,6 +1338,13 @@ describe('guard.cjs', () => {
         if (denied) checked.toContain('排查预算');
         else checked.toBeUndefined();
       }
+      const session = client === 'agy' ? 'fixture' : `pipe-${client}`;
+      const file = join(
+        client === 'agy' ? agy.home : home,
+        'hooks',
+        `${createHash('sha256').update(session).digest('hex')}.json`
+      );
+      expect(JSON.parse(readFileSync(file, 'utf8')).investigate_calls).toBe(1);
     }
   }, 30_000);
 

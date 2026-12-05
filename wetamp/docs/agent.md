@@ -177,9 +177,12 @@ Orca 对话版 Neon 的默认目录为 `~/Library/Application Support/orca/antig
 命中 `risk_paths` 时拒绝本次写入。仓库外的计划和 scratch、仓库内的豁免路径不计。
 超出微改请用 `superagent quick --card <card.md> --accept "<cmd>" --scope "<glob>"`。
 
-终端、文件读取、代码索引等排查共享每会话预算。第 13 次调用会被拒绝，可在后台运行
+文件读取、搜索、代码索引和纯读 shell 调用共享每会话预算。第 13 次排查调用会被拒绝，可在后台运行
 `superagent job exec --title "<标题>" --role general --prompt-file <卡片> --output <结论文件>`。
-只含 superagent、date、orca、`~/.wetamp/bin/tasks.sh` 或 `~/.config/wetamp-bot/bot-api.sh` 的命令及对引擎证据、共享记忆的文件读取不计。
+纯读 shell 调用至少包含一个只读命令，其余命令也须只读，或为 `cd`、`superagent`、`date`、`orca`、
+`~/.wetamp/bin/tasks.sh`、`~/.config/wetamp-bot/bot-api.sh`。例如 `cd repo && git log -3` 计一次。
+对引擎证据和共享记忆的文件读取，以及原有豁免命令及其只读过滤管道，继续豁免。
+测试、构建、部署、线上核验及这类执行命令接只读过滤器的管道均不计入排查预算。
 执行 superagent 的 run、quick、job exec、wait、land、merge、decide、resume 会清零排查计数。
 Claude 的 Agent 和 Task 在 block 模式下会被拒绝。
 
