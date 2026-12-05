@@ -643,6 +643,10 @@ describe('quick', () => {
       expect(plan.packages[0].title).toBe('card.md');
       expect(plan.packages[0].accept[0].timeout_s).toBe(120);
       expect(plan.console).toBe('codex');
+      const minorPlan = quickPlan(parseArgs([...args, '--bump', 'minor']));
+      expect(loadPlan(minorPlan, [root]).version_bump).toBe('minor');
+      for (const bump of ['other', ''])
+        expect(() => quickPlan(parseArgs([...args, '--bump', bump]))).toThrow('--bump');
       expect(plan.mode).toBeUndefined();
       expect(plan.packages[0].review_reason).toBe('用户明确要求');
       expect(milestones(plan)[0].review).toBe(true);

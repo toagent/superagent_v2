@@ -184,6 +184,7 @@ import { engineHash, generate, newRunId, type Continuation } from './generate';
 import {
   assertReviewRouting,
   isWithinWriteRoots,
+  isVersionBump,
   loadPlan,
   milestones,
   scratch,
@@ -1078,6 +1079,9 @@ export function waitRuns(
 /** Materialize and validate the ordinary plan contract before using the run launcher. */
 export function quickPlan(a: Args): string {
   const size = quickSize(a.flags.size);
+  const bump = a.flags.bump;
+  if (bump !== undefined && !isVersionBump(bump))
+    throw new Error('quick --bump must be patch|minor|major');
   if (a.flags.card !== undefined && a.flags.goal !== undefined)
     throw new Error('quick requires either --goal <text> or --card <file>, not both');
   // Snapshot the full brief into the existing plan so later edits cannot change the run.
@@ -1123,6 +1127,7 @@ export function quickPlan(a: Args): string {
     ...(a.flags['request-ref'] !== undefined ? { request_ref: a.flags['request-ref'] } : {}),
     repo: git('rev-parse', '--show-toplevel'),
     base_ref: a.flags.base ?? git('symbolic-ref', '--short', 'HEAD'),
+    ...(bump !== undefined ? { version_bump: bump } : {}),
     ...(consoleClient !== undefined ? { console: consoleClient } : {}),
     ...(a.flags.environment
       ? { environment: a.flags.environment.map(cmd => ({ cmd, timeout_s: acceptTimeout })) }
@@ -3943,7 +3948,7 @@ interface CommandUsage {
 export const CLI_GLOBAL_OPTIONS = ['help', 'json'] as const satisfies readonly OptionName[];
 // prettier-ignore
 export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
-  { command: 'quick', audience: 'agent', flags: ['goal', 'card', 'accept', 'accept-timeout', 'environment', 'console', 'scope', 'risk', 'size', 'review-reason', 'no-cache', 'base', 'repo', 'request-ref', 'allow-overlap'] },
+  { command: 'quick', audience: 'agent', flags: ['goal', 'card', 'accept', 'accept-timeout', 'environment', 'console', 'scope', 'risk', 'size', 'bump', 'review-reason', 'no-cache', 'base', 'repo', 'request-ref', 'allow-overlap'] },
   { command: 'run', audience: 'agent', positionals: '<plan.json>', flags: ['allow-overlap', 'adopt', 'fresh'], operatorFlags: ['fake', 'lint-override'] },
   { command: 'retro', audience: 'agent', positionals: '<run>', flags: ['effect', 'improve'] },
   { command: 'plan', audience: 'agent', positionals: 'check <file> | draft <brief> <output>', flags: [], operatorFlags: ['lint-override'] },

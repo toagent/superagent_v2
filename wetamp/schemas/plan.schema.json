@@ -18,6 +18,11 @@
       "type": "string",
       "minLength": 1
     },
+    "version_bump": {
+      "enum": ["patch", "minor", "major"],
+      "default": "patch",
+      "description": "Local engine version increment when changes from this run are promoted"
+    },
     "concurrency": {
       "type": "integer",
       "minimum": 1,

@@ -11,6 +11,15 @@
 `quick` 仍会生成并冻结 plan，后续生命周期与 `run` 相同。不要用 `job exec` 代替有
 交付验收的工作包。
 
+## 引擎版本
+
+用 `superagent quick --bump minor ...`，或在 plan 顶层写 `"version_bump": "minor"`。
+修复和调整用 `patch`（缺省），新增能力用 `minor`，删除或改变现有 CLI、plan 或持久化契约用 `major`。
+
+引擎首次晋升从 `1.0.0` 起步。后续以候选提交祖先中的最高版本为基准，取该版本之后已合入 run 的最高 bump。
+晋升成功时只打本地 annotated tag `superagent-vA.B.C`，绝不 push。
+`superagent engine status` 显示当前版本、主检出 HEAD 是否同步（`source_in_sync`）和打标签失败时的 `version_error`。
+
 ## 全局工作入口
 
 当前 AI 可用结构化检索词定位跨项目事实，或读取全局待决队列：

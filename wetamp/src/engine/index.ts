@@ -18,13 +18,17 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { executionAdmissionLock } from '@archon/workflows/execution-lifecycle';
-import { getRun, lastJson, lock, runStatuses } from '../archon';
+import { archonRunIds, getRun, lastJson, lock, runProjections, runStatuses } from '../archon';
 import { WETAMP, home, writeAtomic } from '../config';
 import { inspectProcess } from '../launcher';
-import { scratch as scratchPaths } from '../plan';
+import { isVersionBump, scratch as scratchPaths, type VersionBump } from '../plan';
 import { runProbe, type ProbeEvidence } from '../probe';
 import { printLaunchd, type LaunchctlRunner } from '../launchd';
 import { caller, coord, repoScope } from '../coord';
+import { confined } from '../board/workflow';
+import { canonicalRepo } from '../debt';
+import { deliveryProjection, readPublishReceipt } from '../land';
+import { artifactsOf, loadLedger, readJson } from '../ledger';
 
 export const ENGINE_PROTOCOL_VERSION = 1;
 export const POST_PROMOTION_VERIFY_SHARD_COUNT = 24;
@@ -38,6 +42,8 @@ export interface EngineReceipt {
   results: { command: string; exit: number; duration_ms?: number; run_id?: string }[];
   at: string;
   bootstrap_evidence?: string;
+  version?: string;
+  version_error?: string;
 }
 // prettier-ignore
 export interface EngineVerifyRecord { sha: string; base: string; status: 'running' | 'passed' | 'failed' | 'superseded'; files: string[]; failed_files: string[]; log: string; at: string; attempt?: string; checkout?: string; pid?: number; pid_start?: string; ppid?: number; pgid?: number; pgid_start?: string; host?: string; token?: string; signal?: NodeJS.Signals; error?: string; failure_kind?: 'infrastructure' | 'regression'; reported?: boolean; retries?: number; }
@@ -107,6 +113,101 @@ const git = (args: string[], cwd = sourceRoot()): string => {
 };
 const canonicalSha = (value: string): string => git(['rev-parse', '--verify', `${value}^{commit}`]);
 const releaseHead = (): string => git(['rev-parse', '--verify', 'refs/heads/1.0.0^{commit}']);
+const primaryCheckout = (): string =>
+  git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+
+const VERSION_PREFIX = 'superagent-v';
+const BUMP_ORDER = { patch: 0, minor: 1, major: 2 } satisfies Record<VersionBump, number>;
+
+function highestVersionTag(filter: '--merged' | '--points-at', sha: string): string | undefined {
+  return git(['tag', '--list', filter, sha, '--sort=-version:refname', `${VERSION_PREFIX}*`])
+    .split('\n')
+    .find(tag => /^superagent-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag));
+}
+
+function versionRuns(sha: string, previousTag?: string): { bump: VersionBump; runs: string[] } {
+  const repo = canonicalRepo(sourceRoot());
+  const ledgers = ledgerPaths().flatMap(path => {
+    try {
+      const ledger = loadLedger(basename(path, '.json'));
+      return canonicalRepo(ledger.repo) === repo ? [ledger] : [];
+    } catch {
+      return [];
+    }
+  });
+  let bump: VersionBump = 'patch';
+  const runs: string[] = [];
+  if (ledgers.length === 0) return { bump, runs };
+  const range = new Set(
+    git(['rev-list', previousTag ? `refs/tags/${previousTag}..${sha}` : sha]).split('\n')
+  );
+  const projections = runProjections(ledgers.flatMap(archonRunIds));
+  for (const ledger of ledgers) {
+    const integrated = deliveryProjection(ledger);
+    const published = archonRunIds(ledger).some(id => {
+      try {
+        const run = projections ? projections.get(id) : getRun(id, ledger.repo);
+        const artifacts = run?.output_root && confined(ledger, artifactsOf(run));
+        return (
+          !!artifacts &&
+          readdirSync(artifacts).some(file => {
+            if (!/^publish-.+\.json$/.test(file)) return false;
+            const receipt = readPublishReceipt(ledger, artifacts, file);
+            return (
+              !!receipt &&
+              receipt.integrated !== receipt.target_tip &&
+              range.has(receipt.integrated)
+            );
+          })
+        );
+      } catch {
+        return false; // Missing or retired artifacts supply no publication evidence.
+      }
+    });
+    if (
+      !published &&
+      (!integrated ||
+        integrated.integrated === integrated.target_tip ||
+        !range.has(integrated.integrated))
+    )
+      continue;
+    runs.push(ledger.run_id);
+    try {
+      const path = confined(ledger, join(ledger.gen_dir, 'plan.json'));
+      const version = path && (readJson(path) as { version_bump?: unknown } | null)?.version_bump;
+      if (isVersionBump(version) && BUMP_ORDER[version] > BUMP_ORDER[bump]) bump = version;
+    } catch {
+      // Retained delivery receipts without a readable frozen plan contribute the default patch.
+    }
+  }
+  return { bump, runs: runs.sort() };
+}
+
+function tagPromotion(sha: string): string {
+  const existing = highestVersionTag('--points-at', sha);
+  if (existing) return existing.slice(VERSION_PREFIX.length);
+  const previous = highestVersionTag('--merged', sha);
+  const { bump, runs } = versionRuns(sha, previous);
+  let version = '1.0.0';
+  if (previous) {
+    const [major, minor, patch] = previous.slice(VERSION_PREFIX.length).split('.').map(BigInt);
+    version = {
+      major: [major + 1n, 0n, 0n],
+      minor: [major, minor + 1n, 0n],
+      patch: [major, minor, patch + 1n],
+    }[bump].join('.');
+  }
+  git([
+    'tag',
+    '--no-sign',
+    '-a',
+    VERSION_PREFIX + version,
+    sha,
+    '-m',
+    `superagent ${version}\nbump: ${bump}\nruns: ${runs.join(', ') || '(none)'}`,
+  ]);
+  return version;
+}
 
 const receiptPath = (sha: string): string => join(receiptsDir(), `${sha}.json`);
 const receipt = (sha: string): EngineReceipt | undefined => {
@@ -829,7 +930,7 @@ export function promote(
     }
     marker = beginPromotion(sha);
     const snapshot = prepareSnapshot(sha, retryingFailedCandidate);
-    const next = bootstrapEvidence
+    const next: EngineReceipt = bootstrapEvidence
       ? (() => {
           const evidence = resolve(bootstrapEvidence);
           if (!existsSync(evidence)) throw new Error('engine promote: bootstrap evidence missing');
@@ -878,6 +979,17 @@ export function promote(
       throw new Error('engine promote: 1.0.0 was rewritten during acceptance');
     writeAtomic(receiptPath(sha), JSON.stringify(next, null, 2) + '\n');
     switchCurrent(snapshot);
+    try {
+      next.version = tagPromotion(sha);
+    } catch (error) {
+      next.version_error = error instanceof Error ? error.message : String(error);
+    }
+    try {
+      writeAtomic(receiptPath(sha), JSON.stringify(next, null, 2) + '\n');
+    } catch (error) {
+      console.warn(`engine promote: version receipt update failed: ${String(error)}`);
+      if (next.version_error) console.warn(next.version_error);
+    }
     const promoted: PromotionMarker = {
       ...marker,
       status: 'promoted',
@@ -1010,6 +1122,22 @@ export function engineStatus(): Record<string, unknown> {
     counts[key][state] = (counts[key][state] ?? 0) + 1;
   }
   const currentSha = current && basename(current);
+  const currentReceipt = currentSha ? receipt(currentSha) : undefined;
+  let version: string | null = null;
+  let sourceInSync: boolean | null = null;
+  if (currentSha) {
+    try {
+      const tag = highestVersionTag('--points-at', currentSha);
+      version = tag ? tag.slice(VERSION_PREFIX.length) : null;
+    } catch {
+      version = currentReceipt?.version ?? null;
+    }
+    try {
+      sourceInSync = git(['rev-parse', '--verify', 'HEAD'], primaryCheckout()) === currentSha;
+    } catch {
+      // A missing source checkout leaves synchronization unknown.
+    }
+  }
   let verify: EngineVerifyRecord | null = null;
   try {
     verify = verifyRecord(releaseHead()) ?? null;
@@ -1019,6 +1147,9 @@ export function engineStatus(): Record<string, unknown> {
   const verified = receipts();
   return {
     current,
+    version,
+    version_error: currentReceipt?.version_error ?? null,
+    source_in_sync: sourceInSync,
     verify,
     hold: engineHold(),
     protocol_version: ENGINE_PROTOCOL_VERSION,

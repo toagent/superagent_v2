@@ -57,6 +57,10 @@ export interface Plan {
   delivery_checkout?: string;
   base_ref: string;
   /**
+   * Local engine version increment when changes from this run are promoted
+   */
+  version_bump?: 'patch' | 'minor' | 'major';
+  /**
    * Only 1 is supported: packages share one worktree and run serially
    */
   concurrency?: number;

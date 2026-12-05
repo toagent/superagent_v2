@@ -6,12 +6,17 @@ import { join, sep } from 'node:path';
 import { WETAMP, assertSQLite, usesNeonCoder, type Console } from './config';
 import type { PolicyBudget } from '../../packages/workflows/src/provider-attempts';
 import { GENERATED_OUTPUT_PATHS, type Plan as PlanInput } from './plan-types.generated';
+import planSchema from '../schemas/plan.schema.json';
 export { GENERATED_OUTPUT_PATHS };
 /** Runtime plans resolve the optional wire budget once at ingestion. */
 export type Plan = Omit<PlanInput, 'budget'> & { budget: NonNullable<PlanInput['budget']> };
 export type Pkg = Plan['packages'][number];
 export type Requirement = NonNullable<Pkg['requirements']>[number];
 export type Check = Pkg['accept'][number];
+export type VersionBump = NonNullable<PlanInput['version_bump']>;
+const VERSION_BUMPS = planSchema.properties.version_bump.enum;
+export const isVersionBump = (value: unknown): value is VersionBump =>
+  VERSION_BUMPS.some(bump => bump === value);
 
 export function assertReviewRouting(plan: Pick<Plan, 'mode' | 'gemini_review'>): void {
   if (plan.gemini_review && usesNeonCoder(plan.mode))
@@ -97,7 +102,7 @@ export function validatePlan(data: unknown, roots = writeRoots()): Plan {
   )
     Reflect.deleteProperty(data.budget, 'enforcement');
   validator ??= new Ajv2020.default({ allErrors: true, validateFormats: false }).compile(
-    JSON.parse(readFileSync(join(WETAMP, 'schemas', 'plan.schema.json'), 'utf8'))
+    planSchema
   );
   if (!validator(data)) {
     const errs = (validator.errors ?? []).map(e => `${e.instancePath || '/'} ${e.message ?? ''}`);

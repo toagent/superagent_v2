@@ -58,6 +58,7 @@ export const OPTIONS = {
   scope: { type: 'string', multiple: true },
   risk: { type: 'string' },
   size: { type: 'string', metavar: 'S|M|L' },
+  bump: { type: 'string', metavar: 'level' },
   'review-reason': { type: 'string' },
   'review-whitelist': { type: 'boolean' },
   'no-cache': { type: 'boolean' },

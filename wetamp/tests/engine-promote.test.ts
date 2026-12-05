@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import {
   chmodSync,
   existsSync,
@@ -29,6 +30,7 @@ import {
   runSnapshotProbe,
 } from '../src/engine';
 import type { ProbeEvidence } from '../src/probe';
+import type { PublishReceipt } from '../src/integration';
 import { removeTempTree, testTimeout } from '@archon/paths/test-utils';
 import { sh, tmp } from './helpers';
 
@@ -99,6 +101,120 @@ const recordVerify = (
 
 // prettier-ignore
 const successfulProbe = (): ProbeEvidence => JSON.parse('{"ok":true,"level":"G1","run_id":"probe-run","duration_ms":7,"evidence_path":"/probe/evidence.json"}');
+
+test(
+  'promotion versions use published runs, default to patch and reuse an existing tag',
+  () => {
+    const f = sourceFixture();
+    const first = f.sha();
+    const sa = process.env.SUPERAGENT_HOME!;
+    const engine = join(sa, 'engine');
+    mkdirSync(process.env.ARCHON_HOME!, { recursive: true });
+    using db = new Database(join(process.env.ARCHON_HOME!, 'archon.db'));
+    db.exec(`CREATE TABLE remote_agent_workflow_runs (
+    id TEXT, status TEXT, working_path TEXT, output_root TEXT, started_at TEXT, completed_at TEXT
+  )`);
+    const record = (id: string, integrated: string, target_tip: string, version_bump?: string) => {
+      const gen_dir = join(sa, 'gen', id);
+      const output = join(sa, 'output');
+      const artifacts = join(output, 'artifacts', 'runs', id);
+      const target = { checkout: f.source, branch: '1.0.0', head: target_tip };
+      mkdirSync(gen_dir, { recursive: true });
+      mkdirSync(artifacts, { recursive: true });
+      mkdirSync(join(sa, 'runs'), { recursive: true });
+      writeFileSync(join(gen_dir, 'plan.json'), JSON.stringify({ version_bump }));
+      writeFileSync(
+        join(sa, 'runs', `${id}.json`),
+        JSON.stringify({
+          run_id: id,
+          archon_run_id: id,
+          gen_dir,
+          repo: f.source,
+          branch: target.branch,
+          workflow: 'test',
+          delivery: target,
+        })
+      );
+      const receipt: PublishReceipt = {
+        task: id,
+        source: integrated,
+        target,
+        target_tip,
+        integrated,
+        contract: 'test',
+        evidence: 'test',
+        status: 'published',
+      };
+      writeFileSync(join(artifacts, 'publish-m1.json'), JSON.stringify(receipt));
+      db.run(
+        "INSERT INTO remote_agent_workflow_runs VALUES (?, 'completed', NULL, ?, NULL, NULL)",
+        [id, output]
+      );
+    };
+    const deps = { probe: successfulProbe, followConsole: () => {} };
+    const gitBin = Bun.which('git')!;
+    const bin = join(f.root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'git'),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >> '${f.root}/git-calls'\nexec '${gitBin}' "$@"\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    expect(promote(first, f.evidence, deps).version).toBe('1.0.0');
+    sh('git tag -a v90.0.0 -m upstream', f.source);
+    const patch = commit(f.source, 'patch');
+    record('legacy-plan-run', patch, first);
+    recordVerify(patch, first);
+    expect(promote(patch, undefined, deps).version).toBe('1.0.1');
+    const minor = commit(f.source, 'minor');
+    record('minor-run', minor, patch, 'minor');
+    const next = commit(f.source, 'legacy-plan');
+    record('legacy-run', next, minor);
+    record('no-op-run', next, next, 'major');
+    recordVerify(next, patch);
+    expect(promote(next, undefined, deps).version).toBe('1.1.0');
+    const annotation = sh("git tag -l 'superagent-v1.1.0' -n9", f.source);
+    for (const part of ['superagent-v1.1.0', 'minor', 'minor-run', 'legacy-run'])
+      expect(annotation).toContain(part);
+    expect(annotation).not.toContain('no-op-run');
+    const major = commit(f.source, 'major');
+    record('major-run', major, next, 'major');
+    recordVerify(major, next);
+    expect(promote(major, undefined, deps).version).toBe('2.0.0');
+    expect(engineStatus()).toMatchObject({ version: '2.0.0', source_in_sync: true });
+    const tagged = sh('git rev-parse superagent-v2.0.0', f.source);
+    expect(rollback()).toEqual({ from: major, to: next });
+    rmSync(join(engine, 'rejected.json'));
+    rmSync(join(engine, 'receipts', `${major}.json`));
+    writeFileSync(join(engine, 'promotions', `${major}.json`), '{"status":"failed"}');
+    expect(promote(major, undefined, deps).version).toBe('2.0.0');
+    expect(sh('git rev-parse superagent-v2.0.0', f.source)).toBe(tagged);
+    expect(readFileSync(join(f.root, 'git-calls'), 'utf8')).not.toMatch(/(?:^| )push(?: |$)/m);
+  },
+  testTimeout(120_000)
+);
+
+test(
+  'a conflicting version tag leaves promotion successful and the original error visible',
+  () => {
+    const f = sourceFixture();
+    const first = f.sha();
+    const deps = { probe: successfulProbe, followConsole: () => {} };
+    sh(`git tag -a superagent-v1.0.0 -m baseline '${first}^'`, f.source);
+    sh(
+      `side=$(printf side | git commit-tree '${first}^{tree}' -p '${first}^') && git tag -a superagent-v1.0.1 -m conflicting "$side"`,
+      f.source
+    );
+    const promoted = promote(first, f.evidence, deps);
+    expect(currentEngineSnapshot()).toEndWith(first);
+    expect(promoted).toMatchObject({
+      version_error: expect.stringContaining("tag 'superagent-v1.0.1' already exists"),
+    });
+    expect(engineStatus()).toMatchObject({ version: null, version_error: promoted.version_error });
+  },
+  testTimeout(60_000)
+);
 
 test('engine acceptance removes success, failure, and timeout scratch but refuses a symlink', () => {
   const root = tmp(),

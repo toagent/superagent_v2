@@ -153,12 +153,19 @@ export function publishEvidence(
 
 /** Read-only projection of a durable PUBLISH receipt. */
 export function publishProjection(l: Ledger, run: RunView): PublishReceipt | undefined {
+  const evidence = publishEvidence(run);
+  return evidence && readPublishReceipt(l, artifactsOf(run), evidence.file);
+}
+
+/** A finalized receipt also survives a crash before the workflow records node completion. */
+export function readPublishReceipt(
+  l: Ledger,
+  artifacts: string,
+  file: string
+): PublishReceipt | undefined {
   try {
-    const evidence = publishEvidence(run);
-    if (!l.delivery || !evidence) return;
-    const value = evidenceJson(l, artifactsOf(run), evidence.file) as
-      | Partial<PublishReceipt>
-      | undefined;
+    if (!l.delivery) return;
+    const value = evidenceJson(l, artifacts, file) as Partial<PublishReceipt> | undefined;
     return value?.status === 'published' &&
       value.task === l.run_id &&
       value.target?.checkout === l.delivery.checkout &&
