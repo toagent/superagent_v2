@@ -217,7 +217,12 @@ export interface Tiers {
     };
     /** 以下四项写入 <gen>/policy.json，供 sa-check 推断交付风险（F-13）与预留未知用量（F-16）。 */
     risk_paths: string[];
-    commander_gate: { mode: 'block' | 'advisory'; investigate_calls: number };
+    commander_gate: {
+      mode: 'block' | 'advisory';
+      investigate_calls: number;
+      rules?: { prefix: string[]; class: 'read' | 'exec' | 'neutral' }[];
+      read_tools?: string[];
+    };
     code_extensions: string[];
     exempt_paths: string[];
     budget_floor: { S: number };

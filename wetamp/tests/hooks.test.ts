@@ -86,7 +86,8 @@ function run(
   env: Record<string, string>,
   hooks = HOOKS,
   exitCode = 0,
-  cwd?: string
+  cwd?: string,
+  observeStderr?: (stderr: string) => void
 ): Out {
   const p = Bun.spawnSync(['node', join(hooks, file), client], {
     stdin: Buffer.from(JSON.stringify(payload)),
@@ -95,7 +96,9 @@ function run(
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  expect(p.stderr.toString()).not.toContain('superagent guard:');
+  const stderr = p.stderr.toString();
+  expect(stderr).not.toContain('superagent guard:');
+  observeStderr?.(stderr);
   expect(p.exitCode).toBe(exitCode);
   const out = p.stdout.toString().trim();
   const result = out ? (JSON.parse(out) as Out) : null;
@@ -164,7 +167,13 @@ function agyFixture(hooks = HOOKS) {
   return {
     home,
     repo,
-    call: (name: string, args: object, hookEventName = 'PreToolUse', id = 'call-1') =>
+    call: (
+      name: string,
+      args: object,
+      hookEventName = 'PreToolUse',
+      id = 'call-1',
+      observeStderr?: (stderr: string) => void
+    ) =>
       run(
         'guard.cjs',
         'agy',
@@ -175,7 +184,10 @@ function agyFixture(hooks = HOOKS) {
           toolCall: { id, name, args },
         },
         { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' },
-        hooks
+        hooks,
+        0,
+        undefined,
+        observeStderr
       ),
   };
 }
@@ -1216,18 +1228,45 @@ describe('guard.cjs', () => {
     for (const client of ['claude', 'codex', 'agy']) {
       const invoke = (p: object, env?: Record<string, string>) =>
         reason(guard(client, { session_id: `budget-${client}`, ...p }, env));
-      const call = (id: string, command = 'git status') =>
-        client === 'agy'
-          ? agy.call('run_command', { CommandLine: command }, 'PreToolUse', id)?.reason
-          : invoke({
-              ...bash(command),
-              tool_use_id: id,
-              tool_name: client === 'claude' ? 'Bash' : 'exec_command',
-            });
-      for (let i = 0; i < 12; i++) expect(call(String(i))).toBeUndefined();
+      const messages: string[] = [];
+      const call = (id: string, command = 'git status') => {
+        if (client === 'agy')
+          return agy.call('run_command', { CommandLine: command }, 'PreToolUse', id, stderr =>
+            messages.push(stderr)
+          )?.reason;
+        const result = guard(client, {
+          ...bash(command),
+          tool_use_id: id,
+          tool_name: client === 'claude' ? 'Bash' : 'exec_command',
+          session_id: `budget-${client}`,
+        });
+        messages.push(result?.systemMessage ?? '');
+        return reason(result);
+      };
+      for (let i = 0; i < 9; i++) expect(call(String(i))).toBeUndefined();
+      expect(call('9', 'git log -3')).toBeUndefined();
+      expect(call('10', 'grep -n PRIVATE_ARGUMENT path-marker')).toBeUndefined();
       expect(call('11')).toBeUndefined();
-      for (const fragment of ['排查预算已用完', 'job exec'])
-        expect(call('over')).toContain(fragment);
+      expect(messages.filter(message => message.includes('排查预算剩'))).toEqual([
+        expect.stringContaining('排查预算剩 2 次'),
+      ]);
+      expect(call('11')).toBeUndefined();
+      const denial = call('over');
+      for (const fragment of [
+        '排查预算已用完',
+        'job exec',
+        '最近计数类别：git log、grep、git status',
+      ])
+        expect(denial).toContain(fragment);
+      expect(denial).not.toMatch(/PRIVATE_ARGUMENT|path-marker/);
+      const stateFile = join(
+        client === 'agy' ? agy.home : home,
+        'hooks',
+        `${createHash('sha256')
+          .update(client === 'agy' ? 'fixture' : `budget-${client}`)
+          .digest('hex')}.json`
+      );
+      expect(readFileSync(stateFile, 'utf8')).not.toMatch(/PRIVATE_ARGUMENT|path-marker/);
       expect(call('exempt', 'superagent status && date')).toBeUndefined();
       expect(
         call('bot-delivery', '~/.config/wetamp-bot/bot-api.sh request-delivery 1')
@@ -1243,8 +1282,11 @@ describe('guard.cjs', () => {
         expect(invoke(read(home))).toBeUndefined();
         expect(invoke(read(repo), { SUPERAGENT_ALLOW_COMMANDER_WRITE: '1' })).toBeUndefined();
       }
-      expect(call('dispatch', 'superagent job exec --role general')).toBeUndefined();
+      expect(call('dispatch', 'cd . && superagent quick --card c')).toBeUndefined();
       expect(call('fresh')).toBeUndefined();
+      expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_recent).toEqual([
+        'git status',
+      ]);
     }
   }, 30_000);
 
@@ -1306,8 +1348,8 @@ describe('guard.cjs', () => {
       ['cd . && date && cat a.ts', true],
       ['grep -n x a.ts', true],
       ['git -C . log -3', true],
-      ['superagent jobs | jq .', false],
-      ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', false],
+      ['superagent jobs | jq .', true],
+      ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', true],
       ['superagent jobs | tee out.txt', false],
       ['superagent jobs | head >out.txt', false],
       ['superagent jobs | sed -ni "1p" out.txt', false],

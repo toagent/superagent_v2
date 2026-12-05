@@ -1,0 +1,113 @@
+import { expect, test } from 'bun:test';
+import { createRequire } from 'node:module';
+import type { loadTiers } from '../src/config';
+
+type Gate = ReturnType<typeof loadTiers>['policy']['commander_gate'];
+type Classification = 'read' | 'exec' | 'reset' | 'exempt';
+const requireHook = createRequire(import.meta.url);
+const { parse } = requireHook('../hooks/shell.cjs') as { parse: (line: string) => unknown };
+const { validateCommanderGate } = requireHook('../hooks/micro-edit.cjs') as {
+  validateCommanderGate: (gate: unknown) => void;
+};
+
+test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
+  const { classifyShell } = requireHook('../hooks/command-class.cjs') as {
+    classifyShell: (parsed: unknown, ctx: { home: string }) => Classification;
+  };
+  const commands = {
+    read: [
+      'cat a',
+      'grep -n x a | head',
+      'git -C d log -3',
+      'cd d && rg x',
+      'sed -n 1,5p a',
+      'find . -name x',
+      'bash -lc "cat a | wc -l"',
+      'timeout 60 env K=V rtk proxy cat a',
+      'superagent status | head',
+      'git status 2>&1',
+    ],
+    exec: [
+      'bun test',
+      'bun test 2>&1 | tail -20',
+      'timeout 60 bun test',
+      'shasum -a 256 f',
+      'curl -s http://127.0.0.1/health',
+      'ssh h ql status',
+      'find . -delete',
+      'find . -exec cat {} \\;',
+      'find . -fprint out',
+      'rg --pre x y',
+      'rg -iz x y',
+      'rg --search-zip x y',
+      'git -c core.pager=x log',
+      'git diff --output=out',
+      'sed -i s/a/b/ f',
+      'cat a > b',
+      'unknown-command',
+      'superagent wait r && bun test',
+      'bash -lc "cat a | bun test"',
+      '/tmp/bot-api.sh request-delivery 1',
+      'superagent wait r > out',
+      'bash script -c "superagent wait r"',
+    ],
+    reset: [
+      'superagent quick --card c',
+      'cd d && superagent quick --card c',
+      'env K=V superagent wait r | tail -5',
+      'git status && superagent job exec',
+    ],
+    exempt: [
+      'superagent status',
+      'date',
+      'cd d && superagent status',
+      '~/.config/wetamp-bot/bot-api.sh request-delivery 1',
+      '/home/example/.wetamp/bin/tasks.sh status',
+    ],
+  } as const;
+  for (const [kind, lines] of Object.entries(commands))
+    for (const line of lines)
+      expect<string>(classifyShell(parse(line), { home: '/home/example' }), line).toBe(kind);
+});
+
+test('G-1 custom rules choose the longest prefix and custom tools replace defaults', () => {
+  const { classifyShell, classifyTool } = requireHook('../hooks/command-class.cjs') as {
+    classifyShell: (parsed: unknown, ctx: Pick<Gate, 'rules'>) => Classification;
+    classifyTool: (name: string, tools?: string[]) => 'read' | null;
+  };
+  const rules: Gate['rules'] = [
+    { prefix: ['git'], class: 'read' },
+    { prefix: ['sqlite3'], class: 'read' },
+    { prefix: ['git', 'log'], class: 'exec' },
+    { prefix: ['git', 'log', '-1'], class: 'neutral' },
+  ];
+  for (const [line, kind] of [
+    ["sqlite3 db 'select 1'", 'read'],
+    ['git log', 'exec'],
+    ['git log -1', 'exempt'],
+    ['sqlite3 db > out', 'exec'],
+    ['timeout 60 sqlite3 db', 'read'],
+  ] as const)
+    expect(classifyShell(parse(line), { rules }), line).toBe(kind);
+  expect(classifyTool('Read')).toBe('read');
+  expect(classifyTool('Read', [])).toBeNull();
+  expect(classifyTool('Read', ['mcp__demo__*'])).toBeNull();
+  expect(classifyTool('Search', ['Search'])).toBe('read');
+  expect(classifyTool('mcp__demo__inspect', ['mcp__demo__*'])).toBe('read');
+
+  const gate = { mode: 'block', investigate_calls: 2 };
+  expect(() => validateCommanderGate({ ...gate, rules, read_tools: [] })).not.toThrow();
+  for (const invalid of [
+    { rules: null },
+    { rules: [{ prefix: [], class: 'read' }] },
+    { rules: [{ prefix: [''], class: 'read' }] },
+    { rules: [{ prefix: ['cat'], class: 'reset' }] },
+    { read_tools: null },
+    { read_tools: [''] },
+    { read_tools: ['*'] },
+    { read_tools: ['a*b'] },
+  ])
+    expect(() => validateCommanderGate({ ...gate, ...invalid })).toThrow(
+      'Invalid commander_gate policy'
+    );
+});

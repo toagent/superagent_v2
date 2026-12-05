@@ -18,6 +18,14 @@ function validateCommanderGate(gate) {
     gate.investigate_calls < 0
   )
     throw new Error('Invalid commander_gate policy');
+  if (gate.rules !== undefined && (!Array.isArray(gate.rules) || gate.rules.some(rule =>
+    !Array.isArray(rule?.prefix) || !rule.prefix.length ||
+    rule.prefix.some(word => typeof word !== 'string' || !word.trim()) ||
+    !['read', 'exec', 'neutral'].includes(rule.class)
+  ))) throw new Error('Invalid commander_gate policy: rules');
+  if (gate.read_tools !== undefined && (!Array.isArray(gate.read_tools) || gate.read_tools.some(tool =>
+    typeof tool !== 'string' || !/^[^\s*]+\*?$/.test(tool)
+  ))) throw new Error('Invalid commander_gate policy: read_tools');
 }
 function glob(pattern) {
   let source = '';

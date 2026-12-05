@@ -177,14 +177,27 @@ Orca 对话版 Neon 的默认目录为 `~/Library/Application Support/orca/antig
 命中 `risk_paths` 时拒绝本次写入。仓库外的计划和 scratch、仓库内的豁免路径不计。
 超出微改请用 `superagent quick --card <card.md> --accept "<cmd>" --scope "<glob>"`。
 
-文件读取、搜索、代码索引和纯读 shell 调用共享每会话预算。第 13 次排查调用会被拒绝，可在后台运行
+文件读取、搜索、代码索引和纯读 shell 调用共享每会话预算。对引擎证据和共享记忆的文件读取豁免。
+Shell 分类会拆开管道、连接命令和 `bash -lc` 的内容，并处理 `env`、`timeout` 等包装命令。
+`cd`、`pwd`、`echo` 等中性命令不影响分类。`superagent`、`orca` 和指定路径的
+`~/.wetamp/bin/tasks.sh`、`~/.config/wetamp-bot/bot-api.sh` 可豁免。
+
+- 一条调用含只读段，其余各段只读、中性或豁免，且没有写入目标时计一次。例如
+  `cd repo && git log -3` 和 `superagent status | head`。
+- `superagent` 的 `run`、`quick`、`job exec`、`wait`、`land`、`merge`、`decide`、`resume`
+  可清零预算，例如 `cd repo && superagent quick --card card.md` 或 `superagent wait r | tail -5`。
+  同一调用的其他段仍须为只读、中性或豁免，且没有写入目标。
+- 未识别命令、测试、构建、部署、线上核验，以及含执行段或写入目标的调用均不计入排查预算。
+
+`policy.commander_gate.rules` 可覆盖内置命令分类，按去除包装后的 argv 匹配最长前缀。
+例如 `[{"prefix":["sqlite3"],"class":"read"},{"prefix":["git","log"],"class":"exec"}]`。
+可用类别为 `read`、`exec`、`neutral`。
+`read_tools` 替换内置读工具名单，例如 `["Read","Grep","mcp__codegraph__*"]`，尾部 `*` 表示前缀匹配。
+
+在 `block` 模式下，剩余两次或更少时每轮提醒一次。预算用完后，拒绝消息列出最近三次计数的类别，
+只保留命令或工具类别标签。可在后台运行
 `superagent job exec --title "<标题>" --role general --prompt-file <卡片> --output <结论文件>`。
-纯读 shell 调用至少包含一个只读命令，其余命令也须只读，或为 `cd`、`superagent`、`date`、`orca`、
-`~/.wetamp/bin/tasks.sh`、`~/.config/wetamp-bot/bot-api.sh`。例如 `cd repo && git log -3` 计一次。
-对引擎证据和共享记忆的文件读取，以及原有豁免命令及其只读过滤管道，继续豁免。
-测试、构建、部署、线上核验及这类执行命令接只读过滤器的管道均不计入排查预算。
-执行 superagent 的 run、quick、job exec、wait、land、merge、decide、resume 会清零排查计数。
-Claude 的 Agent 和 Task 在 block 模式下会被拒绝。
+Claude 的 Agent 和 Task 在此模式下会被拒绝。
 
 派生会话不受 G-1 限制。守卫读取 wetamp-bot 自有的 `~/.config/wetamp-bot/tasks/*.repo.json`，解析路径后将工作目录位于 `wt` 且 `wt` 与 `repo_path` 不同的会话识别为派生会话。wetamp-bot 无需依赖 superagent。
 设 `SUPERAGENT_ALLOW_COMMANDER_WRITE=1` 可放行 G-1，
