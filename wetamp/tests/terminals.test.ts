@@ -351,6 +351,7 @@ describe('heartbeat files', () => {
     'transcript_path',
     'event',
     'tool',
+    'last_tool',
     'turn_at',
     'at',
     'role',
@@ -380,6 +381,7 @@ describe('heartbeat files', () => {
     const a = read(dir);
     expect(Object.keys(a).sort()).toEqual([...KEYS].sort());
     expect(a).toMatchObject({ event: 'UserPromptSubmit', tool: null, role: null });
+    expect(a.last_tool).toBeNull();
     expect(a.turn_at).toBe(a.at);
     live.beat(
       'claude',
@@ -393,7 +395,9 @@ describe('heartbeat files', () => {
       { SUPERAGENT_HOME: home }
     );
     const b = read(dir);
+    expect(Object.keys(b).sort()).toEqual([...KEYS].sort());
     expect(b).toMatchObject({ event: 'PreToolUse', tool: 'Bash', role: 'commander' });
+    expect(b.last_tool).toEqual({ name: 'Bash', at: b.at, requested: true });
     expect(b.turn_at).toBe(a.turn_at); // 回合开始时间沿用
     expect(readFileSync(join(dir, files(dir)[0]), 'utf8')).not.toContain(SECRET);
     // 子代理事件带父会话的 session_id，不覆盖；无 session_id 不写
