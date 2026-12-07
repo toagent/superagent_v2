@@ -876,6 +876,46 @@ esac`
     return j;
   };
   // prettier-ignore
+  test('job resets only its launcher budget on spawn, with no reset on exit or failed dispatch', async () => {
+    const root = tmp(), release = join(root, 'release'), preload = join(root, 'launcher.cjs');
+    const hooks = join(process.env.SUPERAGENT_HOME!, 'hooks');
+    const stateFile = (id: string) => join(hooks, `${createHash('sha256').update(id).digest('hex')}.json`);
+    const state = stateFile('dispatcher'), other = stateFile('other');
+    const exhausted = { investigate_calls: 22, investigate_warned: true };
+    const budget = () => JSON.parse(readFileSync(state, 'utf8'));
+    mkdirSync(hooks, { recursive: true });
+    for (const file of [state, other]) writeFileSync(file, JSON.stringify(exhausted));
+    writeFileSync(preload, `require(${JSON.stringify(join(WETAMP, 'hooks/live.cjs'))}).launcher = () => ({ client: 'codex', pid: process.pid, tty: null, cwd: process.cwd(), session_id: 'dispatcher' });`);
+    const env = { BUN_OPTIONS: `--preload=${preload}` };
+    const args = ['job', 'exec', '--title'];
+    const p = run([...args, 'live', '--', '/bin/sh', '-c', 'until test -f "$1"; do sleep 0.05; done', 'sh', release], '', root, env);
+    const afterSpawn = { investigate_calls: 3, investigate_warned: true };
+    try {
+      expect(await running()).toMatchObject({ state: 'running', launcher: { session_id: 'dispatcher' }, receipt: { spawned_at: expect.any(String) } });
+      const deadline = Date.now() + 2000;
+      while (budget().investigate_calls && Date.now() < deadline) await Bun.sleep(25);
+      expect(p.exitCode).toBeNull();
+      expect(budget()).toEqual({ investigate_calls: 0 });
+      expect(JSON.parse(readFileSync(other, 'utf8'))).toEqual(exhausted);
+      writeFileSync(state, JSON.stringify(afterSpawn));
+    } finally {
+      writeFileSync(release, '');
+      await p.exited;
+    }
+    expect(p.exitCode).toBe(0);
+    expect(only().state).toBe('done');
+    expect(budget()).toEqual(afterSpawn);
+    const missing = join(root, 'missing');
+    for (const flags of [['--', missing], ['--card', missing, '--', '/bin/true']]) {
+      const title = flags.length === 2 ? 'spawn-failure' : 'queued-failure';
+      expect(await run([...args, title, ...flags], '', root, env).exited).toBe(1);
+      const failed = readJobs().jobs.find(j => j.title === title);
+      expect(failed?.state).toBe('failed');
+      expect(failed?.receipt?.spawned_at).toBeUndefined();
+      expect(budget()).toEqual(afterSpawn);
+    }
+  }, 10_000);
+  // prettier-ignore
   test('budget-refresh: stale jobs and missing models cache refresh; failures do not block dispatch', async () => {
     const root = tmp(), cache = join(process.env.SUPERAGENT_HOME!, 'relay-quota.json'); let calls = 0, status = 200;
     const codex = join(root, 'codex'); writeFileSync(codex, `#!/usr/bin/env bun

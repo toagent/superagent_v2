@@ -294,7 +294,7 @@ test('agy ACP counts inline probes and summaries without prediction, retaining n
     expect(editRisk(Path)?.reason).toContain('risk_paths');
 });
 
-test('agy ACP restores investigation only after a successful CLI dispatch', () => {
+test('agy ACP restores investigation after spawn even if the child exits nonzero', () => {
   const { call, home, repo } = agyFixture(
     hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } })
   );
@@ -336,20 +336,22 @@ test('agy ACP restores investigation only after a successful CLI dispatch', () =
   expect(shell('superagent job exec --title fixture -- /usr/bin/false', 'dispatch')).toEqual({
     decision: 'allow',
   });
+  expect(runJob(join(home, 'missing-executable')).exitCode).toBe(1);
+  expect(shell('git log', 'after-spawn-failure')?.reason).toContain('排查预算');
   expect(runJob('/usr/bin/false').exitCode).toBe(1);
-  expect(shell('git log', 'after-failure')?.reason).toContain('排查预算');
-  expect(runJob('/usr/bin/true').exitCode).toBe(0);
   const jobs = join(home, 'jobs');
   const receipts = readdirSync(jobs)
     .filter(file => file.endsWith('.json'))
     .map(file => JSON.parse(readFileSync(join(jobs, file), 'utf8')));
   expect(receipts).toContainEqual(
     expect.objectContaining({
-      state: 'done',
+      state: 'failed',
+      exit_code: 1,
+      receipt: expect.objectContaining({ spawned_at: expect.any(String) }),
       launcher: expect.objectContaining({ client: 'agy', session_id: 'fixture' }),
     })
   );
-  expect(shell('git log', 'after-success')).toEqual({ decision: 'allow' });
+  expect(shell('git log', 'after-spawn')).toEqual({ decision: 'allow' });
 }, 30_000);
 
 test('Orca ACP 回放执行隐私与终端护栏，命令可带遮蔽前缀重试', async () => {

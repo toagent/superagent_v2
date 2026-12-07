@@ -396,6 +396,7 @@ async function exec(
       job.started_at = new Date().toISOString();
       receipt.spawned_at = job.started_at;
       save(job);
+      recordSuccessfulDispatch(home().sa, launched);
     };
     if (!code && !stop.signal.aborted) {
       job.receipt.admitted_at = new Date().toISOString();
@@ -550,7 +551,6 @@ async function exec(
   }
   const result = await commit(terminal);
   if (failure && !interrupted) throw failure.error;
-  if (result === 0 && terminal.state === 'done') recordSuccessfulDispatch(home().sa, launched);
   return result;
 }
 
