@@ -145,7 +145,7 @@ export function Frame({ snap, width, height, now, view }: FrameProps): ReactElem
     if (lines.length >= bodyEnd) break;
     if (t.kind === 'agy') {
       const state = t.state === 'idle' ? '等待输入' : t.state === 'busy' ? t.tool ?? '执行中' : '状态未知';
-      const label = t.tty === 'ACP' ? `Orca ${t.session_id?.slice(0, 8) ?? t.pid}` : t.tty;
+      const label = t.tty === 'ACP' ? `Orca ${t.session_id?.slice(0, 8) ?? '会话未知'}` : t.tty;
       text(['Neon', label, shortModel(t.model), state].filter(Boolean).join(' · '));
     }
   }

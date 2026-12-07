@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { attach, parsePs, psRows, rankOf } from '../src/board/activity';
 import type { Job } from '../src/jobs';
@@ -80,7 +81,8 @@ const liveOf = (o: Partial<Live>): Live => ({
 describe('interactive sessions from ps', () => {
   // prettier-ignore
   test('Neon TTY, Orca ACP and print jobs get distinct rows and tool states', () => {
-    const rows = psRows('10 1 tty01 0.0 00:20 agy\n11 1 ?? 0.0 00:10 agy_acp_server.par\n12 10 ?? 0.0 00:05 agy --print fixture');
+    const pid_start = 'Sat Oct 10 11:59:50 2026';
+    const rows = psRows(`10 1 tty01 0.0 00:20 agy\n11 1 ?? 0.0 00:10 ${pid_start} agy_acp_server.par\n12 10 ?? 0.0 00:05 agy --print fixture`);
     const sessions = findSessions(rows);
     const procs = parsePs(rows, NOW, new Set());
     expect(procs.map(p => [p.pid, p.kind])).toEqual([[12, 'agy']]);
@@ -88,10 +90,10 @@ describe('interactive sessions from ps', () => {
     writeFileSync(file, JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'reply' }) + '\n');
     const lives = [
       liveOf({ pid: 10, event: 'PreToolUse', tool: 'run_command' }),
-      liveOf({ pid: 11, event: 'PreInvocation', session_id: 'conversation', transcript_path: file, at: iso(NOW - 5000) }),
+      liveOf({ pid: 11, client: 'agy', host: hostname(), pid_start, event: 'PreInvocation', session_id: 'conversation', transcript_path: file, at: iso(NOW - 5000) }),
     ];
-    const { bound } = attach(rows, sessions, [], procs, lives, null);
-    const terms = settle(sessions, bound, new Map(), new Map(), NOW);
+    const attached = attach(rows, sessions, [], procs, lives, null);
+    const terms = settle(attached.sessions, attached.bound, new Map(), new Map(), NOW);
     expect(terms).toMatchObject([
       { pid: 10, kind: 'agy', tty: 'tty01', state: 'busy', tool: 'run_command' },
       { pid: 11, kind: 'agy', tty: 'ACP', session_id: 'conversation', state: 'idle', tool: null },

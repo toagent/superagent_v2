@@ -114,14 +114,16 @@ describe('resume card', () => {
       pad = (n: number): string => String(n).padStart(2, '0'),
       local = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     expect(card).toContain(`${local} first request`);
-    const orca = await resumeCard(
-      { session_id: id, transcript_path: file },
-      'claude',
-      active,
-      now,
-      { ORCA_AGENT_SESSION_ID: 'o' }
-    );
-    expect(orca).toContain('superagent rollover start');
+    for (const env of [{ ORCA_AGENT_SESSION_ID: 'o' }, { ORCA_STRUCTURED_SESSION: '1' }]) {
+      const orca = await resumeCard(
+        { session_id: id, transcript_path: file },
+        'claude',
+        active,
+        now,
+        env
+      );
+      expect(orca).toContain('superagent rollover start');
+    }
   });
   test('counts the in-flight compact only when no recent marker is on disk', async () => {
     const home = tmp(),

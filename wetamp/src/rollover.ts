@@ -54,6 +54,9 @@ const context = createRequire(import.meta.url)('../hooks/context-advisory.cjs') 
 const { sessionScratch } = createRequire(import.meta.url)('../hooks/scratch.cjs') as {
   sessionScratch: () => Deps['scratch'];
 };
+const { isOrca } = createRequire(import.meta.url)('../hooks/orca-env.cjs') as {
+  isOrca: (env: NodeJS.ProcessEnv) => boolean;
+};
 // prettier-ignore
 const defaults = (coord: Coordination): Deps => ({ env: process.env, cwd: process.cwd(), coord, who: () => caller(), exists: existsSync, read: path => readFileSync(path, 'utf8'), write: writeAtomic, files: path => existsSync(path) ? readdirSync(path) : [], tasks: (cwd, args) => execFileSync('bash', [taskBin, ...args], { cwd, encoding: 'utf8' }).trim(), launch: launchAgent, supervise: supervisor, scratch: sessionScratch(), repo: cwd => execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim(), now: () => new Date(), token: () => randomBytes(16).toString('hex'), sleep: ms => Bun.sleep(ms), jobs: () => readJobs().jobs, responsibilities: responsibilityList });
 
@@ -94,7 +97,7 @@ export class Rollover {
       const orcaSession = beat?.orca_session_id;
       if (typeof orcaSession !== 'string' || !orcaSession.trim())
         throw new Error('rollover: agy ACP 心跳缺少 Orca 会话 ID');
-      return { path: resolve(path), model: '', orcaSession };
+      return { path: resolve(path), model: '', orcaSession: orcaSession.trim() };
     }
     if (!path || !this.d.exists(path)) throw new Error('rollover: 找不到当前会话 transcript');
     if (who.client === 'agy')
@@ -221,7 +224,7 @@ export class Rollover {
     return `接手元帅会话（${formatEngineTime(this.d.now())}，原因：${reason}）。第 1 步：cd ${r.cwd} && superagent rollover accept ${r.token}，按输出接手。第 2 步：superagent rollover context ${r.token}，读完用户原话与压缩摘要。第 3 步：读输出给出的任务栈文件，按「接手必读」「在途」「已核实与更正」继续；「待验证假设」须复测后才能当作事实。并按 accept 输出重新挂起 run 等待。首条汇报先逐条列出你确认的用户决定与纠正、主任务、下一步；汇报首行贴 superagent 输出的 quota 行。`;
   }
   async start(reason = '上下文过大自动交接', user?: string): Promise<Record<string, unknown>> {
-    if (!this.d.env.ORCA_AGENT_SESSION_ID || !orcaBin(this.d.env, this.d.exists)) throw new Error('仅 Orca 内支持自动交接；其他客户端沿用：任务栈写断点并把状态改为被中断 → 新开会话 tasks.sh list → tasks.sh adopt <会话目录名>');
+    if (!isOrca(this.d.env) || !orcaBin(this.d.env, this.d.exists)) throw new Error('仅 Orca 内支持自动交接；其他客户端沿用：任务栈写断点并把状态改为被中断 → 新开会话 tasks.sh list → tasks.sh adopt <会话目录名>');
     const from = this.d.who();
     if (!from.session_id) throw new Error('rollover: caller 缺少 session_id');
     const pending = this.records().find(r => r.state === 'pending' && r.from.session_id === from.session_id);

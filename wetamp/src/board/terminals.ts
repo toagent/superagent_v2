@@ -14,11 +14,15 @@ export interface PsRow {
   tty: string;
   cpu: number;
   etime: number;
+  pidStart?: string;
   argv: string[];
 }
 export type Rows = ReadonlyMap<number, PsRow>;
 /** live.cjs 写的心跳（只取看板要用的键）。 */
 export interface Live {
+  client?: Kind;
+  host?: string | null;
+  pid_start?: string | null;
   model?: string | null;
   session_id?: string | null;
   pid: number | null;
@@ -79,7 +83,11 @@ export const cliOf = (argv: string[]) => {
   const neon = agentCli(argv, true);
   return neon?.kind === 'agy' ? neon : agentCli(argv);
 };
-const isAcp = (r: PsRow): boolean => basename(r.argv[0] ?? '') === 'agy_acp_server.par';
+export const isAcp = (argv: string[]): boolean => {
+  const offset = ['node', 'bun'].includes(basename(argv[0] ?? '')) ? 1 : 0;
+  const program = basename(argv[offset] ?? '');
+  return program === 'agy_acp_server.par' || (program === 'agy' && argv[offset + 1] === 'acp');
+};
 export const interactiveKind = (argv: string[]): Kind | null => {
   const c = cliOf(argv);
   return c && !c.headless ? c.kind : null;
@@ -89,14 +97,14 @@ export const interactiveKind = (argv: string[]): Kind | null => {
 export function findSessions(rows: Rows): Session[] {
   const byLeader = new Map<number, Session>();
   for (const [pid, r] of rows) {
-    const acp = isAcp(r);
+    const acp = isAcp(r.argv);
     const kind = acp ? 'agy' : r.tty === '??' ? null : interactiveKind(r.argv);
     if (!kind || (!acp && kind === 'agy' && r.tty === '?')) continue;
     let leader = pid;
     for (let p = r.ppid, n = 0; !acp && n < 64; n++) {
       const up = rows.get(p);
       if (up?.tty !== r.tty) break;
-      if (!isAcp(up) && interactiveKind(up.argv) === kind) leader = p;
+      if (!isAcp(up.argv) && interactiveKind(up.argv) === kind) leader = p;
       p = up.ppid;
     }
     const etime = rows.get(leader)?.etime ?? r.etime;
@@ -138,6 +146,9 @@ export function readLive(dir: string, now: number, readonly = false): Live[] {
       }
       if (o.client !== undefined && !isAgentClient(o.client)) continue;
       out.push({
+        client: o.client,
+        host: str(o.host),
+        pid_start: str(o.pid_start),
         model: str(o.model),
         session_id: str(o.session_id),
         pid,
@@ -158,10 +169,16 @@ export function readLive(dir: string, now: number, readonly = false): Live[] {
 
 // 心跳 → 锚点（会话/作业/无头进程的 pid 映射到的键）：心跳 pid 沿 ppid 往上第一个锚点即归属，多个取最新。作业与
 // 无头进程也必须是锚点：元帅派出的无头 AI 是元帅会话的后代，否则它的派生心跳会顶替元帅自己的心跳。
-export function bindLive<K>(of: ReadonlyMap<number, K>, lives: Live[], rows: Rows): Map<K, Live> {
+export function bindLive<K>(
+  of: ReadonlyMap<number, K>,
+  lives: Live[],
+  rows: Rows,
+  sessionKey: (anchor: K, live: Live) => K | undefined = anchor => anchor
+): Map<K, Live> {
   const bound = new Map<K, Live>();
   for (const l of lives) {
-    const k = up(of, l.pid ?? 0, rows);
+    const anchor = up(of, l.pid ?? 0, rows);
+    const k = anchor === undefined ? undefined : sessionKey(anchor, l);
     const prev = k === undefined ? undefined : bound.get(k);
     if (k !== undefined && (!prev || Date.parse(l.at) > Date.parse(prev.at))) bound.set(k, l);
   }
@@ -338,14 +355,15 @@ export function settle(
   const terms: Term[] = [];
   for (const s of sessions) {
     const live = bound.get(s) ?? null;
-    const dir = live?.cwd ?? s.pids.map(p => cwd.get(p)).find(Boolean) ?? null;
+    const acp = s.tty === 'ACP';
+    const dir = live?.cwd ?? (acp ? null : s.pids.map(p => cwd.get(p)).find(Boolean)) ?? null;
     const file =
       live?.transcript_path ??
-      s.pids.map(p => rollouts.get(p)).find(Boolean) ??
+      (acp ? null : s.pids.map(p => rollouts.get(p)).find(Boolean)) ??
       (s.kind === 'codex' && !live && dir
         ? matchRollout(codexSessions, dir, now - s.etime * 1000, now)
         : null);
-    const c = classify(live, () => (file ? readTail(file, s.kind) : null), s.cpu, now);
+    const c = classify(live, () => (file ? readTail(file, s.kind) : null), acp ? 0 : s.cpu, now);
     const tier = live?.role ?? 'commander'; // 没有心跳的交互顶层会话按元帅
     terms.push({
       kind: s.kind,
@@ -354,7 +372,9 @@ export function settle(
       tty: s.tty,
       cwd: dir,
       model: live?.model ?? sessionModel(file, s.kind),
-      session_id: live?.session_id ?? (s.kind === 'agy' ? null : logSessionId(file, s.kind)),
+      session_id: acp
+        ? str(live?.session_id?.trim())
+        : (live?.session_id ?? (s.kind === 'agy' ? null : logSessionId(file, s.kind))),
       ...c,
     });
   }

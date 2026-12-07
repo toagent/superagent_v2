@@ -1,7 +1,7 @@
 // board 活动区：登记作业（jobs.ts）、未登记的无头 AI 进程与终端会话（ps，见 terminals.ts）、twin-agent 远端队列。三个来源
 // 并发、各自 ≤3s，互不拖累：失败只记一行 notes（远端队列不可用时静默省略）。进程绝不留 prompt 或 --model 外的 argv。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { tail } from '../archon';
 import { home, loadTiers, type Tiers } from '../config';
@@ -31,6 +31,7 @@ export interface Owned {
   inferred?: boolean; // owner inferred from unique cwd
   guess: boolean; // tier 是按模型池推断的
   owner: number | null; // 祖先终端会话的 pid（Term.pid）
+  owner_session_id?: string;
 }
 export interface RunRef {
   run_id: string;
@@ -40,6 +41,7 @@ export interface RunRef {
 }
 export interface Ownership {
   owner: number | null;
+  owner_session_id?: string;
   inferred: boolean;
 }
 export interface Activity {
@@ -132,7 +134,13 @@ async function capture(
   signal?: AbortSignal
 ): Promise<{ code: number; out: string }> {
   signal?.throwIfAborted();
-  const p = Bun.spawn(cmd, { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', detached: true });
+  const p = Bun.spawn(cmd, {
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'ignore',
+    detached: true,
+    env: cmd[0] === 'ps' ? { ...process.env, LC_ALL: 'C' } : undefined,
+  });
   let onAbort = (): void => undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const killed = new Promise<never>((_, reject) => {
@@ -176,19 +184,23 @@ export function etimeS(s: string): number {
 const isArchon = (argv: string[]): boolean =>
   argv.slice(0, 2).some(t => basename(t) === 'archon' || t.endsWith('/packages/cli/src/cli.ts'));
 
-const PS_FIELDS = 'pid=,ppid=,tty=,%cpu=,etime=,command=';
+const PS_FIELDS = 'pid=,ppid=,tty=,%cpu=,etime=,lstart=,command=';
 /** 解析 `ps -axo PS_FIELDS`。argv 按空白切分，只用来判种类、交互与否与 --model。 */
 export function psRows(out: string): Map<number, term.PsRow> {
   const rows = new Map<number, term.PsRow>();
   for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(\S+)\s+(.+)$/.exec(line);
+    const m =
+      /^\s*(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(\S+)\s+(?:([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})\s+)?(.+)$/.exec(
+        line
+      );
     if (m)
       rows.set(Number(m[1]), {
         ppid: Number(m[2]),
         tty: m[3],
         cpu: Number(m[4]),
         etime: etimeS(m[5]),
-        argv: m[6].split(/\s+/),
+        ...(m[6] ? { pidStart: m[6] } : {}),
+        argv: m[7].split(/\s+/),
       });
   }
   return rows;
@@ -273,20 +285,40 @@ export function attach(
   procs: Proc[],
   lives: term.Live[],
   pools: Pools
-): Pick<Activity, 'jobs' | 'procs'> & { bound: Map<object, term.Live> } {
-  const leaders = new Map(sessions.flatMap(s => s.pids.map(p => [p, s.pids[0]] as const)));
+): Pick<Activity, 'jobs' | 'procs'> & { bound: Map<object, term.Live>; sessions: term.Session[] } {
+  const leaders = new Map(sessions.flatMap(s => s.pids.map(p => [p, s] as const)));
   const anchors = new Map<number, object>([
     ...sessions.flatMap(s => s.pids.map(p => [p, s] as const)),
     ...jobs.flatMap(j => [[j.wrapper_pid, j] as const, [j.pid, j] as const]),
     ...procs.map(p => [p.pid, p] as const),
   ]);
-  const bound = term.bindLive(anchors, lives, rows);
+  const host = hostname();
+  const conversations = new Map<object, Map<string, term.Session>>(
+    sessions.filter(s => s.tty === 'ACP').map(s => [s, new Map()])
+  );
+  const bound = term.bindLive(anchors, lives, rows, (anchor, live) => {
+    const byId = conversations.get(anchor);
+    if (!byId) return anchor;
+    const id = live.session_id?.trim();
+    if (!id || live.client !== 'agy' || live.host !== host || !live.pid_start || !live.pid)
+      return undefined;
+    const session = leaders.get(live.pid);
+    if (session !== anchor || rows.get(live.pid)?.pidStart !== live.pid_start) return undefined;
+    const projected = byId.get(id) ?? { ...session };
+    byId.set(id, projected);
+    return projected;
+  });
   const own = (x: Job | Proc, role: Tier | null | undefined, ...pids: number[]): Owned => ({
     ...rankOf(role ?? bound.get(x)?.role, x.model, pools),
-    owner: pids.map(p => term.up(leaders, p, rows)).find(o => o !== undefined) ?? null,
+    owner:
+      pids.map(p => term.up(leaders, p, rows)).find(s => s && s.tty !== 'ACP')?.pids[0] ?? null,
   });
   return {
     bound,
+    sessions: sessions.flatMap(s => {
+      const byId = conversations.get(s);
+      return byId?.size ? [...byId.values()] : [s];
+    }),
     jobs: jobs.map(j => ({
       ...j,
       pidAlive: rows.has(j.pid),
@@ -319,15 +351,21 @@ export function ownership(
     presence(who, process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'))
 ): Ownership {
   const leaders = new Map(sessions.flatMap(s => s.pids.map(p => [p, s.pids[0]] as const)));
-  const known = (pid: number): number | undefined => {
-    const leader = leaders.get(pid);
-    return terms.some(t => t.pid === leader) ? leader : undefined;
-  };
+  const owned = (t: term.Term, inferred: boolean): Ownership => ({
+    owner: t.pid,
+    ...(t.tty === 'ACP' && t.session_id ? { owner_session_id: t.session_id } : {}),
+    inferred,
+  });
   const controller = x.controller === undefined ? x.launcher : x.controller;
   if (controller && probe(controller).state === 'online' && rows.has(controller.pid)) {
-    const owner = known(controller.pid);
-    const t = terms.find(t => t.pid === owner);
-    if (t?.kind === controller.client) return { owner: t.pid, inferred: false };
+    const leader = leaders.get(controller.pid);
+    const t = terms.find(
+      t =>
+        t.pid === leader &&
+        t.kind === controller.client &&
+        (t.tty !== 'ACP' || (t.session_id && t.session_id === controller.session_id))
+    );
+    if (t) return owned(t, false);
   }
   if (x.controller !== undefined || x.launcher) return { owner: null, inferred: false };
   const watchers = [...rows]
@@ -344,7 +382,7 @@ export function ownership(
     ...new Set(
       [...watchers, ...pids]
         .map(p => term.up(leaders, p, rows))
-        .filter(p => p !== undefined && terms.some(t => t.pid === p))
+        .filter(p => p !== undefined && terms.some(t => t.pid === p && t.tty !== 'ACP'))
     ),
   ];
   if (owners.length === 1) return { owner: owners[0] ?? null, inferred: false };
@@ -352,7 +390,7 @@ export function ownership(
   const inside = (root: string): boolean =>
     cwd === root || cwd.startsWith(root.endsWith(sep) ? root : root + sep);
   const hits = terms.filter(t => t.cwd && inside(resolve(t.cwd)));
-  if (hits.length === 1) return { owner: hits[0].pid, inferred: true };
+  if (hits.length === 1) return owned(hits[0], true);
   return { owner: null, inferred: false };
 }
 export const visible = (ended: string | number | null | undefined, now: number): boolean =>
@@ -400,13 +438,16 @@ async function scan(
   const own = attach(rows, sessions, active, procs, lives, pools);
   // 一次 lsof 取全部 fd：cwd，以及 codex 握着的 rollout（只在回合中写入时打开）。
   // 已退出的 pid 让 lsof 返回 1，其余照常输出：只看输出；与 ps 共用 3s 额度
-  const pids = [...procs.map(p => p.pid), ...sessions.flatMap(s => s.pids)].slice(0, CWD_MAX);
+  const pids = [
+    ...procs.map(p => p.pid),
+    ...sessions.filter(s => s.tty !== 'ACP').flatMap(s => s.pids),
+  ].slice(0, CWD_MAX);
   const left = Math.max(1, SOURCE_TIMEOUT_MS - (Date.now() - t0));
   const out = pids.length
     ? (await capture(['lsof', '-p', pids.join(','), '-Fn'], left, signal)).out
     : '';
   const cwd = parseLsof(out);
-  const terms = term.settle(sessions, own.bound, cwd, term.parseRollouts(out), now);
+  const terms = term.settle(own.sessions, own.bound, cwd, term.parseRollouts(out), now);
   // prettier-ignore
   const passive = new Map(attach(new Map(), [], jobs.filter(j => !active.includes(j)), [], [], pools).jobs.map(j => [j.id, j]));
   // prettier-ignore
@@ -488,11 +529,15 @@ export async function loadActivity(
       if (!prior) throw new Error(`job ${job.id}: missing cached activity projection`);
       return { ...prior, ...job };
     }),
-    runs: runs.map(run => ({
-      ...run,
-      owner: oldRuns.get(run.run_id)?.owner ?? null,
-      inferred: oldRuns.get(run.run_id)?.inferred ?? false,
-    })),
+    runs: runs.map(run => {
+      const cached = oldRuns.get(run.run_id);
+      return {
+        ...cached,
+        ...run,
+        owner: cached?.owner ?? null,
+        inferred: cached?.inferred ?? false,
+      };
+    }),
   };
   return { ...act, remote, notes, jobHistory };
 }
