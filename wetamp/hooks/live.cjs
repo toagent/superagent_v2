@@ -186,14 +186,16 @@ function beat(client, input, roleOf = () => null, env = process.env) {
       prior = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {}
     const now = Date.now();
+    const tool = event.endsWith('ToolUse') ? str(input.tool_name) : null;
+    const recentTool = event === 'PostToolUseFailure' ? str(input.tool_name) : tool;
     // Codex has no UserPromptSubmit: its turn starts with the first tool call after Stop.
     const turn =
       event === 'UserPromptSubmit' ||
       (event === 'PreToolUse' && (!prior || ['Stop', 'SessionStart'].includes(prior.event)));
-    // Only a repeat of the same tool event is throttled: a PostToolUse right after its PreToolUse always
-    // lands, so the board never keeps showing a tool that has already finished.
+    // ACP emits consecutive PreToolUse events without a matching PostToolUse.
+    // Named commander events must land even when neither phase nor tool name changes.
     const toolRun = !ALWAYS.has(event) && prior?.event === event;
-    if (toolRun && !turn && now - mtime < THROTTLE_MS)
+    if (toolRun && !turn && !(recentTool && prior.role === 'commander') && now - mtime < THROTTLE_MS)
       return client === 'agy' ? { record: prior } : undefined;
     // Cache only a verified process identity; a transient miss must retry ancestry discovery.
     const probe = prior?.pid ? identity.inspect(prior.pid) : null;
@@ -203,6 +205,12 @@ function beat(client, input, roleOf = () => null, env = process.env) {
     try {
       role = roleOf();
     } catch {}
+    const at = new Date(now).toISOString();
+    const lastTool = recentTool
+      ? { name: recentTool, at, requested: event === 'PreToolUse' }
+      : prior?.last_tool ?? (str(prior?.tool) && str(prior?.at)
+        ? { name: prior.tool, at: prior.at, requested: prior.event === 'PreToolUse' }
+        : null);
     const record = {
       client,
       session_id: session,
@@ -218,9 +226,10 @@ function beat(client, input, roleOf = () => null, env = process.env) {
         orca_session_id: str(env.ORCA_AGENT_SESSION_ID) ?? str(prior?.orca_session_id),
       } : {}),
       event,
-      tool: event.endsWith('ToolUse') ? str(input.tool_name) : null,
-      turn_at: turn ? new Date(now).toISOString() : str(prior?.turn_at),
-      at: new Date(now).toISOString(),
+      tool,
+      last_tool: lastTool,
+      turn_at: turn ? at : str(prior?.turn_at),
+      at,
       role: ROLES.includes(role) ? role : null,
     };
     let notifications = [];

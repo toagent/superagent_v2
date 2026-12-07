@@ -1,12 +1,12 @@
 import { engineDateTime } from './config';
 import { isAbsolute, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
-import { tickHealth, type Heartbeat, type TickRecord } from './heartbeat';
+import { tickHealth, type CommanderActivity, type Heartbeat, type TickRecord } from './heartbeat';
 import { stageKind, type StageKind } from './board/cockpit';
 import type { Progress } from './board/eta';
 
 type Marshal = Heartbeat['marshals'][number];
-export type PanelFilter = (marshal: Marshal) => boolean;
+export type PanelFilter = (marshal: Pick<Marshal, 'owner' | 'cwd' | 'repo_path'>) => boolean;
 export const allMarshals: PanelFilter = () => true;
 
 export function cwdFilter(cwd: string): PanelFilter {
@@ -33,6 +33,16 @@ export const panelDuration = (seconds: number): string => {
     : `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
 };
 export const shortRunId = (id: string): string => id.replace(/^\d{8}-/, '');
+export function commanderActivityLabel(row: CommanderActivity, now: number): string {
+  const seconds = Math.floor((now - Date.parse(row.at)) / 1000);
+  const activity = seconds < 60 ? '刚刚' : `${panelDuration(seconds)} 前`;
+  const tool = row.tool
+    ? `${row.tool.requested ? '最近请求工具' : '最近工具'} ${row.tool.name}`
+    : '最近工具未知';
+  return Bun.stripANSI(
+    `元帅活动｜${row.client}｜${row.session_id.slice(0, 8)}｜${activity}｜${row.ended ? '回合已结束' : '回合进行中'}｜${tool}`
+  ).replace(/[\r\n\t]+/g, ' ');
+}
 const fit = (text: string, width: number): string => {
   if (Bun.stringWidth(text) <= width) return text;
   if (width <= 1) return width === 1 ? '…' : '';
@@ -94,6 +104,7 @@ export interface PanelModel {
   checkedAt: string;
   health: ReturnType<typeof tickHealth>;
   projects: string;
+  commanderActivity: CommanderActivity[];
   attention: PanelAttention[];
   runs: PanelRun[];
   heavyQueue: {
@@ -112,7 +123,8 @@ export function panelModel(
   now: number,
   filter: PanelFilter = allMarshals,
   scopeLabel = '全部项目',
-  ntfyPaused?: PanelModel['ntfyPaused']
+  ntfyPaused?: PanelModel['ntfyPaused'],
+  activity: CommanderActivity[] = []
 ): PanelModel {
   const selected = heartbeat?.marshals.filter(filter) ?? [];
   const grouped = new Map<string, { marshal: Marshal; items: Marshal['running'] }>();
@@ -171,6 +183,7 @@ export function panelModel(
     checkedAt: tick?.at ?? heartbeat?.at ?? new Date(now).toISOString(),
     health: tickHealth(tick, now),
     projects: selected.map(item => item.project).join('、') || scopeLabel,
+    commanderActivity: activity.filter(row => filter({ ...row, owner: 'unknown' })),
     attention,
     runs,
     heavyQueue,
@@ -198,9 +211,11 @@ export function renderPanel(
   filter: PanelFilter = allMarshals,
   width = 100,
   color = false,
-  scopeLabel = '全部项目'
+  scopeLabel = '全部项目',
+  activity: CommanderActivity[] = []
 ): string {
-  const model = panelModel(heartbeat, tick, now, filter, scopeLabel),
+  const model = panelModel(heartbeat, tick, now, filter, scopeLabel, undefined, activity),
+    commanderLines = model.commanderActivity.map(row => commanderActivityLabel(row, now)),
     drift = driftAt(model, now),
     checkedAge = Math.max(0, Math.floor((now - Date.parse(model.checkedAt)) / 1000)),
     health = !model.health.alive
@@ -208,7 +223,12 @@ export function renderPanel(
       : model.health.failedStages.length
         ? `巡检运行中·${model.health.failedStages.join('、')}异常`
         : '巡检正常',
-    lines = [`心跳面板｜${model.projects}｜${engineDateTime(now)}｜${health}`, '', '需要处理'];
+    lines = [
+      `心跳面板｜${model.projects}｜${engineDateTime(now)}｜${health}`,
+      ...commanderLines,
+      '',
+      '需要处理',
+    ];
   if (width < 60) {
     const attention = model.attention.at(0),
       current = model.attention.find(item => item.run)?.run ?? model.runs.at(0),
@@ -217,6 +237,7 @@ export function renderPanel(
       compact = [
         `心跳｜${fit(model.projects, Math.max(1, width - Bun.stringWidth(headerFixed)))}｜${clock}｜${health}`,
         `异常 ${String(model.health.failedStages.length)}｜数据 ${String(checkedAge)}s前｜在跑 ${String(model.stats.running)}｜等待 ${String(model.stats.waiting)}`,
+        ...commanderLines,
         attention ? `需处理｜${shortRunId(attention.id)}｜${attention.text}` : '需处理｜无',
         ...(model.attention.length > 1 ? [`+${String(model.attention.length - 1)} 条需处理`] : []),
         current

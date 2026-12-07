@@ -435,7 +435,9 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
   const { allMarshals, cwdFilter, panelModel, renderPanel } = load(
     './panel'
   ) as typeof import('./panel');
-  const { queueTickStaleAlert } = load('./heartbeat') as typeof import('./heartbeat');
+  const { commanderActivity, queueTickStaleAlert } = load(
+    './heartbeat'
+  ) as typeof import('./heartbeat');
   let filter = allMarshals;
   let scopeLabel = '全部项目';
   if (!a.flags.all) {
@@ -453,7 +455,8 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
     filter = cwdFilter(cwd);
     scopeLabel = basename(cwd);
   }
-  const readModel = () => {
+  const readActivity = () => commanderActivity(home().sa, Date.now());
+  const readModel = (activity = readActivity()) => {
     const pause = ntfyPauseInfo(),
       pauseCwd =
         pause?.by && 'cwd' in pause.by && typeof pause.by.cwd === 'string'
@@ -467,10 +470,11 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
       scopeLabel,
       pause
         ? { at: pause.at, by: pause.by && pauseCwd ? `${pause.by.client} ${pauseCwd}` : null }
-        : undefined
+        : undefined,
+      activity
     );
   };
-  const draw = (): string =>
+  const draw = (activity = readActivity()): string =>
     renderPanel(
       readJson(join(home().sa, 'heartbeat.json')) as Heartbeat | undefined,
       readJson(join(home().sa, 'tick.json')) as TickRecord | undefined,
@@ -478,7 +482,8 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
       filter,
       process.stdout.columns || 100,
       process.stdout.isTTY,
-      scopeLabel
+      scopeLabel,
+      activity
     );
   if (!a.flags.watch) {
     console.log(draw());
@@ -588,8 +593,9 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
   process.once('SIGINT', stop);
   try {
     for (;;) {
-      await notifyTickStale(readModel());
-      process.stdout.write(`\x1b[2J\x1b[H${draw()}\n`);
+      const activity = readActivity();
+      await notifyTickStale(readModel(activity));
+      process.stdout.write(`\x1b[2J\x1b[H${draw(activity)}\n`);
       if ((await Promise.race([Bun.sleep(15_000), interrupted])) === 'stop') break;
       const exit = heartbeatEngineExitCode(startedEngine);
       if (exit) return exit;

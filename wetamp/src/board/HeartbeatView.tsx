@@ -3,6 +3,7 @@ import { Box, Text, type TextProps } from 'ink';
 import type { ReactElement } from 'react';
 import {
   attentionWait,
+  commanderActivityLabel,
   panelDuration,
   shortRunId,
   type PanelAttention,
@@ -226,7 +227,9 @@ function MobileHeartbeatFrame({
         ? completeQuotaLines
         : displayLines(quota ?? '未配置', quotaWidth, Math.min(2, quotaLimit))
     ).map((line, index) => fit((index ? quotaIndent : quotaPrefix) + line, width)),
-    bodyBudget = Math.max(0, availableRows - staleRows - quotaLines.length),
+    contentRows = Math.max(0, availableRows - staleRows - quotaLines.length),
+    commanders = model.commanderActivity.slice(0, Math.max(0, contentRows - 3)),
+    bodyBudget = contentRows - commanders.length,
     attention = model.attention.at(0),
     current = model.attention.find(item => item.run)?.run ?? model.runs.at(0),
     checkedAge = Math.max(0, Math.floor((now - Date.parse(model.checkedAt)) / 1000)),
@@ -268,6 +271,11 @@ function MobileHeartbeatFrame({
           )}
         </Text>
       )}
+      {commanders.map(row => (
+        <Text key={`${row.client}:${row.session_id}`} wrap="truncate-end">
+          {fit(commanderActivityLabel(row, now), width)}
+        </Text>
+      ))}
       {bodyBudget >= 3 && (
         <Text color={attention ? 'yellow' : 'green'} wrap="truncate-end">
           {fit(
@@ -332,7 +340,9 @@ export function HeartbeatFrame({
       Math.min(2, Math.max(0, availableRows - 1))
     ).map((line, index) => fit((index ? quotaIndent : quotaPrefix) + line, width)),
     footerRows = Math.min(availableRows, 1 + quotaLines.length),
-    bodyBudget = Math.max(0, availableRows - footerRows - staleRows),
+    contentRows = Math.max(0, availableRows - footerRows - staleRows),
+    commanders = model.commanderActivity.slice(0, Math.max(0, contentRows - 3)),
+    bodyBudget = contentRows - commanders.length,
     runningRows = model.runs.length ? 1 : 2,
     shownAttentionRows = Math.min(attentionRows, Math.max(0, bodyBudget - 3 - runningRows)),
     fixedBodyRows = Math.min(bodyBudget, 3 + shownAttentionRows + runningRows),
@@ -402,6 +412,11 @@ export function HeartbeatFrame({
           </Text>
         </Text>
       )}
+      {commanders.map(row => (
+        <Text key={`${row.client}:${row.session_id}`} wrap="truncate-end">
+          {fit(commanderActivityLabel(row, now), width)}
+        </Text>
+      ))}
       {bodyBudget >= 3 && (
         <Text bold wrap="truncate-end">
           需要处理

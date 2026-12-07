@@ -300,4 +300,4 @@ if (require.main === module && process.argv[2] === 'ensure') {
   }
 }
 
-module.exports = { ensurePanel };
+module.exports = { ensurePanel, gitRoot };

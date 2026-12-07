@@ -18,6 +18,11 @@ export interface PsRow {
   argv: string[];
 }
 export type Rows = ReadonlyMap<number, PsRow>;
+export interface LastTool {
+  name: string;
+  at: string;
+  requested: boolean;
+}
 /** live.cjs 写的心跳（只取看板要用的键）。 */
 export interface Live {
   client?: Kind;
@@ -30,6 +35,7 @@ export interface Live {
   transcript_path: string | null;
   event: string;
   tool: string | null;
+  last_tool?: LastTool;
   turn_at: string | null;
   at: string;
   role: Tier | null; // guard 的 sessionRole；旧心跳只有 derived 布尔
@@ -124,6 +130,20 @@ export function findSessions(rows: Rows): Session[] {
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
+function lastTool(value: unknown): LastTool | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { name, at, requested } = value as Partial<Record<keyof LastTool, unknown>>;
+  if (
+    typeof name === 'string' &&
+    name.trim() &&
+    typeof at === 'string' &&
+    Number.isFinite(Date.parse(at)) &&
+    typeof requested === 'boolean'
+  )
+    return { name, at, requested };
+  return undefined;
+}
+
 /** 读心跳目录；坏文件跳过。跳过 pid 已死且 24h 没更新的；非 readonly 时清理。目录不存在为空。 */
 export function readLive(dir: string, now: number, readonly = false): Live[] {
   let names: string[];
@@ -156,6 +176,7 @@ export function readLive(dir: string, now: number, readonly = false): Live[] {
         transcript_path: str(o.transcript_path),
         event,
         tool: str(o.tool),
+        last_tool: lastTool(o.last_tool),
         turn_at: str(o.turn_at),
         at,
         role: isTier(o.role) ? o.role : o.derived === true ? 'general' : null,

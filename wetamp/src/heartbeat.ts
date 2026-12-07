@@ -1,5 +1,6 @@
 import { parseDbTimestamp } from '@archon/workflows/duration';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
+import { hostname } from 'node:os';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -13,6 +14,64 @@ import { generalKey, type GeneralAssessment } from './stall';
 import type { NodeProgress } from './node-progress';
 import { loadLedger } from './ledger';
 import { deliveryEmpty } from './reclaim';
+import { readLive, type LastTool } from './board/terminals';
+import { inspectProcess, isAgentClient, type Launcher } from './launcher';
+
+const require = createRequire(import.meta.url);
+const { gitRoot } = require('../hooks/heartbeat-panel.cjs') as {
+  gitRoot: (cwd: string) => string | null;
+};
+
+export interface CommanderActivity {
+  client: Launcher['client'];
+  session_id: string;
+  cwd: string;
+  repo_path?: string;
+  at: string;
+  ended: boolean;
+  tool: LastTool | null;
+}
+
+/** Read the hook's per-conversation records without depending on the run snapshot. */
+export function commanderActivity(root: string, now: number): CommanderActivity[] {
+  const host = hostname();
+  const starts = new Map<number, string | undefined>();
+  const roots = new Map<string, string | null>();
+  const rows: CommanderActivity[] = [];
+  for (const beat of readLive(join(root, 'live'), now, true)) {
+    const { client, session_id, cwd, host: source, pid, pid_start, at, event } = beat;
+    if (
+      beat.role !== 'commander' ||
+      !isAgentClient(client) ||
+      !session_id?.trim() ||
+      !cwd ||
+      !isAbsolute(cwd) ||
+      source !== host ||
+      pid === null ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 1 ||
+      !pid_start ||
+      !Number.isFinite(Date.parse(at))
+    )
+      continue;
+    if (!starts.has(pid)) starts.set(pid, inspectProcess(pid).start);
+    if (starts.get(pid) !== pid_start) continue;
+    if (!roots.has(cwd)) roots.set(cwd, gitRoot(cwd));
+    const repoPath = roots.get(cwd);
+    rows.push({
+      client,
+      session_id,
+      cwd,
+      ...(repoPath ? { repo_path: repoPath } : {}),
+      at,
+      ended: event === 'Stop',
+      tool:
+        beat.last_tool ??
+        (beat.tool ? { name: beat.tool, at, requested: event === 'PreToolUse' } : null),
+    });
+  }
+  return rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
 
 // prettier-ignore
 interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; node?: string; coder?: boolean; role: string; model?: string | null; state: string; elapsed_s: number | null; last_activity_s: number | null; estimate: Progress; attention?: string; general?: GeneralAssessment; progress?: NodeProgress }
@@ -27,7 +86,7 @@ const age = (at: string | null | undefined, now: number): number | null => {
   const value = parseDbTimestamp(at ?? '');
   return Number.isFinite(value) ? Math.max(0, Math.floor((now - value) / 1000)) : null;
 };
-const { key: ownerKey } = createRequire(import.meta.url)('../hooks/identity.cjs') as {
+const { key: ownerKey } = require('../hooks/identity.cjs') as {
   key: (owner: Identity) => (string | number | null)[];
 };
 const ownerId = (owner: Identity | null): string =>
