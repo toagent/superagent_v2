@@ -149,9 +149,12 @@ function plan(client, payload, resolvePath, repositoryFor) {
       if (typeof input.content !== 'string') throw new Error('Write 缺少 content');
       result.lines += lines(input.content).length;
     } else if (['Edit', 'MultiEdit'].includes(edit.kind)) {
+      const changes = edit.kind === 'Edit' ? [input] : input.edits;
+      if (client === 'agy' && (!Array.isArray(changes) || !changes.length))
+        throw new Error('缺少编辑列表');
       let content = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
-      for (const change of edit.kind === 'Edit' ? [input] : input.edits || []) {
-        if (typeof change.old_string !== 'string' || typeof change.new_string !== 'string')
+      for (const change of changes || []) {
+        if (typeof change?.old_string !== 'string' || typeof change.new_string !== 'string')
           throw new Error('Edit 缺少 old/new 文本');
         const occurrences = change.old_string ? content.split(change.old_string).length - 1 : 1;
         result.lines +=

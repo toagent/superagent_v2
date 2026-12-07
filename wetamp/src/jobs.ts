@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { isAgentClient, launcher, type Launcher } from './launcher';
+import { isAgentClient, launcher, recordSuccessfulDispatch, type Launcher } from './launcher';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setImmediate as yieldEventLoop } from 'node:timers/promises';
 import { EXIT_USAGE, parseArgs } from './cli';
@@ -550,6 +550,7 @@ async function exec(
   }
   const result = await commit(terminal);
   if (failure && !interrupted) throw failure.error;
+  if (result === 0 && terminal.state === 'done') recordSuccessfulDispatch(home().sa, launched);
   return result;
 }
 

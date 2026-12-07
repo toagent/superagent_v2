@@ -12,7 +12,10 @@ const { validateCommanderGate } = requireHook('../hooks/micro-edit.cjs') as {
 
 test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
   const { classifyShell } = requireHook('../hooks/command-class.cjs') as {
-    classifyShell: (parsed: unknown, ctx: { home: string }) => Classification;
+    classifyShell: (
+      parsed: unknown,
+      ctx: { home: string; resetOnPreToolUse?: boolean }
+    ) => Classification;
   };
   const commands = {
     read: [
@@ -68,6 +71,11 @@ test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
   for (const [kind, lines] of Object.entries(commands))
     for (const line of lines)
       expect<string>(classifyShell(parse(line), { home: '/home/example' }), line).toBe(kind);
+  for (const line of commands.reset)
+    expect(
+      classifyShell(parse(line), { home: '/home/example', resetOnPreToolUse: false }),
+      line
+    ).toBe('exec');
 });
 
 test('G-1 custom rules choose the longest prefix and custom tools replace defaults', () => {

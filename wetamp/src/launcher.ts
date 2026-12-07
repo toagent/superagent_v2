@@ -29,3 +29,17 @@ export const { inspect: inspectProcess } = createRequire(import.meta.url)(
     pid: number
   ) => { state: 'online'; start: string } | { state: 'offline' | 'unknown'; start?: undefined };
 };
+
+const hookState = createRequire(import.meta.url)('../hooks/hook-state.cjs') as {
+  recordSuccessfulDispatch: (home: string, who?: Launcher) => void;
+};
+
+export function recordSuccessfulDispatch(home: string, who?: Launcher): void {
+  try {
+    hookState.recordSuccessfulDispatch(home, who);
+  } catch (error) {
+    console.error(
+      `SUPERAGENT advisory G-1: 派单成功，排查预算复位失败（${(error as Error).message}）。`
+    );
+  }
+}

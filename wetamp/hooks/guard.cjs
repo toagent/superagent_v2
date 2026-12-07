@@ -8,10 +8,12 @@ const fs = require('node:fs'),
 const { spawnSync } = require('node:child_process');
 const { tiers, policy } = require('../tiers.json');
 const { parse } = require('./shell.cjs');
-const { classifyShellCall, toolReadLabel, fileReadTool } = require('./command-class.cjs');
+const { classifyShellCall, toolReadLabel, fileReadTool, agyReadLabel } = require('./command-class.cjs');
 const microEdit = require('./micro-edit.cjs');
 const stopGate = require('./stop-gate.cjs');
-const { withState, once, markNotice, bunExecutable } = require('./hook-state.cjs');
+const {
+  withState, once, markNotice, bunExecutable, sessionStateFile, resetInvestigation,
+} = require('./hook-state.cjs');
 const dispatch = require('./dispatch-context.cjs');
 const redline = require('./redline.cjs');
 const { resolvePath, within, saHome } = redline;
@@ -140,13 +142,7 @@ function shellText(name, input) {
 }
 const stateFile = (payload, env) => {
   const session = payload.session_id || payload.transcript_path;
-  return session
-    ? path.join(
-        saHome(env),
-        'hooks',
-        `${crypto.createHash('sha256').update(String(session)).digest('hex')}.json`
-      )
-    : null;
+  return session ? sessionStateFile(saHome(env), session) : null;
 };
 function renewClaim(payload, client, env) {
   const home = saHome(env);
@@ -197,8 +193,12 @@ function commanderWrite(payload, client, env, parsed, block) {
       }
       return null;
     }
-    edit = client === 'agy' ? plan('claude', agyEdit(payload)) : plan(client, payload);
+    edit = plan(client, client === 'agy' ? agyEdit(payload, env) : payload);
   } catch (error) {
+    if (client === 'agy' && block && !parsed &&
+      (typeof payload.tool_input.Path === 'string' || typeof payload.tool_input.TargetFile === 'string' ||
+        redline.checkoutOf(payload.cwd)))
+      return deny(agyUnmetered('原生编辑缺少可计量的路径或内容'));
     return {
       systemMessage: `SUPERAGENT advisory G-1: 无法计量本次写入（${error.message}），已放行；超过微改请走 superagent run。`,
     };
@@ -266,6 +266,42 @@ function commanderWrite(payload, client, env, parsed, block) {
 const DISPATCH_HELP =
   "superagent job exec --title '<标题>' --role general --prompt-file '<卡片>' --output '<结论文件>'";
 
+const agyUnmetered = reason =>
+  `已拒绝：G-1 无法计量本次写入（${reason}）。请交 superagent run 或 superagent quick。`;
+
+function agyShellWrite(text, cwd, env) {
+  const shellAst = require('./shell-ast.cjs');
+  return shellAst.analyze(text, cwd, env, (parsed, dir) => {
+    const targets = [...parsed.writes];
+    const inCheckout = () => redline.checkoutOf(resolvePath(dir === '/__sa_unknown_cwd__' ? cwd : dir));
+    for (const [program, ...args] of parsed.argvs) {
+      const name = path.basename(program);
+      if (['node', 'bun', 'python', 'python3', 'perl', 'ruby'].includes(name) &&
+        args.some(v => /^-(?:e|c|pe|pi)|^--(?:eval|print)(?:=|$)/.test(v)) && inCheckout())
+        return agyUnmetered('仓库内联脚本');
+      if (name === 'tee') targets.push(...args.filter(v => !v.startsWith('-') && v !== '/dev/null'));
+    }
+    for (const raw of targets) {
+      if (shellAst.isTemporaryPath(raw)) continue;
+      const target = redline.expand(raw, { ...env, ...parsed.env });
+      if (!target || /[$`*?\[\]{}~]/.test(target)) {
+        const prefix = target.split(/[$`*?\[\]{}~]/, 1)[0];
+        if (inCheckout() || redline.checkoutOf(resolvePath(path.resolve(dir, prefix))))
+          return agyUnmetered('无法确认 shell 写入范围');
+        continue;
+      }
+      const planned = microEdit.plan('claude', {
+        cwd: dir, tool_name: 'Write', tool_input: { file_path: target, content: '' },
+      }, resolvePath, file => redline.checkoutOf(path.dirname(file)));
+      if (planned.files.length)
+        return agyUnmetered('shell 写入受管路径');
+      if (dir === '/__sa_unknown_cwd__' && !path.isAbsolute(target) && inCheckout())
+        return agyUnmetered('无法确认 shell 写入工作目录');
+    }
+    return null;
+  }, word => redline.expand(word, env));
+}
+
 function commanderGate(payload, client, env, text) {
   if (env.SUPERAGENT_ALLOW_COMMANDER_WRITE === '1') return null;
   const name = String(payload.tool_name || '');
@@ -278,7 +314,9 @@ function commanderGate(payload, client, env, text) {
     const gate = policy.commander_gate;
     microEdit.validateCommanderGate(gate);
     const block = gate.mode === 'block';
-    const toolLabel = toolReadLabel(name, gate.read_tools);
+    const toolLabel = client === 'agy'
+      ? agyReadLabel(name, input, gate.read_tools)
+      : toolReadLabel(name, gate.read_tools);
     if (!shell && !toolLabel && !edit && !agent) return null;
     if (agent) return block ? deny(`G-1 请用 ${DISPATCH_HELP} 把排查交给 Codex 将军。`) : null;
     const home = env.HOME || require('node:os').homedir();
@@ -296,11 +334,19 @@ function commanderGate(payload, client, env, text) {
     }
     if (shell && text === undefined) throw new Error('缺少 shell 命令');
     const commandLine = shell && text.startsWith(REDACT_PREFIX) ? text.slice(REDACT_PREFIX.length) : text;
+    const enforceAgyShell = shell && client === 'agy' && block;
+    if (enforceAgyShell) {
+      const reason = agyShellWrite(commandLine, payload.cwd, env);
+      if (reason) return deny(reason);
+    }
     const parsed = shell ? parse(commandLine) : null;
-    const classification = parsed && classifyShellCall(parsed, { home, rules: gate.rules });
+    const classification = parsed && classifyShellCall(parsed, {
+      home, rules: gate.rules, resetOnPreToolUse: client !== 'agy',
+    });
     const reset = classification?.kind === 'reset';
     if (classification?.kind === 'exempt') return null;
-    const write = edit || (parsed && !reset) ? commanderWrite(payload, client, env, parsed, block) : null;
+    const write = edit || (parsed && !reset && !enforceAgyShell)
+      ? commanderWrite(payload, client, env, parsed, block) : null;
     if (write) return write;
     const label = classification ? classification.label : toolLabel;
     if (!reset && !label) return null;
@@ -309,9 +355,7 @@ function commanderGate(payload, client, env, text) {
     return withState(file, state =>
       once(state, 'investigate', payload, () => {
         if (reset) {
-          state.investigate_calls = 0;
-          delete state.investigate_recent;
-          delete state.investigate_warned;
+          resetInvestigation(state);
           return null;
         }
         const calls = state.investigate_calls === undefined ? 0 : state.investigate_calls;
@@ -496,16 +540,22 @@ const agyWorkdir = (cwd, input) =>
   typeof input?.Cwd === 'string' ? path.resolve(cwd, redline.agyPath(input.Cwd)) : cwd;
 const AGY_WRITES = new Set(['write_file', 'write_to_file', 'create_file']);
 const AGY_EDITS = new Set(['edit_file', 'replace_file_content', 'multi_replace_file_content']);
-function agyEdit(payload) {
+function agyEdit(payload, env) {
   const { tool_name: name, tool_input: input } = payload;
-  const file_path = redline.agyPath(input.TargetFile || input.Path);
+  const file = name === 'edit_file' ? input.Path || input.TargetFile : input.TargetFile || input.Path;
+  const nativePath = redline.agyPath(file);
+  const file_path = typeof nativePath === 'string' && nativePath === file
+    ? redline.expand(file, env) : nativePath;
   const edit = change => ({
-    old_string: change.TargetContent, new_string: change.ReplacementContent,
-    replace_all: change.AllowMultiple,
+    old_string: change?.Target ?? change?.TargetContent,
+    new_string: change?.Replacement ?? change?.ReplacementContent,
+    replace_all: change?.AllowMultiple,
   });
   if (AGY_WRITES.has(name))
     return { ...payload, tool_name: 'Write', tool_input: { file_path, content: input.CodeContent ?? input.Content } };
-  const edits = name === 'multi_replace_file_content' ? input.ReplacementChunks.map(edit) : [edit(input)];
+  const changes = name === 'multi_replace_file_content' ? input.ReplacementChunks
+    : name === 'edit_file' && Object.hasOwn(input, 'Edits') ? input.Edits : [input];
+  const edits = Array.isArray(changes) ? changes.map(edit) : undefined;
   return { ...payload, tool_name: 'MultiEdit', tool_input: { file_path, edits } };
 }
 async function decideAgy(payload, env, latestInput) {

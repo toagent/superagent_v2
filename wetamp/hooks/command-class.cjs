@@ -10,6 +10,13 @@ const READ_TOOLS = [
 ];
 const NEUTRAL = new Set(['cd', 'pwd', 'echo', 'true', 'false', 'which', 'date', 'printf', 'test', '[']);
 const RESET = new Set(['run', 'quick', 'wait', 'land', 'merge', 'decide', 'resume']);
+const AGY_READ_TOOLS = new Set(['search_web', 'read_url_content']);
+const AGY_MCP_READS = new Map([
+  ['ai-search', new Set(['search', 'read', 'sources'])],
+  ['codegraph', new Set(['codegraph_explore', 'codegraph_search', 'codegraph_context',
+    'codegraph_node', 'codegraph_callers', 'codegraph_callees', 'codegraph_impact',
+    'codegraph_files', 'codegraph_status', 'codegraph_trace'])],
+]);
 const GIT_READ = new Set(['status', 'show', 'log', 'diff', 'blame', 'grep', 'ls-files']);
 
 function gitReadLabel(args) {
@@ -58,6 +65,16 @@ function toolReadLabel(name, tools = READ_TOOLS) {
   return match ? safeLabel(match.replace(/\*$/, ''), '自定义读工具') : null;
 }
 const classifyTool = (name, tools) => toolReadLabel(name, tools) ? 'read' : null;
+function agyReadLabel(name, input, tools) {
+  if (name === 'call_mcp_tool') {
+    const { ServerName, ToolName } = input;
+    if (!AGY_MCP_READS.get(ServerName)?.has(ToolName)) return null;
+    const canonical = `mcp__${ServerName}__${ToolName}`;
+    return tools ? toolReadLabel(canonical, tools) : canonical;
+  }
+  if (tools === undefined && AGY_READ_TOOLS.has(name)) return name;
+  return toolReadLabel(name, tools);
+}
 
 function classifySegment(words, ctx) {
   const { argv, lines } = unwrap(words);
@@ -79,8 +96,11 @@ function classifySegment(words, ctx) {
     args.slice(0, index).every(option => /^-[a-z]+$/.test(option)));
   if (NEUTRAL.has(name) || (name === 'eval' && args.length) || inlineShell)
     return { kind: 'neutral' };
-  if (name === 'superagent')
-    return { kind: RESET.has(args[0]) || (args[0] === 'job' && args[1] === 'exec') ? 'reset' : 'exempt' };
+  if (name === 'superagent') {
+    if (RESET.has(args[0]) || (args[0] === 'job' && args[1] === 'exec'))
+      return { kind: ctx.resetOnPreToolUse === false ? 'exec' : 'reset' };
+    return { kind: 'exempt' };
+  }
   const expanded = ctx.home
     ? command.replace(/^~(?=\/|$)|\$\{HOME\}|\$HOME\b/g, () => ctx.home)
     : command;
@@ -108,4 +128,4 @@ function classifyShellCall(parsed, ctx = {}) {
 }
 const classifyShell = (parsed, ctx) => classifyShellCall(parsed, ctx).kind;
 
-module.exports = { classifyShell, classifyTool, classifyShellCall, toolReadLabel, fileReadTool };
+module.exports = { classifyShell, classifyTool, classifyShellCall, toolReadLabel, fileReadTool, agyReadLabel };

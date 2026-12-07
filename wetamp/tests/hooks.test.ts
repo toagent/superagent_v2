@@ -171,7 +171,7 @@ function agyFixture(hooks = HOOKS) {
     call: (
       name: string,
       args: object,
-      hookEventName = 'PreToolUse',
+      hookEventName: string | null = 'PreToolUse',
       id = 'call-1',
       observeStderr?: (stderr: string) => void
     ) =>
@@ -179,7 +179,7 @@ function agyFixture(hooks = HOOKS) {
         'guard.cjs',
         'agy',
         {
-          hookEventName,
+          hookEventName: hookEventName ?? undefined,
           conversationId: 'fixture',
           cwd: repo,
           toolCall: { id, name, args },
@@ -187,11 +187,131 @@ function agyFixture(hooks = HOOKS) {
         { HOME: home, SUPERAGENT_HOME: home, SA_SECRET_SCAN_MODULE: '' },
         hooks,
         0,
-        undefined,
+        repo,
         observeStderr
       ),
   };
 }
+
+test('agy ACP edit_file meters current single and batch edits plus legacy edits', () => {
+  const { call, repo, home } = agyFixture();
+  const Path = join(repo, 'existing.ts');
+  writeFileSync(Path, 'old\n');
+  const editFile = (args: object, id: string) => call('edit_file', { Path, ...args }, null, id);
+  for (const [i, args] of [
+    { Target: 'old', Replacement: lines(31) },
+    { Edits: [{ Target: 'old', Replacement: lines(31) }] },
+  ].entries())
+    expect(editFile(args, `over-${i}`)?.reason).toContain('微改超限');
+  expect(editFile({ Edits: [] }, 'empty')?.reason).toContain('无法计量');
+  expect(editFile({ Target: 'old' }, 'missing')?.reason).toContain('无法计量');
+  expect(editFile({ Target: 'old', Replacement: '' }, 'delete')).toEqual({ decision: 'allow' });
+  expect(editFile({ Edits: [{ Target: 'old', Replacement: 'new' }] }, 'batch')).toEqual({
+    decision: 'allow',
+  });
+  expect(editFile({ TargetContent: 'old', ReplacementContent: 'new' }, 'legacy')).toEqual({
+    decision: 'allow',
+  });
+  const file = join(home, 'hooks', `${createHash('sha256').update('fixture').digest('hex')}.json`);
+  expect(JSON.parse(readFileSync(file, 'utf8')).micro.lines).toBe(3);
+});
+
+test('agy ACP investigation counts native searches and allowlisted MCP reads', () => {
+  const { call } = agyFixture(
+    hooksWith({ commander_gate: { mode: 'block', investigate_calls: 3 } })
+  );
+  for (const [i, [name, args]] of (
+    [
+      ['search_web', {}],
+      ['read_url_content', {}],
+      ['call_mcp_tool', { ServerName: 'ai-search', ToolName: 'search' }],
+      ['call_mcp_tool', { ServerName: 'ai-search', ToolName: 'write' }],
+      ['call_mcp_tool', { ServerName: '', ToolName: 'read' }],
+    ] as const
+  ).entries())
+    expect(call(name, args, null, String(i))).toEqual({ decision: 'allow' });
+  expect(
+    call('call_mcp_tool', { ServerName: 'codegraph', ToolName: 'codegraph_explore' }, null, 'over')
+      ?.reason
+  ).toContain('排查预算已用完');
+});
+
+test('agy ACP denies unmeterable repository shell writes and retains execution exemptions', () => {
+  const { call, repo } = agyFixture();
+  const outside = tmp();
+  const shell = (CommandLine: string, id: string, Cwd = repo) =>
+    call('run_command', { CommandLine, Cwd }, null, id);
+  for (const [i, cmd] of [
+    "python3 -c \"open('a.ts', 'w').write('x')\"",
+    'echo x >> a.ts',
+    `cd "${repo}" && echo x >> a.ts`,
+  ].entries())
+    expect(shell(cmd, `deny-${i}`, i === 2 ? outside : repo)?.reason).toContain('无法计量');
+  for (const [i, cmd] of [
+    'bun test',
+    'bun run build',
+    'echo x >> NOTES.md',
+    `echo x >> "${outside}/out"`,
+  ].entries())
+    expect(shell(cmd, `allow-${i}`)).toEqual({ decision: 'allow' });
+});
+
+test('agy ACP restores investigation only after a successful CLI dispatch', () => {
+  const { call, home, repo } = agyFixture(
+    hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } })
+  );
+  const server = join(home, 'agy_acp_server.par');
+  writeFileSync(
+    server,
+    `
+    const { spawnSync } = require('node:child_process');
+    const [hook, cli, bun, executable] = process.argv.slice(2);
+    const beatId = require('node:crypto').createHash('sha256').update('fixture').digest('hex').slice(0, 16);
+    require('node:fs').rmSync(process.env.SUPERAGENT_HOME + '/live/agy-' + beatId + '.json', { force: true });
+    const beat = spawnSync(process.execPath, [hook, 'agy'], { input: JSON.stringify({
+      conversationId: 'fixture', hookEventName: 'PreInvocation', cwd: process.cwd(),
+    }) });
+    if (beat.status !== 0) process.exit(10);
+    process.exit(spawnSync(bun, [cli, 'job', 'exec', '--title', 'fixture', '--', executable]).status ?? 11);
+  `
+  );
+  const runJob = (executable: string) =>
+    Bun.spawnSync(
+      [
+        'node',
+        server,
+        join(HOOKS, 'guard.cjs'),
+        join(HOOKS, '../src/cli.ts'),
+        process.execPath,
+        executable,
+      ],
+      {
+        cwd: repo,
+        env: { ...baseEnv, HOME: home, SUPERAGENT_HOME: home, ARCHON_HOME: join(home, 'archon') },
+      }
+    );
+  const shell = (CommandLine: string, id: string) => call('run_command', { CommandLine }, null, id);
+  expect(shell('git status', 'read')).toEqual({ decision: 'allow' });
+  expect(shell('superagent wait r | head -1', 'wait')).toEqual({ decision: 'allow' });
+  expect(shell('git log', 'after-wait')?.reason).toContain('排查预算');
+  expect(shell('superagent job exec --title fixture -- /usr/bin/false', 'dispatch')).toEqual({
+    decision: 'allow',
+  });
+  expect(runJob('/usr/bin/false').exitCode).toBe(1);
+  expect(shell('git log', 'after-failure')?.reason).toContain('排查预算');
+  expect(runJob('/usr/bin/true').exitCode).toBe(0);
+  const jobs = join(home, 'jobs');
+  const receipts = readdirSync(jobs)
+    .filter(file => file.endsWith('.json'))
+    .map(file => JSON.parse(readFileSync(join(jobs, file), 'utf8')));
+  expect(receipts).toContainEqual(
+    expect.objectContaining({
+      state: 'done',
+      launcher: expect.objectContaining({ client: 'agy', session_id: 'fixture' }),
+    })
+  );
+  expect(shell('git log', 'after-success')).toEqual({ decision: 'allow' });
+}, 30_000);
 
 test('Orca ACP 回放执行隐私与终端护栏，命令可带遮蔽前缀重试', async () => {
   const cwd = tmp();
@@ -1284,6 +1404,11 @@ describe('guard.cjs', () => {
         expect(invoke(read(repo), { SUPERAGENT_ALLOW_COMMANDER_WRITE: '1' })).toBeUndefined();
       }
       expect(call('dispatch', 'cd . && superagent quick --card c')).toBeUndefined();
+      if (client === 'agy') {
+        expect(call('fresh')).toContain('排查预算');
+        expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_calls).toBe(12);
+        continue;
+      }
       expect(call('fresh')).toBeUndefined();
       expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_recent).toEqual([
         'git status',
@@ -1378,7 +1503,7 @@ describe('guard.cjs', () => {
                 })
               );
         const checked = expect(result, `${client} ${command}`);
-        if (denied) checked.toContain('排查预算');
+        if (denied || (client === 'agy' && command === 'git log -3')) checked.toContain('排查预算');
         else checked.toBeUndefined();
       }
       const session = client === 'agy' ? 'fixture' : `pipe-${client}`;

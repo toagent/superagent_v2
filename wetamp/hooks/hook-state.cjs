@@ -3,6 +3,8 @@ const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const sessionStateFile = (home, session) =>
+  path.join(home, 'hooks', `${crypto.createHash('sha256').update(String(session)).digest('hex')}.json`);
 const bunExecutable = () =>
   [
     process.env.BUN_INSTALL && path.join(process.env.BUN_INSTALL, 'bin/bun'),
@@ -76,4 +78,17 @@ function markNotice(state, text) {
   state.agy_notices[hash] = true;
   return true;
 }
-module.exports = { withLock, withState, atomicWrite, once, markNotice, bunExecutable };
+function resetInvestigation(state) {
+  state.investigate_calls = 0;
+  delete state.investigate_recent;
+  delete state.investigate_warned;
+}
+function recordSuccessfulDispatch(home, launcher) {
+  if (launcher?.client !== 'agy' || !launcher.session_id?.trim()) return;
+  const file = sessionStateFile(home, launcher.session_id);
+  if (fs.existsSync(file)) withState(file, resetInvestigation);
+}
+module.exports = {
+  withLock, withState, atomicWrite, once, markNotice, bunExecutable, sessionStateFile,
+  resetInvestigation, recordSuccessfulDispatch,
+};

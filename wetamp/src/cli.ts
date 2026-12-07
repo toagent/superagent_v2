@@ -67,7 +67,7 @@ import {
   type HoldSignal,
   type Ask as BaseAsk,
 } from './cockpit-signals';
-import { inspectProcess, launcher, type Launcher } from './launcher';
+import { inspectProcess, launcher, recordSuccessfulDispatch, type Launcher } from './launcher';
 import {
   archiveFailedAdmission,
   claimCancelledExecution,
@@ -1610,6 +1610,7 @@ function startRun(planPath: string, a: Args): number {
           retro_hints: retroHints(plan.repo),
           ...quota,
         });
+        recordSuccessfulDispatch(home().sa, l.launcher);
         return 0;
       });
     });
