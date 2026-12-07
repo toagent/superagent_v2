@@ -256,6 +256,34 @@ test('agy ACP denies unmeterable repository shell writes and retains execution e
     expect(shell(cmd, `allow-${i}`)).toEqual({ decision: 'allow' });
 });
 
+test('agy ACP accepts bounded inline probes and summaries while retaining write checks', () => {
+  const { call } = agyFixture();
+  const shell = (CommandLine: string) => call('run_command', { CommandLine }, null, CommandLine);
+  const summary = "python3 -c 'import json,sys; print(json.load(sys.stdin))'";
+  const child = (argv: string[]) => {
+    const expr = `subprocess.check_output(${JSON.stringify(argv)})`;
+    const output = argv[0] === 'orca' ? `json.loads(${expr})` : expr;
+    return `python3 -c 'import subprocess,json; print(${output})'`;
+  };
+  for (const cmd of [
+    ...['status', 'heartbeat', 'land', 'retro'].map(verb => `superagent ${verb} | ${summary}`),
+    `superagent status && ${summary} && bun test`,
+    `node -e 'fetch("https://example.com", {method:"HEAD"}).then(r => console.log(r.status))'`,
+    child(['curl', '-q', '-sI', 'https://example.com']),
+    ...['show', 'list'].map(verb => child(['orca', 'agent', verb, '--json'])),
+  ])
+    expect(shell(cmd), cmd).toEqual({ decision: 'allow' });
+  for (const cmd of ['python3 -c ""', 'node -e', `${summary} > a.ts`])
+    expect(shell(cmd)?.reason, cmd).toContain('无法计量');
+  const nodeWrite = `node -e 'require("fs").writeFileSync("a.ts", "")'`;
+  const curlWrite = child(['curl', '-q', '--output', 'a.ts', 'https://example.com']);
+  for (const cmd of [nodeWrite, curlWrite]) expect(shell(cmd)?.reason, cmd).toContain('无法计量');
+  const editRisk = (Path: string) =>
+    call('edit_file', { Path, Target: 'a', Replacement: 'b' }, null, Path);
+  for (const Path of ['auth/a.ts', 'billing.ts', 'secret.ts'])
+    expect(editRisk(Path)?.reason).toContain('risk_paths');
+});
+
 test('agy ACP restores investigation only after a successful CLI dispatch', () => {
   const { call, home, repo } = agyFixture(
     hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } })
@@ -291,8 +319,9 @@ test('agy ACP restores investigation only after a successful CLI dispatch', () =
       }
     );
   const shell = (CommandLine: string, id: string) => call('run_command', { CommandLine }, null, id);
-  expect(shell('git status', 'read')).toEqual({ decision: 'allow' });
+  expect(shell('superagent land r | tail -1 && git status', 'read')).toEqual({ decision: 'allow' });
   expect(shell('superagent wait r | head -1', 'wait')).toEqual({ decision: 'allow' });
+  expect(shell('superagent inbox | jq .', 'inbox')).toEqual({ decision: 'allow' });
   expect(shell('git log', 'after-wait')?.reason).toContain('排查预算');
   expect(shell('superagent job exec --title fixture -- /usr/bin/false', 'dispatch')).toEqual({
     decision: 'allow',
@@ -1503,7 +1532,11 @@ describe('guard.cjs', () => {
                 })
               );
         const checked = expect(result, `${client} ${command}`);
-        if (denied || (client === 'agy' && command === 'git log -3')) checked.toContain('排查预算');
+        if (
+          (denied && !(client === 'agy' && command === 'superagent jobs | jq .')) ||
+          (client === 'agy' && command === 'git log -3')
+        )
+          checked.toContain('排查预算');
         else checked.toBeUndefined();
       }
       const session = client === 'agy' ? 'fixture' : `pipe-${client}`;

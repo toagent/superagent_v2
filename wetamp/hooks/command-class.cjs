@@ -113,8 +113,68 @@ function classifySegment(words, ctx) {
   return label ? { kind: 'read', label } : { kind: 'exec' };
 }
 
+function stdinFormatter(argv) {
+  const [program, ...args] = unwrap(argv).argv;
+  const name = basename(program);
+  if (name === 'head' || name === 'tail') {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (['-n', '-c', '--lines', '--bytes'].includes(arg)) {
+        if (!/^[+-]?\d+$/.test(args[++i] ?? '')) return false;
+      } else if (arg !== '-' && !/^-(?:[nc][+-]?)?\d+$/.test(arg)) return false;
+    }
+    return true;
+  }
+  if (name === 'jq') {
+    const operands = args.filter(arg => !/^-(?:[Mcren]+|-(?:compact-output|raw-output|monochrome-output|exit-status))$/.test(arg));
+    return operands.length === 1 && !operands[0].startsWith('-') &&
+      !/\b(?:import|include|module)\b/.test(operands[0]);
+  }
+  if (name === 'grep') {
+    const operands = args.filter(arg => !/^-[EinFivqcswox]+$/.test(arg));
+    return operands.length === 1 && !operands[0].startsWith('-');
+  }
+  return false;
+}
+
+function classifyAgyShell(parsed, ctx) {
+  let engine = false;
+  let exec = false;
+  const formatSources = new Set();
+  const gitLabels = [];
+  let label;
+  for (const segment of parsed.segments) {
+    const { kind, label: read } = classifySegment(segment.argv, ctx);
+    const [command = ''] = unwrap(segment.argv).argv;
+    const name = basename(command);
+    // Only members of the same pipeline inherit its source's accounting.
+    const formatted = kind === 'read' && !parsed.reads.length &&
+      formatSources.has(segment.pipeFrom) && stdinFormatter(segment.argv);
+    if (formatted) {
+      formatSources.add(segment);
+      continue;
+    }
+    if (name === 'superagent') {
+      engine = true;
+      if (kind === 'exec' || kind === 'exempt') {
+        formatSources.add(segment);
+        continue;
+      }
+    }
+    if (kind === 'exec') exec = true;
+    if (kind === 'read') {
+      if (name === 'git') gitLabels.push(read);
+      label ??= read;
+    }
+  }
+  if (gitLabels.length && engine) return { kind: 'read', label: gitLabels[0], labels: gitLabels };
+  if (exec) return { kind: 'exec' };
+  return label ? { kind: 'read', label } : { kind: 'exempt' };
+}
+
 function classifyShellCall(parsed, ctx = {}) {
   if (parsed.writes.length || !parsed.argvs.length) return { kind: 'exec' };
+  if (ctx.agy && parsed.segments) return classifyAgyShell(parsed, ctx);
   let reset = false;
   let label;
   for (const argv of parsed.argvs) {

@@ -159,7 +159,7 @@ function createLoader({ modulePath = 'web-tree-sitter', wasmPath, runtimeWasmPat
       state.fail = fail;
       state.dirs = union(ok, fail);
     };
-    function execute(values, state, depth) {
+    function execute(values, state, depth, literal = false) {
       const created = temporaryPath(values, state, false);
       const rawArgv = unwrap(values).argv;
       values = normalizeOptions(values);
@@ -204,6 +204,7 @@ function createLoader({ modulePath = 'web-tree-sitter', wasmPath, runtimeWasmPat
         {
           argvs: argv.length ? [argv] : [],
           rawArgv,
+          literal: literal && !unwrapped.replacements.length,
           reads: [],
           writes: [...unwrapped.writes, ...(created ? [created] : [])].filter(t => !STREAM.test(t)),
           env: commandEnv,
@@ -478,13 +479,18 @@ function createLoader({ modulePath = 'web-tree-sitter', wasmPath, runtimeWasmPat
         );
       }
       if (n.type === 'command') {
+        const head = n.childForFieldName('name');
+        const args = n.childrenForFieldName('argument');
         const values = [
           ...n.namedChildren.filter(ch => ch.type === 'variable_assignment').map(get),
-          get(n.childForFieldName('name')),
-          ...n.childrenForFieldName('argument').map(get),
+          get(head),
+          ...args.map(get),
         ].filter(v => v !== null && v !== undefined);
         commandValues.set(n.id, values);
-        execute(values, state, depth);
+        const literal = head?.namedChildren.every(ch => ch.type === 'word') &&
+          args.every(ch => ['word', 'number', 'raw_string'].includes(ch.type) ||
+            (ch.type === 'string' && ch.namedChildren.every(part => part.type === 'string_content')));
+        execute(values, state, depth, literal);
       }
       return null;
     }

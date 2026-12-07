@@ -237,7 +237,7 @@ function unwrap(argv) {
 // effects; `reads` lists input-redirection sources. Throws on unparsable text.
 function parse(command, depth = 0) {
   if (depth > 4) throw new Error('shell nesting too deep');
-  const result = { argvs: [], writes: [], reads: [], overwrites: [] };
+  const result = { argvs: [], writes: [], reads: [], overwrites: [], segments: [] };
   const add = text => {
     const inner = parse(text, depth + 1);
     for (const k of Object.keys(result)) result[k].push(...inner[k]);
@@ -245,7 +245,7 @@ function parse(command, depth = 0) {
   const { flat, bodies } = lift(command);
   bodies.forEach(add);
   let segment = [];
-  const run = words => {
+  const run = (words, pipeFrom) => {
     words = normalizeOptions(words);
     const { argv, lines, writes, heads } = unwrap(words);
     result.argvs.push(
@@ -255,6 +255,8 @@ function parse(command, depth = 0) {
     result.writes.push(...writes.filter(target => !STREAM.test(target)));
     if (!argv.length) return;
     result.argvs.push(argv);
+    const segment = { argv: words, pipeFrom };
+    result.segments.push(segment);
     const name = path.posix.basename(argv[0]);
     if (name === 'tee')
       result.writes.push(...argv.slice(1).filter(value => !value.startsWith('-')));
@@ -267,8 +269,11 @@ function parse(command, depth = 0) {
         const end = argv.findIndex((word, k) => k > j && (word === ';' || word === '+'));
         run(argv.slice(j + 1, end < 0 ? undefined : end));
       });
+    return segment;
   };
-  const flush = () => {
+  let pipeFrom;
+  const flush = operator => {
+    if (operator === '\n' && !segment.length && pipeFrom) return;
     const words = [];
     for (let i = 0; i < segment.length; i++) {
       const word = segment[i],
@@ -290,11 +295,12 @@ function parse(command, depth = 0) {
         if (!['>>', '&>>'].includes(word.value)) result.overwrites.push(target);
       } else if (word.value === '<') result.reads.push(target);
     }
-    run(words);
+    const previous = run(words, pipeFrom);
+    pipeFrom = operator === '|' || operator === '|&' ? previous : undefined;
     segment = [];
   };
   for (const word of tokens(flat)) {
-    if (word.operator && SEPARATORS.has(word.value)) flush();
+    if (word.operator && SEPARATORS.has(word.value)) flush(word.value);
     else segment.push(word);
   }
   flush();

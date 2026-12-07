@@ -78,6 +78,18 @@ test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
     ).toBe('exec');
 });
 
+test('agy budgets independent reads beside engine output pipelines', () => {
+  const { classifyShellCall } = requireHook('../hooks/command-class.cjs') as {
+    classifyShellCall: (parsed: unknown, ctx: object) => { kind: string; labels?: string[] };
+  };
+  const classify = (line: string) => classifyShellCall(parse(line), { agy: true });
+  expect(classify('superagent status |\nhead -n 1 | tail | jq . | grep ok').kind).toBe('exempt');
+  for (const cmd of ['superagent status | head ./a.ts', 'superagent status && head'])
+    expect(classify(cmd).kind).toBe('read');
+  const mixed = 'superagent retro | head && git log && git show && git status';
+  expect(classify(mixed).labels).toEqual(['git log', 'git show', 'git status']);
+});
+
 test('G-1 custom rules choose the longest prefix and custom tools replace defaults', () => {
   const { classifyShell, classifyTool } = requireHook('../hooks/command-class.cjs') as {
     classifyShell: (parsed: unknown, ctx: Pick<Gate, 'rules'>) => Classification;

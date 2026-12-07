@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { tiers, policy } = require('../tiers.json');
 const { parse } = require('./shell.cjs');
 const { classifyShellCall, toolReadLabel, fileReadTool, agyReadLabel } = require('./command-class.cjs');
+const { inlineRead } = require('./inline-read.cjs');
 const microEdit = require('./micro-edit.cjs');
 const stopGate = require('./stop-gate.cjs');
 const {
@@ -277,8 +278,12 @@ function agyShellWrite(text, cwd, env) {
     for (const [program, ...args] of parsed.argvs) {
       const name = path.basename(program);
       if (['node', 'bun', 'python', 'python3', 'perl', 'ruby'].includes(name) &&
-        args.some(v => /^-(?:e|c|pe|pi)|^--(?:eval|print)(?:=|$)/.test(v)) && inCheckout())
-        return agyUnmetered('仓库内联脚本');
+        args.some(v => /^-(?:e|c|pe|pi)|^--(?:eval|print)(?:=|$)/.test(v)) && inCheckout()) {
+        const plainRuntime = program === name && parsed.literal && !Object.keys(parsed.env).some(key =>
+          /^(?:NODE_OPTIONS$|PYTHON|PATH$|DYLD_|LD_)/.test(key));
+        if (!plainRuntime || !inlineRead(name, parsed.rawArgv.slice(1)))
+          return agyUnmetered('仓库内联脚本');
+      }
       if (name === 'tee') targets.push(...args.filter(v => !v.startsWith('-') && v !== '/dev/null'));
     }
     for (const raw of targets) {
@@ -341,7 +346,7 @@ function commanderGate(payload, client, env, text) {
     }
     const parsed = shell ? parse(commandLine) : null;
     const classification = parsed && classifyShellCall(parsed, {
-      home, rules: gate.rules, resetOnPreToolUse: client !== 'agy',
+      home, rules: gate.rules, agy: client === 'agy', resetOnPreToolUse: client !== 'agy',
     });
     const reset = classification?.kind === 'reset';
     if (classification?.kind === 'exempt') return null;
@@ -349,7 +354,8 @@ function commanderGate(payload, client, env, text) {
       ? commanderWrite(payload, client, env, parsed, block) : null;
     if (write) return write;
     const label = classification ? classification.label : toolLabel;
-    if (!reset && !label) return null;
+    const labels = classification?.labels ?? (label ? [label] : []);
+    if (!reset && !labels.length) return null;
     const file = stateFile(payload, env);
     if (!file) throw new Error('缺少会话身份');
     return withState(file, state =>
@@ -363,17 +369,18 @@ function commanderGate(payload, client, env, text) {
         const recent = state.investigate_recent ?? [];
         const message =
           `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。测试、构建、部署与线上核验等执行命令不计入预算。`;
-        if (calls >= gate.investigate_calls && block) {
+        const next = calls + labels.length;
+        if (next > gate.investigate_calls && block) {
           const history = recent.length ? `最近计数类别：${recent.join('、')}。` : '';
           return deny(`G-1 ${message}${history}`);
         }
         if (calls <= gate.investigate_calls) {
-          state.investigate_calls = calls + 1;
-          state.investigate_recent = [...recent.slice(-2), label];
+          state.investigate_calls = next;
+          state.investigate_recent = [...recent, ...labels].slice(-3);
         }
-        if (!block && calls === gate.investigate_calls)
+        if (!block && calls <= gate.investigate_calls && next > gate.investigate_calls)
           return { systemMessage: `SUPERAGENT advisory G-1: ${message}` };
-        const remaining = gate.investigate_calls - calls - 1;
+        const remaining = gate.investigate_calls - next;
         if (block && remaining <= 2 && !state.investigate_warned) {
           state.investigate_warned = true;
           return { systemMessage: `SUPERAGENT G-1：排查预算剩 ${remaining} 次，后续只读排查请交将军。` };
