@@ -3,6 +3,7 @@ const fs = require('node:fs'),
   os = require('node:os'),
   path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const FRESH_MS = 120000;
 function inspect(pid) {
   const r = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='], {
@@ -62,4 +63,44 @@ function presence(identity, home, deps = {}) {
     activity: (deps.now || Date.now)() - at < FRESH_MS ? 'active' : 'idle',
   };
 }
-module.exports = { inspect, same, key, presence, readProcessHeartbeats, FRESH_MS };
+
+const agyConversationId = (env = process.env) => env.ANTIGRAVITY_CONVERSATION_ID?.trim() || undefined;
+const agyWaiterDir = (home, session) =>
+  path.join(home, 'coord', 'agy-waiters', createHash('sha256').update(session).digest('hex'));
+
+function agyWaiters(home, session) {
+  const dir = agyWaiterDir(home, session);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return names.filter(name => name.endsWith('.json')).flatMap(name => {
+    const file = path.join(dir, name);
+    try {
+      const waiter = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (
+        waiter?.session_id !== session ||
+        !Number.isSafeInteger(waiter.pid) ||
+        waiter.pid <= 1 ||
+        typeof waiter.pid_start !== 'string' ||
+        !waiter.pid_start ||
+        !(waiter.runs === null || (Array.isArray(waiter.runs) && waiter.runs.every(id => typeof id === 'string')))
+      ) return [];
+      const p = inspect(waiter.pid);
+      if (p.state === 'unknown') return [];
+      if (p.state === 'online' && p.start === waiter.pid_start) return [waiter];
+      fs.unlinkSync(file);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+    return [];
+  });
+}
+
+module.exports = {
+  inspect, same, key, presence, readProcessHeartbeats, FRESH_MS,
+  agyConversationId, agyWaiterDir, agyWaiters,
+};

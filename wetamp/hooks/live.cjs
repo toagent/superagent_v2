@@ -91,13 +91,17 @@ function launcher(home, env = process.env, procCwd = process.cwd()) {
     const cli = cliOf(inspectPid(who.pid)?.[3]?.trim().split(/\s+/) || [], true);
     if (!cli || cli.headless) return undefined;
     const p = identity.inspect(who.pid);
+    const processIdentity = { client: cli.kind, host: os.hostname(), pid: who.pid, pid_start: p.start };
     let beats =
       p.state === 'online'
-        ? identity.readProcessHeartbeats(
-            { client: cli.kind, host: os.hostname(), pid: who.pid, pid_start: p.start },
-            home
-          )
+        ? identity.readProcessHeartbeats(processIdentity, home)
         : [];
+    const conversation = cli.kind === 'agy' ? identity.agyConversationId(env) : undefined;
+    if (cli.kind === 'agy' && (conversation || env.ORCA_STRUCTURED_SESSION === '1')) {
+      const beat = conversation && beats.find(b => b.session_id === conversation);
+      if (!beat) return { ...processIdentity, tty: who.tty, cwd: procCwd, session_unknown: true };
+      return { ...processIdentity, tty: who.tty, cwd: str(beat.cwd) ?? procCwd, session_id: conversation };
+    }
     if (cli.kind === 'agy' && env.ORCA_AGENT_SESSION_ID)
       beats = beats.filter(b => b.orca_session_id === env.ORCA_AGENT_SESSION_ID);
     let cwdMatched = false;
@@ -115,9 +119,11 @@ function launcher(home, env = process.env, procCwd = process.cwd()) {
         cwdMatched = true;
       }
     }
-    // Shared app-server processes retain old sessions; prefer current activity over stale history.
-    const fresh = beats.filter(b => Date.now() - Date.parse(b.at) < identity.FRESH_MS);
-    if (fresh.length) beats = fresh;
+    // App-server processes retain old sessions. Activity cannot disambiguate agy identities.
+    if (cli.kind !== 'agy') {
+      const fresh = beats.filter(b => Date.now() - Date.parse(b.at) < identity.FRESH_MS);
+      if (fresh.length) beats = fresh;
+    }
     beats.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     const out = cwdMatched
       ? undefined
@@ -137,16 +143,16 @@ function launcher(home, env = process.env, procCwd = process.cwd()) {
       .map(str)
       .find(id => session.has(id));
     return {
-      client: cli.kind,
-      ...who,
+      ...processIdentity,
+      tty: who.tty,
       cwd,
-      host: os.hostname(),
-      pid_start: p.start,
       ...(session.size === 1
         ? { session_id: [...session][0] }
         : environmentSession
           ? { session_id: environmentSession }
-          : {}),
+          : cli.kind === 'agy' && session.size > 1
+            ? { session_unknown: true }
+            : {}),
     };
   } catch {
     return undefined;

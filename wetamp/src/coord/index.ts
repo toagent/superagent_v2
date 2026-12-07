@@ -8,10 +8,6 @@ import { lock, runStatuses } from '../archon';
 import { home, writeAtomic, WETAMP } from '../config';
 import { launcher, inspectProcess, type Launcher } from '../launcher';
 
-const { readProcessHeartbeats } = createRequire(import.meta.url)('../../hooks/identity.cjs') as {
-  readProcessHeartbeats: (identity: Identity, home: string) => Identity[];
-};
-
 export interface Identity {
   client: string;
   session_id?: string;
@@ -115,6 +111,9 @@ const identity = createRequire(import.meta.url)('../../hooks/identity.cjs') as {
   same: (a: Identity | null | undefined, b: Identity | null | undefined) => boolean;
   key: (who: Identity) => (string | number | null)[];
   presence: (who: Identity, home: string) => Presence;
+  readProcessHeartbeats: (who: Identity, home: string) => Identity[];
+  agyConversationId: () => string | undefined;
+  agyWaiterDir: (home: string, session: string) => string;
 };
 export const presence = identity.presence,
   same = identity.same,
@@ -162,11 +161,45 @@ export function assertCommander(): void {
 export function caller(readonly = false): Identity {
   if (!readonly) assertCommander();
   const who = launcher(home().sa);
+  if (
+    who?.session_unknown ||
+    ((!who || (who.client === 'agy' && !who.session_id)) && identity.agyConversationId())
+  )
+    throw new Error('coord: agy 对话身份未知，无法绑定调用者');
   if (who?.pid_start) return who;
   // A human shell is also an explicit local controller; use its parent lifetime, never the short-lived CLI PID.
   const p = inspectProcess(process.ppid);
   if (p.state !== 'online' || !p.start) throw new Error('coord: 无法验证调用者进程身份');
   return { client: 'shell', host: hostname(), pid: process.ppid, pid_start: p.start };
+}
+
+export function withAgyWaiter<T>(
+  who: Identity,
+  runs: string[] | null,
+  wait: () => T,
+  sa?: string
+): T {
+  if (who.client !== 'agy' || !who.session_id) return wait();
+  const processState = inspectProcess(process.pid);
+  if (processState.state !== 'online') throw new Error('coord: 无法登记 agy 等待进程身份');
+  const dir = identity.agyWaiterDir(sa ?? home().sa, who.session_id);
+  mkdirSync(dir, { recursive: true });
+  // A unique name lets the reader remove a dead waiter without racing PID reuse.
+  const file = join(dir, `${randomUUID()}.json`);
+  writeAtomic(
+    file,
+    JSON.stringify({
+      session_id: who.session_id,
+      pid: process.pid,
+      pid_start: processState.start,
+      runs,
+    })
+  );
+  try {
+    return wait();
+  } finally {
+    rmSync(file, { force: true });
+  }
 }
 export function cleanEngine(root = WETAMP): string {
   const git = (...args: string[]): string => {
@@ -575,6 +608,8 @@ export class Coordination {
   private identityCompletion(owner: Identity | null, who: Identity): boolean {
     if (
       !owner ||
+      (owner.client === 'agy' &&
+        (identity.agyConversationId() || process.env.ORCA_STRUCTURED_SESSION === '1')) ||
       owner.session_id ||
       !who.session_id ||
       owner.client !== who.client ||
@@ -584,7 +619,7 @@ export class Coordination {
     )
       return false;
     try {
-      const matching = readProcessHeartbeats(who, this.d.sa);
+      const matching = identity.readProcessHeartbeats(who, this.d.sa);
       return matching.length === 1 && matching[0]?.session_id === who.session_id;
     } catch (error) {
       console.error(

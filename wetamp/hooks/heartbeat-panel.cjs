@@ -5,6 +5,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { isOrca } = require('./orca-env.cjs');
 
 const WETAMP = path.join(__dirname, '..');
 const LOCK_STALE_MS = 60_000;
@@ -39,7 +40,7 @@ function projectName(root) {
 }
 
 function ensurePanel(payload, env = process.env) {
-  if (!env.ORCA_AGENT_SESSION_ID && env.ORCA_STRUCTURED_SESSION !== '1') return false;
+  if (!isOrca(env)) return false;
   const root = gitRoot(payload?.cwd);
   if (!root) return false;
   try {

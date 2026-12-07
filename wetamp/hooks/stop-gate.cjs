@@ -3,6 +3,7 @@ const path = require('node:path'),
   os = require('node:os'),
   fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const { agyWaiters } = require('./identity.cjs');
 const { policy } = require('../tiers.json');
 const { bunExecutable, withState } = require('./hook-state.cjs');
 const childEnv = () => {
@@ -24,6 +25,49 @@ function neonWaiting(payload) {
   return JSON.parse(spawnSync(bunExecutable(), [path.join(__dirname, '../src/resume-card.ts'), 'waiting'], {
     input: JSON.stringify({ session_id: payload.session_id }), encoding: 'utf8', env, timeout: 10000,
   }).stdout);
+}
+function registeredWaits(env, session) {
+  const home = env.SUPERAGENT_HOME || path.join(os.homedir(), '.superagent');
+  const waiters = agyWaiters(home, session);
+  const waited = new Set(waiters.flatMap(waiter => waiter.runs ?? []));
+  return { runWait: waited.size > 0, inboxWait: waiters.some(waiter => waiter.runs === null), waited };
+}
+function processWaits(deps) {
+  const listing = deps.processes
+    ? deps.processes()
+    : spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000 })
+        .stdout;
+  if (!listing) throw new Error('进程表为空');
+  const rows = listing.split('\n').flatMap(line => {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] }] : [];
+  });
+  const tree = new Set([deps.rootPid ?? process.ppid]);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const row of rows)
+      if (tree.has(row.ppid) && !tree.has(row.pid)) (tree.add(row.pid), (changed = true));
+  }
+  const descendants = rows.filter(row => tree.has(row.pid)),
+    commands = descendants.map(row => row.command.trim().split(/\s+/)),
+    isCli = value => /(?:^|\/)(?:superagent|cli\.ts)$/.test(value ?? ''),
+    runWait = commands.some(args =>
+      args.some((arg, index) => arg === 'wait' && isCli(args[index - 1]))
+    ),
+    inboxWait = commands.some(
+      args =>
+        args.some((arg, index) => arg === 'inbox' && isCli(args[index - 1])) &&
+        args.includes('--wait')
+    ),
+    waited = new Set(
+      descendants.flatMap(row => {
+        const args = row.command.trim().split(/\s+/),
+          wait = args.findIndex((arg, index) => arg === 'wait' && isCli(args[index - 1])),
+          option = args.findIndex((arg, index) => index > wait && arg.startsWith('--'));
+        return wait < 0 ? [] : args.slice(wait + 1, option < 0 ? undefined : option);
+      })
+    );
+  return { runWait, inboxWait, waited };
 }
 function waiterGate(payload, client, deps = {}) {
   const neon = client === 'agy';
@@ -71,40 +115,9 @@ function waiterGate(payload, client, deps = {}) {
           }).stdout
         );
     if (!active.length && !asks.length) return output(duty);
-    const listing = deps.processes
-      ? deps.processes()
-      : spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000 })
-          .stdout;
-    if (!listing) throw new Error('进程表为空');
-    const rows = listing.split('\n').flatMap(line => {
-      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
-      return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] }] : [];
-    });
-    const tree = new Set([deps.rootPid ?? process.ppid]);
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (const row of rows)
-        if (tree.has(row.ppid) && !tree.has(row.pid)) (tree.add(row.pid), (changed = true));
-    }
-    const descendants = rows.filter(row => tree.has(row.pid)),
-      commands = descendants.map(row => row.command.trim().split(/\s+/)),
-      isCli = value => /(?:^|\/)(?:superagent|cli\.ts)$/.test(value ?? ''),
-      runWait = commands.some(args =>
-        args.some((arg, index) => arg === 'wait' && isCli(args[index - 1]))
-      ),
-      inboxWait = commands.some(
-        args =>
-          args.some((arg, index) => arg === 'inbox' && isCli(args[index - 1])) &&
-          args.includes('--wait')
-      ),
-      waited = new Set(
-        descendants.flatMap(row => {
-          const args = row.command.trim().split(/\s+/),
-            wait = args.findIndex((arg, index) => arg === 'wait' && isCli(args[index - 1])),
-            option = args.findIndex((arg, index) => index > wait && arg.startsWith('--'));
-          return wait < 0 ? [] : args.slice(wait + 1, option < 0 ? undefined : option);
-        })
-      );
+    const { runWait, inboxWait, waited } = neon && payload.agy_shared
+      ? registeredWaits(deps.env ?? process.env, payload.session_id)
+      : processWaits(deps);
     const ask = asks.length && !runWait && !inboxWait ? asks[0] : null;
     const askNotice = ask
       ? `SUPERAGENT：问询 ${ask.id.slice(0, 8)}（${ask.title}）尚未答复，${instruction}：superagent inbox --wait --timeout ${timeout}`

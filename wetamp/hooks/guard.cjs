@@ -714,6 +714,7 @@ if (require.main === module)
         const env = process.env, acpTool = isAcpToolUse(payload), acpStop = isAcpStop(payload);
         const neon = {
           session_id: payload?.conversationId,
+          agy_shared: acpTool || acpStop || env.ORCA_STRUCTURED_SESSION === '1',
           transcript_path: payload?.transcriptPath,
           hook_event_name: payload?.hookEventName ??
             (acpTool ? 'PreToolUse' : acpStop ? 'Stop' : 'PreInvocation'),

@@ -11,6 +11,7 @@ export interface Launcher {
   tty: string | null;
   cwd: string;
   session_id?: string;
+  session_unknown?: true;
   host?: string;
   pid_start?: string;
 }

@@ -4,6 +4,7 @@
 const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
+const { isOrca } = require('./orca-env.cjs');
 const LIMIT = 256 * 1024;
 // Neon agy statusLine reports context_window.context_window_size:
 // https://antigravity.google/docs/cli/statusline
@@ -182,7 +183,7 @@ function advise(
     (!Number.isFinite(state.rollover_at) || tokens >= state.rollover_at + rolloverStep)
   ) {
     messages.push(
-      env.ORCA_AGENT_SESSION_ID
+      isOrca(env)
         ? `上下文约 ${tokens} token${usage}，已过换会话线 ${rollover}${line}：在任务栈写好断点并补齐「接手必读」「在途」「已核实与更正」三节（无内容写「无」），然后执行 superagent rollover start，按输出在后台运行 superagent rollover wait 后结束本轮。`
         : `上下文约 ${tokens} token${usage}，已过换会话线 ${rollover}${line}：在任务栈写好断点并把状态改为「被中断」（没有任务栈先 tasks.sh new <slug>），然后新开会话执行 tasks.sh list，再 tasks.sh adopt <列表中的会话目录名> 接手。`
     );

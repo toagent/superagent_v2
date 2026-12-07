@@ -76,7 +76,7 @@ import {
   recoverySnapshot,
 } from './recovery';
 // prettier-ignore
-import { caller, control, coord, identityKey, QUEUE_WAIT, repoScope, runScope, same, presence, type Controller } from './coord';
+import { caller, control, coord, identityKey, QUEUE_WAIT, repoScope, runScope, same, presence, withAgyWaiter, type Controller } from './coord';
 import { createLoader, type Snapshot } from './board/data';
 import { cockpit } from './board/cockpit';
 import { collectGenerals, generalAttention } from './stall';
@@ -4466,39 +4466,41 @@ export function main(argv: string[]): number {
           const timeout = Number(a.flags.timeout ?? 7000);
           if (!Number.isFinite(timeout) || timeout <= 0)
             throw new Error('inbox --timeout must be a positive number');
-          const who = caller(),
-            seen = new Set(
-              coord()
+          const who = caller();
+          return withAgyWaiter(who, null, () => {
+            const seen = new Set(
+                coord()
+                  .inbox(who)
+                  .map(message => message.id)
+              ),
+              asks = waitingAsks(who.session_id ?? ''),
+              deadline = Date.now() + timeout * 1000;
+            for (;;) {
+              const messages = coord()
                 .inbox(who)
-                .map(message => message.id)
-            ),
-            asks = waitingAsks(who.session_id ?? ''),
-            deadline = Date.now() + timeout * 1000;
-          for (;;) {
-            const messages = coord()
-              .inbox(who)
-              .filter(message => !seen.has(message.id));
-            if (messages.length) {
-              if (a.flags.json) print({ messages });
-              else
-                for (const message of messages.slice(0, 20))
-                  console.log(
-                    `${message.type ?? message.kind} ${message.source ?? message.id} ${message.body}；下一步：根据答复继续`
-                  );
-              return 0;
+                .filter(message => !seen.has(message.id));
+              if (messages.length) {
+                if (a.flags.json) print({ messages });
+                else
+                  for (const message of messages.slice(0, 20))
+                    console.log(
+                      `${message.type ?? message.kind} ${message.source ?? message.id} ${message.body}；下一步：根据答复继续`
+                    );
+                return 0;
+              }
+              const health = askWaitHealth(asks.map(ask => ask.id));
+              if (health && claimNtfyHealthEvent(health.id, health.event)) {
+                print(health);
+                return 0;
+              }
+              const left = deadline - Date.now();
+              if (left <= 0) {
+                print({ timed_out: true });
+                return 2;
+              }
+              Bun.sleepSync(Math.min(3000, left));
             }
-            const health = askWaitHealth(asks.map(ask => ask.id));
-            if (health && claimNtfyHealthEvent(health.id, health.event)) {
-              print(health);
-              return 0;
-            }
-            const left = deadline - Date.now();
-            if (left <= 0) {
-              print({ timed_out: true });
-              return 2;
-            }
-            Bun.sleepSync(Math.min(3000, left));
-          }
+          });
         }
         const previousSession =
           verb === 'claim' && a.flags.takeover
@@ -4556,7 +4558,11 @@ export function main(argv: string[]): number {
       const who = caller(true);
       const ids = [need(target, 'wait <run>'), ...a._.slice(2)],
         ledgers = ids.map(id => loadLedger(coord().resolveRun(id)?.run_id ?? id)),
-        s = ledgers.length === 1 ? waitRun(ledgers[0], t, who) : waitRuns(ledgers, t, who),
+        s = withAgyWaiter(
+          who,
+          ledgers.map(item => item.run_id),
+          () => (ledgers.length === 1 ? waitRun(ledgers[0], t, who) : waitRuns(ledgers, t, who))
+        ),
         eventLedger = ledgers.find(item => item.run_id === s.run_id),
         compactLedger = eventLedger ?? ledgers[0],
         terminal = ['completed', 'failed', 'cancelled'].includes(String(s.state)),
