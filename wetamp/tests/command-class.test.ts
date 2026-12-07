@@ -1,10 +1,14 @@
-import { expect, test } from 'bun:test';
+import { beforeAll, expect, test } from 'bun:test';
 import { createRequire } from 'node:module';
 import type { loadTiers } from '../src/config';
 
 type Gate = ReturnType<typeof loadTiers>['policy']['commander_gate'];
 type Classification = 'read' | 'exec' | 'exempt';
 const requireHook = createRequire(import.meta.url);
+// parse() needs the shared tree-sitter loader; production awaits redline.init() before parsing.
+beforeAll(async () => {
+  await (requireHook('../hooks/shell-ast.cjs') as { init: () => Promise<unknown> }).init();
+});
 const { parse } = requireHook('../hooks/shell.cjs') as { parse: (line: string) => unknown };
 const { validateCommanderGate } = requireHook('../hooks/micro-edit.cjs') as {
   validateCommanderGate: (gate: unknown) => void;
