@@ -182,21 +182,19 @@ Orca 对话版 Neon 的默认目录为 `~/Library/Application Support/orca/antig
 ## 元帅微改与排查护栏（G-1）
 
 `policy.commander_gate` 默认是 `{"mode":"block","investigate_calls":12}`。
-元帅对 Git 工作树的写入按会话累计。超过 `micro_edit` 的 30 行或 2 个文件、创建代码文件、
-命中 `risk_paths` 时拒绝本次写入。仓库外的计划和 scratch、仓库内的豁免路径不计。
-超出微改请用 `superagent quick --card <card.md> --accept "<cmd>" --scope "<glob>"`。
+元帅首次调用工具时记录会话的 Git 工作树基线，HEAD 变化后重建。后续调用比较已暂存和未暂存的改动，
+按 `micro_edit` 的 30 行或 2 个文件、禁止新建代码文件及 `risk_paths` 判断是否超限。原生结构化编辑
+仍在执行前计量。仓库外的计划和 scratch、仓库内的豁免路径不计。超限后可用只读 Git 查看、等待、交接和
+派单命令，例如 `superagent quick --card <card.md> --accept "<cmd>" --scope "<glob>"`。
 
-文件读取、搜索、代码索引和纯读 shell 调用共享每会话预算。对引擎证据和共享记忆的文件读取豁免。
+文件读取、搜索、代码索引和 shell 排查段共享每会话预算。对引擎证据和共享记忆的文件读取豁免。
 Shell 分类会拆开管道、连接命令和 `bash -lc` 的内容，并处理 `env`、`timeout` 等包装命令。
-`cd`、`pwd`、`echo` 等中性命令不影响分类。`superagent`、`orca` 和指定路径的
-`~/.wetamp/bin/tasks.sh`、`~/.config/wetamp-bot/bot-api.sh` 可豁免。
+`cd`、`pwd`、`echo` 等中性命令不计费。内联脚本计入排查，实际改动由下次工具调用核对。
 
-- 一条调用含只读段，其余各段只读、中性或豁免，且没有写入目标时计一次。例如
-  `cd repo && git log -3` 和 `superagent status | head`。
-- `superagent` 的 `run`、`quick`、`job exec`、`wait`、`land`、`merge`、`decide`、`resume`
-  可清零预算，例如 `cd repo && superagent quick --card card.md` 或 `superagent wait r | tail -5`。
-  同一调用的其他段仍须为只读、中性或豁免，且没有写入目标。
-- 未识别命令、测试、构建、部署、线上核验，以及含执行段或写入目标的调用均不计入排查预算。
+- 纯排查超出预算时拒绝，例如 `cd repo && git log -3`。含引擎操作或测试、构建等执行段时放行，
+  其中独立排查段继续扣减，例如 `git status && bun test`。
+- 执行或引擎输出后的管道格式化不计费，例如 `bun test | tail -20` 和 `superagent status | head`。
+- `superagent run`、`quick` 或 `job exec` 成功后复位排查预算。
 
 `policy.commander_gate.rules` 可覆盖内置命令分类，按去除包装后的 argv 匹配最长前缀。
 例如 `[{"prefix":["sqlite3"],"class":"read"},{"prefix":["git","log"],"class":"exec"}]`。

@@ -80,6 +80,13 @@ const hookGuard = createRequire(import.meta.url)('../hooks/guard.cjs') as {
   sessionRole: (payload: object, client: string, env: Record<string, string>) => string;
 };
 
+const { recordSuccessfulDispatch } = createRequire(import.meta.url)('../hooks/hook-state.cjs') as {
+  recordSuccessfulDispatch: (
+    home: string,
+    launcher: { client: string; session_id: string }
+  ) => void;
+};
+
 function run(
   file: string,
   client: string,
@@ -236,27 +243,28 @@ test('agy ACP investigation counts native searches and allowlisted MCP reads', (
   ).toContain('排查预算已用完');
 });
 
-test('agy ACP denies unmeterable repository shell writes and retains execution exemptions', () => {
+test('agy ACP permits shell writes before execution and observes actual repository changes', () => {
   const { call, repo } = agyFixture();
   const outside = tmp();
   const shell = (CommandLine: string, id: string, Cwd = repo) =>
     call('run_command', { CommandLine, Cwd }, null, id);
-  for (const [i, cmd] of [
-    "python3 -c \"open('a.ts', 'w').write('x')\"",
+  const commands = [
+    `python3 -c "open('a.ts', 'w').write('x')"`,
     'echo x >> a.ts',
     `cd "${repo}" && echo x >> a.ts`,
-  ].entries())
-    expect(shell(cmd, `deny-${i}`, i === 2 ? outside : repo)?.reason).toContain('无法计量');
-  for (const [i, cmd] of [
     'bun test',
     'bun run build',
     'echo x >> NOTES.md',
     `echo x >> "${outside}/out"`,
-  ].entries())
-    expect(shell(cmd, `allow-${i}`)).toEqual({ decision: 'allow' });
+  ];
+  for (const [i, cmd] of commands.entries())
+    expect(shell(cmd, `allow-${i}`, i === 2 ? outside : repo)).toEqual({ decision: 'allow' });
+  sh(commands[0], repo);
+  expect(shell('bun test', 'after-write', outside)?.reason).toContain('禁止新建代码文件');
+  expect(shell('superagent wait run | tail -1', 'wait')).toEqual({ decision: 'allow' });
 });
 
-test('agy ACP accepts bounded inline probes and summaries while retaining write checks', () => {
+test('agy ACP counts inline probes and summaries without prediction, retaining native risk checks', () => {
   const { call } = agyFixture();
   const shell = (CommandLine: string) => call('run_command', { CommandLine }, null, CommandLine);
   const summary = "python3 -c 'import json,sys; print(json.load(sys.stdin))'";
@@ -274,10 +282,12 @@ test('agy ACP accepts bounded inline probes and summaries while retaining write 
   ])
     expect(shell(cmd), cmd).toEqual({ decision: 'allow' });
   for (const cmd of ['python3 -c ""', 'node -e', `${summary} > a.ts`])
-    expect(shell(cmd)?.reason, cmd).toContain('无法计量');
+    expect(shell(cmd), cmd).toEqual({ decision: 'allow' });
   const nodeWrite = `node -e 'require("fs").writeFileSync("a.ts", "")'`;
   const curlWrite = child(['curl', '-q', '--output', 'a.ts', 'https://example.com']);
-  for (const cmd of [nodeWrite, curlWrite]) expect(shell(cmd)?.reason, cmd).toContain('无法计量');
+  expect(shell(nodeWrite)?.reason).toContain('排查预算');
+  expect(shell(`${nodeWrite} && bun test`)).toEqual({ decision: 'allow' });
+  expect(shell(curlWrite)).toEqual({ decision: 'allow' });
   const editRisk = (Path: string) =>
     call('edit_file', { Path, Target: 'a', Replacement: 'b' }, null, Path);
   for (const Path of ['auth/a.ts', 'billing.ts', 'secret.ts'])
@@ -906,9 +916,9 @@ test('agy 拒绝危险 shell 操作并按 Cwd 定位相对路径', () => {
 test('agy 放行普通操作、第三方包路径及未处理事件', () => {
   const { call, home, repo } = agyFixture();
   const allow = { decision: 'allow' };
+  writeFileSync(join(repo, 'a.ts'), '');
   for (const [file, kind] of privatePathCases)
     if (kind === null) expect(call('read_file', { Path: join(home, file) })).toEqual(allow);
-  writeFileSync(join(repo, 'a.ts'), '');
   expect(call('write_to_file', { TargetFile: 'a.ts', CodeContent: '~/.netrc' })).toEqual(allow);
   expect(call('grep_search', { SearchPath: '.', Query: '_private' })).toEqual(allow);
   expect(call('run_command', { CommandLine: 'grep _private src', Cwd: '' })).toEqual(allow);
@@ -1422,7 +1432,7 @@ describe('guard.cjs', () => {
         call('bot-delivery', '~/.config/wetamp-bot/bot-api.sh request-delivery 1')
       ).toBeUndefined();
       expect(call('same-name', '/tmp/bot-api.sh request-delivery 1')).toBeUndefined();
-      expect(call('mixed', 'superagent status && git status')).toContain('排查预算');
+      expect(call('mixed', 'superagent status && git status')).toBeUndefined();
       if (client === 'claude') {
         const read = (base: string) => ({
           tool_name: 'Read',
@@ -1433,11 +1443,12 @@ describe('guard.cjs', () => {
         expect(invoke(read(repo), { SUPERAGENT_ALLOW_COMMANDER_WRITE: '1' })).toBeUndefined();
       }
       expect(call('dispatch', 'cd . && superagent quick --card c')).toBeUndefined();
-      if (client === 'agy') {
-        expect(call('fresh')).toContain('排查预算');
-        expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_calls).toBe(12);
-        continue;
-      }
+      expect(call('before-success')).toContain('排查预算');
+      expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_calls).toBe(13);
+      recordSuccessfulDispatch(client === 'agy' ? agy.home : home, {
+        client,
+        session_id: client === 'agy' ? 'fixture' : `budget-${client}`,
+      });
       expect(call('fresh')).toBeUndefined();
       expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_recent).toEqual([
         'git status',
@@ -1488,7 +1499,7 @@ describe('guard.cjs', () => {
     check(repo);
   });
 
-  test('G-1 排查预算：三端仅计纯读调用，保留派单管道清零', () => {
+  test('G-1 排查预算：三端只拒纯读调用，执行与引擎管道继续运行', () => {
     const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 1 } });
     const { home, guard } = setup(hooks);
     const agy = agyFixture(hooks);
@@ -1503,8 +1514,8 @@ describe('guard.cjs', () => {
       ['cd . && date && cat a.ts', true],
       ['grep -n x a.ts', true],
       ['git -C . log -3', true],
-      ['superagent jobs | jq .', true],
-      ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', true],
+      ['superagent jobs | jq .', false],
+      ['superagent jobs | sed -n "1,10p" | awk \'{print $1}\'', false],
       ['superagent jobs | tee out.txt', false],
       ['superagent jobs | head >out.txt', false],
       ['superagent jobs | sed -ni "1p" out.txt', false],
@@ -1513,7 +1524,7 @@ describe('guard.cjs', () => {
       ['superagent wait x | tee out.txt', false],
       ['git status', true],
       ['superagent wait x 2>&1 | head -1', false],
-      ['git log -3', false],
+      ['git log -3', true],
       ['cat a.ts', true],
     ] as const;
     for (const client of ['claude', 'codex', 'agy']) {
@@ -1532,11 +1543,7 @@ describe('guard.cjs', () => {
                 })
               );
         const checked = expect(result, `${client} ${command}`);
-        if (
-          (denied && !(client === 'agy' && command === 'superagent jobs | jq .')) ||
-          (client === 'agy' && command === 'git log -3')
-        )
-          checked.toContain('排查预算');
+        if (denied) checked.toContain('排查预算');
         else checked.toBeUndefined();
       }
       const session = client === 'agy' ? 'fixture' : `pipe-${client}`;
@@ -1545,7 +1552,7 @@ describe('guard.cjs', () => {
         'hooks',
         `${createHash('sha256').update(session).digest('hex')}.json`
       );
-      expect(JSON.parse(readFileSync(file, 'utf8')).investigate_calls).toBe(1);
+      expect(JSON.parse(readFileSync(file, 'utf8')).investigate_calls).toBe(3);
     }
   }, 30_000);
 
@@ -1567,6 +1574,7 @@ describe('guard.cjs', () => {
     writeFileSync(file, JSON.stringify({ investigate_calls: null }));
     expect(call()?.systemMessage).toContain('排查计量状态损坏');
     expect(reason(call('superagent quick'))).toBeUndefined();
+    recordSuccessfulDispatch(home, { client: 'claude', session_id: 'recover' });
     expect(call()?.systemMessage).toContain('排查预算已用完');
   }, 30_000);
 
@@ -1853,20 +1861,17 @@ describe('guard.cjs', () => {
     }
   }, 30_000);
 
-  test('A-09: unmetered shell writes, unknown targets and malformed edits allow with advisory', () => {
+  test('A-09: shell writes are checked after execution and malformed inputs advise', () => {
     const { repo, guard } = setup();
-    for (const command of [
-      'echo x > a.ts',
-      'tee a.ts',
-      'echo x > "$TARGET"',
-      'echo "unclosed',
-      'node -e "require(\"fs\").writeFileSync(\"a.ts\", \"x\")"',
-    ]) {
+    for (const command of ['echo "unclosed']) {
       const out = guard('claude', bash(command));
       expect(reason(out), command).toBeUndefined();
       expect(out?.systemMessage, command).toContain('advisory');
     }
     for (const command of [
+      'echo x > a.ts',
+      'tee a.ts',
+      'echo x > "$TARGET"',
       'echo x > NOTES.md',
       'touch auth.ts',
       'cp NOTES.md a.ts',

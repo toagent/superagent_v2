@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import type { loadTiers } from '../src/config';
 
 type Gate = ReturnType<typeof loadTiers>['policy']['commander_gate'];
-type Classification = 'read' | 'exec' | 'reset' | 'exempt';
+type Classification = 'read' | 'exec' | 'exempt';
 const requireHook = createRequire(import.meta.url);
 const { parse } = requireHook('../hooks/shell.cjs') as { parse: (line: string) => unknown };
 const { validateCommanderGate } = requireHook('../hooks/micro-edit.cjs') as {
@@ -12,10 +12,7 @@ const { validateCommanderGate } = requireHook('../hooks/micro-edit.cjs') as {
 
 test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
   const { classifyShell } = requireHook('../hooks/command-class.cjs') as {
-    classifyShell: (
-      parsed: unknown,
-      ctx: { home: string; resetOnPreToolUse?: boolean }
-    ) => Classification;
+    classifyShell: (parsed: unknown, ctx: { home: string }) => Classification;
   };
   const commands = {
     read: [
@@ -27,7 +24,8 @@ test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
       'find . -name x',
       'bash -lc "cat a | wc -l"',
       'timeout 60 env K=V rtk proxy cat a',
-      'superagent status | head',
+      "node -e 'console.log(1)'",
+      'python3 -c ""',
       'git status 2>&1',
     ],
     exec: [
@@ -54,13 +52,12 @@ test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
       'superagent wait r > out',
       'bash script -c "superagent wait r"',
     ],
-    reset: [
+    exempt: [
+      'superagent status | head',
       'superagent quick --card c',
       'cd d && superagent quick --card c',
       'env K=V superagent wait r | tail -5',
       'git status && superagent job exec',
-    ],
-    exempt: [
       'superagent status',
       'date',
       'cd d && superagent status',
@@ -71,21 +68,18 @@ test('G-1 classifies parsed segments, wrapper bodies and writes', () => {
   for (const [kind, lines] of Object.entries(commands))
     for (const line of lines)
       expect<string>(classifyShell(parse(line), { home: '/home/example' }), line).toBe(kind);
-  for (const line of commands.reset)
-    expect(
-      classifyShell(parse(line), { home: '/home/example', resetOnPreToolUse: false }),
-      line
-    ).toBe('exec');
 });
 
-test('agy budgets independent reads beside engine output pipelines', () => {
+test('三端区分独立读取、引擎及其管道格式化', () => {
   const { classifyShellCall } = requireHook('../hooks/command-class.cjs') as {
     classifyShellCall: (parsed: unknown, ctx: object) => { kind: string; labels?: string[] };
   };
-  const classify = (line: string) => classifyShellCall(parse(line), { agy: true });
+  const classify = (line: string) => classifyShellCall(parse(line), {});
   expect(classify('superagent status |\nhead -n 1 | tail | jq . | grep ok').kind).toBe('exempt');
-  for (const cmd of ['superagent status | head ./a.ts', 'superagent status && head'])
-    expect(classify(cmd).kind).toBe('read');
+  for (const cmd of ['superagent status | head ./a.ts', 'superagent status && head']) {
+    expect(classify(cmd).kind).toBe('exempt');
+    expect(classify(cmd).labels).toEqual(['head']);
+  }
   const mixed = 'superagent retro | head && git log && git show && git status';
   expect(classify(mixed).labels).toEqual(['git log', 'git show', 'git status']);
 });

@@ -9,7 +9,34 @@ const READ_TOOLS = [
   'mcp__codegraph__*', 'mcp__serena__*',
 ];
 const NEUTRAL = new Set(['cd', 'pwd', 'echo', 'true', 'false', 'which', 'date', 'printf', 'test', '[']);
-const RESET = new Set(['run', 'quick', 'wait', 'land', 'merge', 'decide', 'resume']);
+const RECOVERY = new Set(['run', 'quick', 'wait', 'inbox', 'ask', 'retro', 'land', 'decide', 'handoff']);
+const INLINE_FLAGS = new Map([
+  ['node', /^(?:-[ep]|-pe|--eval|--print)$/],
+  ['bun', /^(?:-[ep]|-pe|--eval|--print)$/],
+  ['python', /^-c/],
+  ['python3', /^-c/],
+  ['perl', /^-[a-z]*[eE]/],
+  ['ruby', /^-e/],
+]);
+
+function inlineProgram(name, args) {
+  const flag = INLINE_FLAGS.get(name);
+  if (!flag) return;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--' || !arg.startsWith('-') || arg === '-') break;
+    if (flag.test(arg)) return args[i + 1] ?? '';
+    if (['-r', '--require', '--import', '--input-type', '--conditions', '--loader', '-W', '-X'].includes(arg)) i++;
+  }
+}
+
+function networkProbe(name, source) {
+  // A probe is execution for budget denial, but its inline program still spends a read.
+  return ['node', 'bun'].includes(name)
+    ? /\b(?:fetch|request)\s*\(/.test(source) && /['"]HEAD['"]/.test(source)
+    : ['python', 'python3'].includes(name) && /\bsubprocess\./.test(source) &&
+      /['"](?:[^'"]*\/)?curl['"]/.test(source);
+}
 const AGY_READ_TOOLS = new Set(['search_web', 'read_url_content']);
 const AGY_MCP_READS = new Map([
   ['ai-search', new Set(['search', 'read', 'sources'])],
@@ -96,11 +123,11 @@ function classifySegment(words, ctx) {
     args.slice(0, index).every(option => /^-[a-z]+$/.test(option)));
   if (NEUTRAL.has(name) || (name === 'eval' && args.length) || inlineShell)
     return { kind: 'neutral' };
-  if (name === 'superagent') {
-    if (RESET.has(args[0]) || (args[0] === 'job' && args[1] === 'exec'))
-      return { kind: ctx.resetOnPreToolUse === false ? 'exec' : 'reset' };
-    return { kind: 'exempt' };
-  }
+  if (name === 'superagent')
+    return { kind: 'exempt', recovery: RECOVERY.has(args[0]) || (args[0] === 'job' && args[1] === 'exec') };
+  const source = inlineProgram(name, args);
+  if (source !== undefined)
+    return { kind: networkProbe(name, source) ? 'exec' : 'read', label: name };
   const expanded = ctx.home
     ? command.replace(/^~(?=\/|$)|\$\{HOME\}|\$HOME\b/g, () => ctx.home)
     : command;
@@ -110,12 +137,12 @@ function classifySegment(words, ctx) {
 
   const label = name === 'git' ? gitReadLabel(args) : READ.get(name)?.(args) ? name : undefined;
   // G-1 only budgets known investigations. Unknown commands are executions for accounting.
-  return label ? { kind: 'read', label } : { kind: 'exec' };
+  return label ? { kind: 'read', label, recovery: name === 'git' } : { kind: 'exec' };
 }
 
 function stdinFormatter(argv) {
   const [program, ...args] = unwrap(argv).argv;
-  const name = basename(program);
+  const name = basename(program ?? '');
   if (name === 'head' || name === 'tail') {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
@@ -137,54 +164,31 @@ function stdinFormatter(argv) {
   return false;
 }
 
-function classifyAgyShell(parsed, ctx) {
-  let engine = false;
-  let exec = false;
-  const formatSources = new Set();
-  const gitLabels = [];
-  let label;
+function classifyShellCall(parsed, ctx = {}) {
+  let exec = parsed.writes.length > 0 || !parsed.segments.length;
+  let exempt = false;
+  let recovery = !exec && !parsed.reads.length;
+  const pipeline = new Map();
+  const labels = [];
   for (const segment of parsed.segments) {
-    const { kind, label: read } = classifySegment(segment.argv, ctx);
-    const [command = ''] = unwrap(segment.argv).argv;
-    const name = basename(command);
-    // Only members of the same pipeline inherit its source's accounting.
-    const formatted = kind === 'read' && !parsed.reads.length &&
-      formatSources.has(segment.pipeFrom) && stdinFormatter(segment.argv);
-    if (formatted) {
-      formatSources.add(segment);
+    const classified = classifySegment(segment.argv, ctx);
+    const source = pipeline.get(segment.pipeFrom);
+    if (classified.kind === 'read' && source && !parsed.reads.length && stdinFormatter(segment.argv)) {
+      pipeline.set(segment, source);
+      recovery &&= source.recovery === true;
       continue;
     }
-    if (name === 'superagent') {
-      engine = true;
-      if (kind === 'exec' || kind === 'exempt') {
-        formatSources.add(segment);
-        continue;
-      }
-    }
-    if (kind === 'exec') exec = true;
-    if (kind === 'read') {
-      if (name === 'git') gitLabels.push(read);
-      label ??= read;
-    }
+    pipeline.set(segment, classified);
+    if (classified.kind === 'exec') exec = true;
+    if (classified.kind === 'exempt') exempt = true;
+    if (classified.label) labels.push(classified.label);
+    if (classified.kind !== 'neutral') recovery &&= classified.recovery === true;
   }
-  if (gitLabels.length && engine) return { kind: 'read', label: gitLabels[0], labels: gitLabels };
-  if (exec) return { kind: 'exec' };
-  return label ? { kind: 'read', label } : { kind: 'exempt' };
-}
-
-function classifyShellCall(parsed, ctx = {}) {
-  if (parsed.writes.length || !parsed.argvs.length) return { kind: 'exec' };
-  if (ctx.agy && parsed.segments) return classifyAgyShell(parsed, ctx);
-  let reset = false;
-  let label;
-  for (const argv of parsed.argvs) {
-    const segment = classifySegment(argv, ctx);
-    if (segment.kind === 'exec') return segment;
-    if (segment.kind === 'reset') reset = true;
-    if (segment.kind === 'read') label ??= segment.label;
-  }
-  if (reset) return { kind: 'reset' };
-  return label ? { kind: 'read', label } : { kind: 'exempt' };
+  return {
+    kind: exec ? 'exec' : exempt ? 'exempt' : labels.length ? 'read' : 'exempt',
+    labels,
+    recovery: recovery && (exempt || labels.length > 0),
+  };
 }
 const classifyShell = (parsed, ctx) => classifyShellCall(parsed, ctx).kind;
 

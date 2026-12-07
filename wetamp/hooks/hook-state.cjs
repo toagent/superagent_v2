@@ -84,7 +84,7 @@ function resetInvestigation(state) {
   delete state.investigate_warned;
 }
 function recordSuccessfulDispatch(home, launcher) {
-  if (launcher?.client !== 'agy' || !launcher.session_id?.trim()) return;
+  if (!launcher?.session_id?.trim()) return;
   const file = sessionStateFile(home, launcher.session_id);
   if (fs.existsSync(file)) withState(file, resetInvestigation);
 }

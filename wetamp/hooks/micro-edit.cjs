@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { policy } = require('../tiers.json');
 const limit = policy.micro_edit;
 if (
@@ -169,6 +170,84 @@ function plan(client, payload, resolvePath, repositoryFor) {
   result.files = [...new Set(result.files)];
   return result;
 }
+// Git emits NUL-terminated, repo-relative paths so unusual names need no unquoting.
+function snapshot(root) {
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', root, '--literal-pathspecs', ...args], {
+      encoding: 'utf8', timeout: 3000, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    });
+    if (result.status !== 0) throw new Error('无法读取 Git 工作树改动');
+    return result.stdout.split('\0').filter(Boolean);
+  };
+  const status = git('status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '-uall', '--no-renames');
+  const head = status.find(row => row.startsWith('# branch.oid '))?.slice(13);
+  if (!head) throw new Error('无法读取 Git HEAD');
+  const files = Object.create(null);
+  const fresh = new Set();
+  const tracked = [];
+  const diverged = [];
+  for (const row of status) {
+    if (row.startsWith('? ')) {
+      const file = row.slice(2);
+      fresh.add(file);
+      if (guardedPath(file)) files[file] = [0, 0];
+    } else if (/^[1u] /.test(row)) {
+      const file = row.split(' ').slice(row[0] === '1' ? 8 : 10).join(' ');
+      if (row[2] === 'A' || row[3] === 'A') fresh.add(file);
+      if (!guardedPath(file)) continue;
+      tracked.push(file);
+      if (row[2] !== '.' && row[3] !== '.') diverged.push(file);
+    }
+  }
+  const count = (targets, ...revision) => {
+    if (!targets.length) return;
+    const selected = new Set(targets);
+    const paths = targets.length <= 64 ? targets : [];
+    for (const row of git('diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv',
+      '--no-renames', '--no-relative', ...revision, '--', ...paths)) {
+      const [, added, removed, file] = /^([^\t]+)\t([^\t]+)\t([\s\S]+)$/.exec(row);
+      if (!selected.has(file)) continue;
+      const [beforeAdded, beforeRemoved] = files[file] ?? [0, 0];
+      files[file] = [Math.max(beforeAdded, Number(added) || 0), Math.max(beforeRemoved, Number(removed) || 0)];
+    }
+  };
+  if (head === '(initial)') {
+    count(tracked, '--cached');
+    count(diverged);
+  } else {
+    count(tracked, head);
+    // A staged edit counts even when the working copy was restored to HEAD.
+    count(diverged, '--cached', head);
+  }
+  return { head, files, fresh: [...fresh] };
+}
+
+function outcome(state, root) {
+  const current = snapshot(root);
+  const baselines = state.micro_baselines ??= {};
+  const baseline = baselines[root];
+  if (baseline?.head !== current.head) {
+    baselines[root] = current;
+    return [];
+  }
+  const fresh = new Set(baseline.fresh);
+  const currentFresh = new Set(current.fresh);
+  const actual = { lines: 0, files: [], risk: [], newCode: [] };
+  for (const [file, [added, removed]] of Object.entries(current.files)) {
+    const prior = Object.hasOwn(baseline.files, file) ? baseline.files[file] : undefined;
+    const delta = Math.max(0, added - (prior?.[0] ?? 0), removed - (prior?.[1] ?? 0));
+    const newCode = !fresh.has(file) && currentFresh.has(file) &&
+      policy.code_extensions.includes(path.extname(file).toLowerCase());
+    if (prior && !delta && !newCode) continue;
+    actual.lines += delta;
+    actual.files.push(file);
+    if (riskPath(file)) actual.risk.push(file);
+    if (newCode) actual.newCode.push(file);
+  }
+  return violations(actual);
+}
+
 function violations(micro) {
   const reasons = [];
   if (micro.lines > limit.max_lines) reasons.push(`累计 ${micro.lines} 行 > ${limit.max_lines} 行`);
@@ -197,4 +276,4 @@ function accumulate(micro, edit) {
   };
 }
 // F1: reuse patch target parsing when discovering repositories before writing.
-module.exports = { guardedPath, plan, isEdit, violations, accumulate, patchEdits, validateCommanderGate };
+module.exports = { guardedPath, outcome, plan, isEdit, violations, accumulate, patchEdits, validateCommanderGate };
