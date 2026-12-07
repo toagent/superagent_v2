@@ -39,7 +39,7 @@ function projectName(root) {
 }
 
 function ensurePanel(payload, env = process.env) {
-  if (!env.ORCA_AGENT_SESSION_ID) return false;
+  if (!env.ORCA_AGENT_SESSION_ID && env.ORCA_STRUCTURED_SESSION !== '1') return false;
   const root = gitRoot(payload?.cwd);
   if (!root) return false;
   try {

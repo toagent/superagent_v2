@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { tmp } from './helpers';
+import { gitRepo, tmp } from './helpers';
 
 const modulePath = join(import.meta.dir, '../hooks/heartbeat-panel.cjs');
 const panel = createRequire(import.meta.url)(modulePath) as {
@@ -76,10 +76,26 @@ const invocations = (file: string): string[][] =>
 const record = (home: string, repo: string) =>
   join(home, 'panels', `${createHash('sha256').update(repo).digest('hex')}.json`);
 
-test('ensurePanel only detaches inside Orca and a git worktree', () => {
+test('ensurePanel only detaches inside Orca and a git worktree', async () => {
   const root = tmp();
+  const home = join(root, 'home');
+  const env = { SUPERAGENT_HOME: home, ORCA_CLI_BIN_DIR: join(root, 'missing-bin') };
   expect(panel.ensurePanel({ cwd: root }, {})).toBe(false);
-  expect(panel.ensurePanel({ cwd: root }, { ORCA_AGENT_SESSION_ID: 's' })).toBe(false);
+  expect(panel.ensurePanel({ cwd: root }, { ...env, ORCA_AGENT_SESSION_ID: 's' })).toBe(false);
+  expect(panel.ensurePanel({ cwd: root }, { ...env, ORCA_STRUCTURED_SESSION: '1' })).toBe(false);
+
+  const payload = { cwd: gitRepo(root) };
+  expect(panel.ensurePanel(payload, {})).toBe(false);
+  expect(panel.ensurePanel(payload, { ...env, ORCA_STRUCTURED_SESSION: '0' })).toBe(false);
+  expect(panel.ensurePanel(payload, { ...env, ORCA_STRUCTURED_SESSION: '1' })).toBe(true);
+
+  const log = join(home, 'logs', 'heartbeat-panel.log');
+  let logged = '';
+  for (let i = 0; i < 100 && !logged; i++) {
+    await Bun.sleep(30);
+    if (existsSync(log)) logged = readFileSync(log, 'utf8');
+  }
+  expect(logged).toContain('ENOENT');
 });
 
 test('首个 Neon 元帅 hook 通过真实面板模块恢复 Orca 心跳', async () => {
@@ -87,15 +103,16 @@ test('首个 Neon 元帅 hook 通过真实面板模块恢复 Orca 心跳', async
   mkdirSync(join(f.home, 'panels'), { recursive: true });
   const saved = record(f.home, f.repo);
   writeFileSync(saved, JSON.stringify({ handle: 'restored', incarnationId: 'previous' }));
-  const env = {
+  const env: Record<string, string> = {
     ...f.env,
     HOME: f.home,
-    ORCA_AGENT_SESSION_ID: 'neon-panel',
+    ORCA_STRUCTURED_SESSION: '1',
     SUPERAGENT_ROLE: 'commander',
     AI_DISPATCH_ROLE: '',
     TWIN_AGENT_REMOTE: '',
     SA_SECRET_SCAN_MODULE: '',
   };
+  delete env.ORCA_AGENT_SESSION_ID;
   const hook = () =>
     Bun.spawnSync(['node', join(import.meta.dir, '../hooks/guard.cjs'), 'agy'], {
       env,
