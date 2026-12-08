@@ -5521,13 +5521,14 @@ test('ROOT_ACCEPT malformed plan is an engine fault with original evidence and n
   expect(r.err).not.toContain('at plan (');
 });
 
-test.each(['historical approval', 'no outside files'])(
-  'pure scope decision with %s preserves cross-repo needs',
+test.each(['historical approval', 'no outside files', 'approved request'])(
+  'pure scope decision with %s after scope approval handling',
   scenario => {
     const root = tmp(),
       repo = gitRepo(root),
       base = sh('git rev-parse HEAD', repo).trim(),
-      outside = scenario === 'historical approval',
+      outside = scenario !== 'no outside files',
+      approvedRequest = scenario === 'approved request',
       file = 'outside-policy.ts';
     writeFileSync(join(repo, file), 'candidate');
     sh(`git add ${file} && git -c user.name=t -c user.email=t@l commit -qm candidate`, repo);
@@ -5537,6 +5538,7 @@ test.each(['historical approval', 'no outside files'])(
     const coder = JSON.stringify({
       status: 'blocked',
       error_class: outside ? 'scope_violation' : 'plan_invalid',
+      ...(outside ? { changed_files: approvedRequest ? [file] : [] } : {}),
       needs,
       blockers: ['contract conflict'],
     });
@@ -5558,14 +5560,16 @@ test.each(['historical approval', 'no outside files'])(
       );
     }
     const result = verify();
-    const expected = {
-      disposition: 'fail',
-      reason: 'coder_needs',
-      out_of_scope: outside ? [file] : [],
-      decision: { kind: 'block', needs, blockers: ['contract conflict'] },
-    };
+    const expected = approvedRequest
+      ? { disposition: 'advance', out_of_scope: [file], self_report_conflict: true }
+      : {
+          disposition: 'fail',
+          reason: 'coder_needs',
+          out_of_scope: outside ? [file] : [],
+          decision: { kind: 'block', needs, blockers: ['contract conflict'] },
+        };
     expect(result.out).toMatchObject(expected);
-    expect(result.code).toBe(1);
+    expect(result.code).toBe(approvedRequest ? 0 : 1);
     expect(result.out).not.toHaveProperty('scope_blobs');
     expect(result.out).not.toHaveProperty('error_class_ignored');
     expect(JSON.parse(readFileSync(join(result.art, 'verify-a.json'), 'utf8'))).toMatchObject(
@@ -5578,8 +5582,11 @@ test.each(['historical approval', 'no outside files'])(
       first: 'repair',
       repaired: coder,
     });
-    expect(settled.out).toMatchObject(expected);
-    expect(settled.code).toBe(1);
+    const settlement = approvedRequest
+      ? JSON.parse(readFileSync(join(settled.art, 'settle-a.json'), 'utf8'))
+      : settled.out;
+    expect(settlement).toMatchObject(expected);
+    expect(settled.code).toBe(approvedRequest ? 0 : 1);
   }
 );
 

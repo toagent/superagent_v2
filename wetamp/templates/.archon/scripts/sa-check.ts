@@ -51,7 +51,7 @@ export type Finding = Omit<ContractFinding, 'failure_class' | 'command'> &
   Partial<Pick<ContractFinding, 'failure_class' | 'command'>>;
 export type Review = Pick<ReviewerOutput, 'status' | 'debt'> & { findings: Finding[] };
 type Coder = Pick<CoderOutput, 'status' | 'error_class'> &
-  Partial<Pick<CoderOutput, 'needs' | 'blockers'>>;
+  Partial<Pick<CoderOutput, 'needs' | 'blockers' | 'changed_files'>>;
 /** sa-check uses these fields from the complete frozen <gen>/policy.json. */
 interface Policy {
   risk_paths: string[];
@@ -1040,9 +1040,11 @@ function saveCoder(tag: string, raw: string, errorClassIgnored = false): void {
   );
 }
 
-function onlyScopeDecision(raw: string): boolean {
+function onlyScopeDecision(raw: string, approvedOutside?: readonly string[]): boolean {
   try {
-    const needs = (JSON.parse(raw) as Coder).needs;
+    const { needs, changed_files } = JSON.parse(raw) as Coder;
+    if (approvedOutside && !changed_files?.some(path => approvedOutside.includes(path)))
+      return false;
     return !!needs?.length && needs.every(need => need.cap === 'scope_decision');
   } catch {
     return false;
@@ -1644,8 +1646,10 @@ async function acceptOnce(
   const scopeAutoApproved =
     pendingScope.length > 0 &&
     autoApproveScope(pendingScope, policy(), await scopeConflicts(pendingScope, p));
+  // On resume, a historical approval applies to this report only if it names an approved edit.
   const scopeDecisionRequest =
-    pendingScope.length > 0 && !scopeAutoApproved && onlyScopeDecision(coder);
+    !scopeAutoApproved &&
+    onlyScopeDecision(coder, pendingScope.length ? undefined : scope.out_of_scope);
   const result = {
     ...disposition(
       scopeDecisionRequest ? '' : coder,
