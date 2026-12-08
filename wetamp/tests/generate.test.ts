@@ -1046,6 +1046,34 @@ describe('buildWorkflow', () => {
       context_node: 'handoff-m1-r2',
     });
   });
+  test('first diff reads settlement evidence after review sync', () => {
+    const single = { ...fixture, packages: fixture.packages.slice(0, 1) };
+    const multi = structuredClone(fixture);
+    multi.packages[1].milestone = 'm1';
+    const carried = buildWorkflow(
+      single,
+      milestones(single),
+      'carry',
+      '/GEN',
+      false,
+      NOW,
+      legacyTiers(),
+      { from: 'old', packages: ['core'], evidence: { core: '/OLD/core.json' } }
+    );
+    for (const [workflow, last] of [
+      [build(false, single), 'core'],
+      [build(false, multi), 'api'],
+      [carried, 'core'],
+    ] as const) {
+      const nodes = nodesOf(workflow);
+      const first = nodes.find(n => n.id === 'diff-m1-r1');
+      expect(first?.depends_on).toContain('sync-review-m1-ready');
+      expect(first?.with?.acceptance_evidence).toBe(`$ARTIFACTS_DIR/settle-${last}.json`);
+      expect(nodes.find(n => n.id === 'diff-m1-r2')?.with?.acceptance_evidence).toBe(
+        '$ARTIFACTS_DIR/diff-m1-r1.json'
+      );
+    }
+  });
   test('P2: carry changes code/verify and scope wiring; an empty carry preserves every byte', () => {
     const make = (packages: string[], coded?: string[]) =>
       buildWorkflow(

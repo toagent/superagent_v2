@@ -1228,6 +1228,7 @@ export function buildWorkflow(
       );
       prev = `settle-${p.id}`;
     }
+    const acceptancePrev = prev;
     const reviewSyncReady = addSync(nodes, m, `sync-review-${m.id}`, [prev], true);
     const reviewSyncReadyHandle = output<SyncOutput>(reviewSyncReady);
     prev = reviewSyncReady;
@@ -1330,7 +1331,9 @@ export function buildWorkflow(
             milestone: m.id,
             tag: `diff-${t}`,
             acceptance_evidence:
-              r === 1 ? `$ARTIFACTS_DIR/${prev}.json` : `$ARTIFACTS_DIR/diff-${before}.json`,
+              r === 1
+                ? `$ARTIFACTS_DIR/${acceptancePrev}.json`
+                : `$ARTIFACTS_DIR/diff-${before}.json`,
             ...ledger,
             ...(r > 1
               ? {

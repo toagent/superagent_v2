@@ -24,6 +24,14 @@ const mutations: Mutation[] = [
   },
   {
     file: 'src/generate.ts',
+    from: '`$ARTIFACTS_DIR/${acceptancePrev}.json`',
+    to: '`$ARTIFACTS_DIR/${prev}.json`',
+    test: 'tests/generate.test.ts',
+    name: 'first diff reads settlement evidence after review sync',
+    expectedError: 'Received: "$ARTIFACTS_DIR/sync-review-m1-ready.json"',
+  },
+  {
+    file: 'src/generate.ts',
     from: "const merge = ['merge', '--no-edit', tip];",
     to: 'const merge = ancestor;',
     test: 'tests/scenarios/scenario-rest.test.ts',
