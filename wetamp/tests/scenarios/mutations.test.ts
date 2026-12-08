@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { cpSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tmp } from '../helpers';
+import { tmp, trackTestChild } from '../helpers';
 
 type Mutation = {
   file: string;
@@ -290,7 +290,7 @@ test('project rules type-check and require the scenario companion for every muta
   }
 });
 
-test('known accident mutations each fail a real generated scenario', () => {
+test('known accident mutations each fail a real generated scenario', async () => {
   const repo = join(import.meta.dir, '../../..');
   const critical = (text: string) =>
     text
@@ -305,10 +305,8 @@ test('known accident mutations each fail a real generated scenario', () => {
       })
       .slice(-100)
       .join('\n');
-  const diagnostic = (label: string, result: { stdout: Uint8Array; stderr: Uint8Array }) => {
-    const artifacts = mkdtempSync(join(tmpdir(), 'sa-mutation-evidence-')),
-      stdout = result.stdout.toString(),
-      stderr = result.stderr.toString();
+  const diagnostic = (label: string, { stdout, stderr }: { stdout: string; stderr: string }) => {
+    const artifacts = mkdtempSync(join(tmpdir(), 'sa-mutation-evidence-'));
     writeFileSync(join(artifacts, 'output.log'), `stdout:\n${stdout}\nstderr:\n${stderr}`);
     return `${label}; artifacts=${artifacts}\nstdout critical:\n${critical(stdout).slice(-4000)}\nstderr critical:\n${critical(stderr).slice(-4000)}`;
   };
@@ -316,12 +314,6 @@ test('known accident mutations each fail a real generated scenario', () => {
     ? mutations.filter(value => value.file === process.env.SCENARIO_MUTATION_ONLY)
     : mutations;
   for (const mutation of selected) {
-    const baseline = Bun.spawnSync(
-      [process.execPath, 'test', '--timeout', '180000', mutation.test, '-t', mutation.name],
-      { cwd: join(repo, 'wetamp'), stdout: 'pipe', stderr: 'pipe', timeout: 240_000 }
-    );
-    if (baseline.exitCode !== 0)
-      expect(baseline.exitCode, diagnostic('baseline failed', baseline)).toBe(0);
     const root = tmp(),
       wetamp = join(root, 'wetamp');
     cpSync(join(repo, 'wetamp'), wetamp, {
@@ -361,17 +353,27 @@ test('known accident mutations each fail a real generated scenario', () => {
       });
       expect(git.exitCode, git.stderr.toString()).toBe(0);
     }
-    const run = Bun.spawnSync(
-      [process.execPath, 'test', '--timeout', '180000', mutation.test, '-t', mutation.name],
-      {
-        cwd: wetamp,
-        env: { ...process.env, SCENARIO_MUTATION: mutation.file },
-        stdout: 'pipe',
-        stderr: 'pipe',
-        timeout: 240_000,
-      }
-    );
-    const failure = `${run.stdout.toString()}\n${run.stderr.toString()}`;
+    const runTest = async (cwd: string, env = process.env) => {
+      const child = trackTestChild(
+        Bun.spawn(
+          [process.execPath, 'test', '--timeout', '180000', mutation.test, '-t', mutation.name],
+          { cwd, env, stdout: 'pipe', stderr: 'pipe', timeout: 240_000 }
+        )
+      );
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { exitCode, stdout, stderr };
+    };
+    const [baseline, run] = await Promise.all([
+      runTest(join(repo, 'wetamp')),
+      runTest(wetamp, { ...process.env, SCENARIO_MUTATION: mutation.file }),
+    ]);
+    if (baseline.exitCode !== 0)
+      expect(baseline.exitCode, diagnostic('baseline failed', baseline)).toBe(0);
+    const failure = `${run.stdout}\n${run.stderr}`;
     if (run.exitCode === 0 || !failure.includes(mutation.expectedError)) {
       const evidence = diagnostic(`${mutation.file} did not break ${mutation.name}`, run);
       expect(run.exitCode, evidence).not.toBe(0);
