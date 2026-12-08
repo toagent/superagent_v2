@@ -11,6 +11,7 @@ import {
   generate,
   newRunId,
   renderBrief,
+  selectPrinciples,
 } from '../src/generate';
 import { CONSOLES, install, loadTiers, resolveRoute, snapshotPolicy, WETAMP } from '../src/config';
 import * as coord from '../src/coord';
@@ -63,6 +64,13 @@ const MAX_ROUNDS = reviewRoundLimit(snapshotPolicy(loadTiers()));
 const RESYNC_MAX_ROUNDS = MAX_ROUNDS;
 const ACCEPTANCE_FIXED_BUDGET_MS =
   CHECK_AUX_BUDGET_MS + 5_000 + RESOURCE_WAIT_BUDGET_S * 1000 + PROCESS_TREE_RECOVERY_MS;
+
+test('principles keep the core for docs and both sections for open or mixed scopes', () => {
+  const raw = readFileSync(join(WETAMP, 'templates/.archon/principles.md'), 'utf8');
+  for (const scope of [undefined, [], ['**/*'], ['ui/view.ts', 'server/Main.java']])
+    expect(selectPrinciples(raw, scope)).toBe(raw);
+  expect(selectPrinciples(raw, ['docs/**/*', 'web/README.md'])).toBe(raw.split('### [FE]')[0]);
+});
 
 test('generated run aliases pass Archon strict validation across consoles and modes', async () => {
   installPolicyExecutor();
@@ -2532,6 +2540,8 @@ function checkGeneratedRepo(): void {
   const plan = loadPlan(fixturePlan(root, gitRepo(root)), [root]);
   sh('git remote remove origin', plan.repo);
   plan.packages[0].requirements = [{ id: 'r', text: 'core exists', verified_by: [0] }];
+  plan.packages[0].scope.write = ['src/view.tsx:2-4'];
+  plan.packages[1].scope.write = ['src/service.go', 'README.md'];
   const g = generate(plan, 'gen-0001');
   expect(
     JSON.parse(readFileSync(join(g.dir, 'plan.json'), 'utf8')).packages[0].requirements
@@ -2544,6 +2554,12 @@ function checkGeneratedRepo(): void {
   expect(fs.statSync(join(g.dir, '.archon/scripts/browser-slot.sh')).mode & 0o111).not.toBe(0);
 
   const principles = readFileSync(join(WETAMP, 'templates', '.archon', 'principles.md'), 'utf8');
+  const frontendBrief = readFileSync(join(g.dir, 'briefs/core.md'), 'utf8');
+  const backendBrief = readFileSync(join(g.dir, 'briefs/api.md'), 'utf8');
+  expect(frontendBrief, 'generated frontend brief').toContain('### [FE]');
+  expect(frontendBrief, 'generated frontend brief').not.toContain('### [BE]');
+  expect(backendBrief).toContain('### [BE]');
+  expect(backendBrief).not.toContain('### [FE]');
   const generated = Bun.YAML.parse(
     readFileSync(join(g.dir, '.archon', 'workflows', g.workflow, `${g.workflow}.yaml`), 'utf8')
   );
@@ -2565,6 +2581,8 @@ function checkGeneratedRepo(): void {
   for (const n of ai) {
     const prompt = readFileSync(join(g.dir, '.archon', 'commands', `${n.command}.md`), 'utf8');
     expect(prompt).not.toContain(principles);
+    if (n.command === 'sa-review' || n.command === 'sa-review-delta')
+      expect(prompt).toContain('判删减而非增补');
     expect(readFileSync(join(g.dir, '.archon/principles.md'), 'utf8')).toBe(principles);
     if (n.command === 'sa-code') {
       expect(prompt).toContain('拒绝须附工具调用证据');

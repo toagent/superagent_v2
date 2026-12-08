@@ -96,6 +96,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
     readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
   ) as Plan;
   plan.packages[1].requirements = [{ id: 'api', text: 'Write api.txt', verified_by: [0] }];
+  plan.packages[1].scope.write = ['src/client/view.ts', 'docs/guide.md'];
   cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
   cpSync(
     join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
@@ -196,6 +197,8 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   );
   expect(context.carry_over).toEqual({ blocking: ledger.blocking, debt: ledger.debt });
   expect(context.tasks[0].requirements).toEqual(reviewed[0].requirements);
+  expect(context.principles).toContain('### [FE]');
+  expect(context.principles).not.toContain('### [BE]');
   expect(context.diff).toBe('/delta.patch');
   expect(bytes).not.toContain('old-99');
   expect(prepareContext(input)).toBe(path);

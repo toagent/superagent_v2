@@ -235,6 +235,14 @@ const mutations: Mutation[] = [
     expectedError: 'bun -e',
   },
   {
+    file: 'src/generate.ts',
+    from: 'selectPrinciples(principles, p.scope.write) +',
+    to: 'principles +',
+    test: 'tests/generate.test.ts',
+    name: 'generate writes a committed gen repo',
+    expectedError: 'generated frontend brief',
+  },
+  {
     file: 'templates/.archon/scripts/sa-context.ts',
     from: '`${packPath}.no-skills.md`,',
     to: '`${packPath}.wrong-variant.md`,',

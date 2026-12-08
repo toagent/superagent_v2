@@ -139,5 +139,7 @@ for (const key of [
   'SA_JOB_REQUEST_REF',
   'AI_DISPATCH_ROLE',
   'TWIN_AGENT_REMOTE',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'ORCA_STRUCTURED_SESSION',
 ])
   process.env[key] = '';

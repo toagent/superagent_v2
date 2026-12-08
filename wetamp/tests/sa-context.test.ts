@@ -2,8 +2,14 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plan } from '../src/plan';
-import { contextPack, type RoleContext } from '../templates/.archon/scripts/sa-context';
-import { tmp } from './helpers';
+import { executionTable } from '../src/execution';
+import { loadTiers, WETAMP } from '../src/config';
+import {
+  contextPack,
+  roleContext,
+  type RoleContext,
+} from '../templates/.archon/scripts/sa-context';
+import { gitRepo, tmp } from './helpers';
 
 test('read_hint maps primary checkout paths and reports missing worktree files', () => {
   const gen = tmp(),
@@ -35,4 +41,39 @@ test('read_hint maps primary checkout paths and reports missing worktree files',
   expect(pack).toContain('WORKTREE_SOURCE');
   expect(pack).toContain(`## 源码 ${missing}`);
   expect(pack).toContain('未内联（当前 worktree 中不存在），需自行读取或请主控补全');
+});
+
+test('context pack drops repeated scoped headers and preserves distinct slices and task text', () => {
+  const gen = tmp();
+  const repo = gitRepo(tmp());
+  const plan = JSON.parse(
+    readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
+  ) as Plan;
+  plan.packages[0].scope.write = ['web/a.tsx'];
+  plan.packages[1].scope.write = ['web/b.ts'];
+  plan.packages.push({ ...plan.packages[1], id: 'backend', scope: { write: ['main.go'] } });
+  const raw = readFileSync(join(WETAMP, 'templates/.archon/principles.md'), 'utf8');
+  const [core, frontend, backend] = raw.split(/^(?=### \[(?:FE|BE)\] )/m);
+  mkdirSync(join(gen, '.archon'));
+  mkdirSync(join(gen, 'briefs'));
+  writeFileSync(join(gen, '.archon/principles.md'), raw);
+  writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
+  writeFileSync(join(gen, 'execution.json'), JSON.stringify(executionTable(plan, loadTiers())));
+  writeFileSync(join(gen, 'briefs/core.md'), `${core}${frontend}\nFIRST`);
+  writeFileSync(join(gen, 'briefs/api.md'), `${core}${frontend}\nSECOND`);
+  writeFileSync(join(gen, 'briefs/backend.md'), `${core}${backend}\nTHIRD`);
+  const context = roleContext({
+    gen,
+    artifacts: gen,
+    node: 'code-core',
+    cwd: repo,
+    base: 'base',
+    head: 'head',
+    environment: 'unknown',
+  });
+  const pack = contextPack(gen, context, ['core', 'api', 'backend']);
+  expect(pack.match(/### \[FE\]/g)).toHaveLength(1);
+  expect(pack.match(/### \[BE\]/g)).toHaveLength(1);
+  for (const body of ['FIRST', 'SECOND', 'THIRD']) expect(pack).toContain(body);
+  expect(pack).toContain('## 任务书 api\nSECOND');
 });

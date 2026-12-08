@@ -116,8 +116,11 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
   writeFileSync(brief, 'neon-brief');
   let expected: string | null = 'gemini';
   let requests = 0;
+  let gatewayPrompt = '';
+  let nativePrompt = '';
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    const success = ++requests === 2 && expected === 'gemini' && (await request.text()).includes('neon-brief');
+    gatewayPrompt = await request.text();
+    const success = ++requests === 2 && expected === 'gemini' && gatewayPrompt.includes('neon-brief');
     return success ? Response.json(geminiReply(planFor(repo))) : new Response(null, { status: 201 });
   } });
   const restore = gatewayEnv(dir, server.url.href);
@@ -125,6 +128,7 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
   tiers.routing.gemini!.command = ['gemini-legacy'];
   const load = spyOn(config, 'loadTiers').mockReturnValue(tiers);
   const fakes = [CodexProvider, ClaudeProvider].map(provider => spyOn(provider.prototype, 'sendQuery').mockImplementation(async function* (prompt) {
+    nativePrompt = prompt;
     yield { type: 'result', isError: expected !== 'codex' || !prompt.includes('neon-brief'), structuredOutput: planFor(repo) };
     yield { type: 'settled' };
   }));
@@ -139,6 +143,11 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
       expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh', 'gemini-4-neon-%78high', 'gemini-4-neon-%68igh'].slice(0, expected === 'gemini' ? 2 : 3));
       expect(gemini.map(a => a.status)).toEqual(expected === 'gemini' ? ['failed', 'completed'] : ['failed', 'failed', 'failed']);
       if (expected) expect(JSON.parse(readFileSync(out, 'utf8')).gemini_review).toBe(true);
+      if (expected) {
+        const prompt = expected === 'gemini' ? gatewayPrompt : nativePrompt;
+        for (const item of ['一卡一痛点', '最小范围与预算', '只解单点，不做加法', '### [FE]', '### [BE]'])
+          expect(prompt).toContain(item);
+      }
     }
     delete tiers.routing.commander.by_console.gemini;
     await expect(draftPlan(brief, join(dir, 'no-commander.json'))).rejects.toThrow('no eligible command model');

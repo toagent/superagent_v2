@@ -12,6 +12,8 @@ argument-hint: (inputs bound by the generated workflow)
 
 只核验台账遗留与本轮增量：
 
+反膨胀：禁要求卡片外新功能、说明文案或假想兜底；AI 味大杂烩、冗余小字、DEMO 残留、跨层耦合、重复造轮子和卡片外多余代码记 finding，判删减而非增补。
+
 `blocker` 仅指会使冒烟/验收命令失败、造成数据丢失或安全/凭据事故、或未达卡片核心目标的问题（含 `coder_partial` 缺失）；其余发现一律记入 `debt`。
 
 - 每个失败给出 `failure_class`（枚举以本节点 output schema 为准），判据为“改产品代码能否修好”；分类不明填 unknown，保持阻塞等待诊断；已证明非产品类别必须在 `evidence` 附证据路径，涉及验收命令时 `command` 填原命令，否则填 null。不信 coder 自报；已证明非产品类别记已知问题/debt，不计入 FAIL 的阻塞发现。

@@ -18,6 +18,7 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { RECOVERY_TIMEOUT_MS } from '../templates/.archon/scripts/env-precheck';
+import { selectPrinciples } from '../templates/.archon/scripts/principles';
 import { REASONS } from './reasons';
 import { injectMemory } from './memory';
 import {
@@ -87,6 +88,7 @@ const YAML = createRequire(join(WETAMP, '..', 'packages', 'server', 'package.jso
 type Node = Record<string, unknown>;
 
 export const GENERATED_ENGINE_SCRIPTS = ['browser-slot.sh', 'heavy-slot.sh'] as const;
+export { selectPrinciples };
 
 /** One traversal owns hashing; callers own workflow and resident input scopes. */
 function hashInputs(root: string, paths: string[], seed = ''): string {
@@ -1848,7 +1850,7 @@ export function generate(
   for (const p of plan.packages) {
     writeFileSync(
       join(dir, 'briefs', `${p.id}.md`),
-      principles +
+      selectPrinciples(principles, p.scope.write) +
         '\n' +
         renderBrief(p, join(dir, 'hints', `${p.id}.md`), capsOf(plan, p), tiers.policy.test_budget)
     );

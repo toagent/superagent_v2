@@ -50,9 +50,18 @@ test('test preload isolates inherited homes in this process and child test proce
       SA_ENGINE_PROMOTER_TOKEN: 'promoter-secret',
       SA_SERVED_RUN: 'served-run',
       SA_HISTORICAL_RUN: 'historical-run',
+      ORCA_STRUCTURED_SESSION: '1',
+      ANTIGRAVITY_CONVERSATION_ID: 'test-conv',
     },
   });
   expect(child.exitCode, child.stderr.toString()).toBe(0);
+});
+
+test('test preload clears inherited Orca agy identities', () => {
+  expect({
+    orca: process.env.ORCA_STRUCTURED_SESSION,
+    agy: process.env.ANTIGRAVITY_CONVERSATION_ID,
+  }).toEqual({ orca: '', agy: '' });
 });
 
 test('test preload clears git and engine state and redirects launchd state', () => {

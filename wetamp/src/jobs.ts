@@ -324,7 +324,10 @@ async function exec(
     if (job.card && !statSync(job.card).isFile()) throw new Error('job: card must be a file');
     if (f.input && !statSync(f.input).isFile()) throw new Error('job: prompt-file must be a file');
     // Snapshot registered input before checkout/admission; never depend on native shell env visibility.
-    const inputPrefix = `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\njobs 列表中 ${job.id} 即你本身。\n\n`;
+    const rule = job.role === 'strategist'
+      ? '军师反膨胀铁律：禁要求卡片外新功能、说明文案和假想兜底，多余实现记 finding，判删减而非增补。'
+      : '将军执行铁律：只解卡片单点，锁定验收与明确不做项，优先复用，冒烟达标即停。';
+    const inputPrefix = `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\n${rule}\n\njobs 列表中 ${job.id} 即你本身。\n\n`;
     const input = f.input ? new Blob([
       inputPrefix, readFileSync(f.input),
     ]) : f.execution && job.card ? new Blob([

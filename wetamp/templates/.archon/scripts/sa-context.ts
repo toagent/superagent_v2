@@ -13,6 +13,7 @@ import type { ExecutionDescriptor } from '../../../src/execution';
 import type { Learning, LessonExposure } from '../../../src/learning';
 import type { CoderOutput } from '../../../src/contract';
 import { capabilityGuidance, resolveCapabilities, withoutSkills } from './capabilities';
+import { selectPrinciples } from './principles';
 import {
   readAttempt,
   netLineInputsPath,
@@ -178,7 +179,10 @@ export function roleContext(input: {
         })),
     principles:
       execution.role === 'review'
-        ? readFileSync(join(gen, '.archon', 'principles.md'), 'utf8')
+        ? selectPrinciples(
+            readFileSync(join(gen, '.archon', 'principles.md'), 'utf8'),
+            execution.scope
+          )
         : undefined,
     metrics: { ref_materializations: 0, model_calls: 0, elapsed_ms: 'unknown' },
   };
@@ -238,9 +242,22 @@ export function contextPack(
   ];
   if (existsSync(join(gen, 'capabilities.json')))
     sections.push(...capabilityGuidance(join(gen, 'capabilities.json'), capabilities.injected));
+  const principlesPath = join(gen, '.archon', 'principles.md');
+  const principles =
+    packages.length > 1 && existsSync(principlesPath) ? readFileSync(principlesPath, 'utf8') : '';
+  const seenPrinciples = new Set<string>();
   const entries = new Set<string>();
   for (const p of plan.packages.filter(p => packages.includes(p.id))) {
-    sections.push(`## 任务书 ${p.id}\n` + readFileSync(join(gen, 'briefs', `${p.id}.md`), 'utf8'));
+    let brief = readFileSync(join(gen, 'briefs', `${p.id}.md`), 'utf8');
+    if (principles) {
+      // Match the entire prefix so old full-text briefs and scoped briefs can coexist.
+      const prefix = [principles, selectPrinciples(principles, p.scope.write)]
+        .map(text => text + '\n')
+        .find(text => brief.startsWith(text));
+      if (prefix && seenPrinciples.has(prefix)) brief = brief.slice(prefix.length);
+      else if (prefix) seenPrinciples.add(prefix);
+    }
+    sections.push(`## 任务书 ${p.id}\n` + brief);
     const hint = join(gen, 'hints', `${p.id}.md`);
     if (existsSync(hint)) sections.push(`## hint ${p.id}\n` + readFileSync(hint, 'utf8'));
     const selected = context.learning.packages[p.id];

@@ -1110,8 +1110,12 @@ const input = await Bun.stdin.text(); console.log(JSON.stringify({ args: process
       expect(exit, stderr).toBe(0);
       const received = JSON.parse(stdout);
       const id = readJobs().jobs.find(j => j.title === `auto-${role}`)!.id;
+      const rule =
+        role === 'strategist'
+          ? '军师反膨胀铁律：禁要求卡片外新功能、说明文案和假想兜底，多余实现记 finding，判删减而非增补。'
+          : '将军执行铁律：只解卡片单点，锁定验收与明确不做项，优先复用，冒烟达标即停。';
       expect(received.input).toBe(
-        `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\njobs 列表中 ${id} 即你本身。\n\n${contents}`
+        `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\n${rule}\n\njobs 列表中 ${id} 即你本身。\n\n${contents}`
       );
       expect(readFileSync(join(WETAMP, 'templates/.archon/principles.md'), 'utf8')).toContain(
         `6. ${SIMPLIFIED_CHINESE_REQUIREMENT}`
@@ -1164,7 +1168,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true,
     const captured = JSON.parse(readFileSync(capture, 'utf8'));
     const id = readJobs().jobs.find(j => j.title === 'auto-claude')!.id;
     expect(captured.input).toBe(
-      `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\njobs 列表中 ${id} 即你本身。\n\nclaude prompt`
+      `${SIMPLIFIED_CHINESE_REQUIREMENT}\n\n将军执行铁律：只解卡片单点，锁定验收与明确不做项，优先复用，冒烟达标即停。\n\njobs 列表中 ${id} 即你本身。\n\nclaude prompt`
     );
     expect(JSON.stringify(captured.args)).not.toContain('claude prompt');
     expect(readFileSync(output, 'utf8')).toBe('overloaded\n');

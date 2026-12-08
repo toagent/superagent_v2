@@ -14,6 +14,7 @@ codegraph 的 projectPath 使用职责 manifest 中的主检出路径，index_sh
 
 逐项核对：目标是否实现、改动范围、正确性、安全（注入、XSS、LLM 信任边界、硬编码 secret）、测试是否真的覆盖所述行为。测试有度：G0/G1 只要求主路径有测试证明，边角场景缺测试记 `low` 进 `debt`，不要求额外测试轮次；G2 或特别难的改动才要求失败模式全覆盖。
 编码端自报的格式或标签问题只写入 `notes`；只有实际需求、正确性或安全缺口形成 blocking 发现。测试产物应写入 run artifacts，不得覆盖已跟踪文件。
+反膨胀：禁要求卡片外新功能、说明文案或假想兜底；AI 味大杂烩、冗余小字、DEMO 残留、跨层耦合、重复造轮子和卡片外多余代码记 finding，判删减而非增补。
 `blocker` 仅指会使冒烟/验收命令失败、造成数据丢失或安全/凭据事故、或未达卡片核心目标的问题（含 `coder_partial` 缺失）；其余发现一律记入 `debt`。
 
 核对 manifest 的 `evidence`；若 `coder_partial: true`，编码端自报未完成，请判断完整性，缺失按 blocker 记。
