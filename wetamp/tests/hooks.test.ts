@@ -87,6 +87,19 @@ const { recordSuccessfulDispatch } = createRequire(import.meta.url)('../hooks/ho
   ) => void;
 };
 
+// Resolve live.cjs beside the invoked hook, including copies created by hooksWith.
+const agyScratchPreload = join(tmp(), 'isolate-agy-scratch.cjs');
+writeFileSync(
+  agyScratchPreload,
+  `
+  const live = require(require('node:path').join(process.argv[1], '../live.cjs'));
+  const { owner } = live;
+  live.owner = (...args) =>
+    args.length === 4 && args[0] === true && args[1] === undefined &&
+    args[2] === undefined && args[3] === 'agy' ? null : owner(...args);
+`
+);
+
 function run(
   file: string,
   client: string,
@@ -97,7 +110,8 @@ function run(
   cwd?: string,
   observeStderr?: (stderr: string) => void
 ): Out {
-  const p = Bun.spawnSync(['node', join(hooks, file), client], {
+  const preload = client === 'agy' ? ['--require', agyScratchPreload] : [];
+  const p = Bun.spawnSync(['node', ...preload, join(hooks, file), client], {
     stdin: Buffer.from(JSON.stringify(payload)),
     env: { ...baseEnv, ...env },
     cwd,
@@ -199,6 +213,34 @@ function agyFixture(hooks = HOOKS) {
       ),
   };
 }
+
+test('agy fixture ignores scratch from a host ACP ancestor', () => {
+  const home = tmp();
+  const server = join(home, 'agy_acp_server.par');
+  writeFileSync(
+    server,
+    `
+    const { status } = require('node:child_process').spawnSync(
+      process.execPath, process.argv.slice(2), { stdio: 'inherit' }
+    );
+    process.exitCode = status ?? 1;
+  `
+  );
+  writeFileSync(join(home, 'node'), '#!/bin/sh\nexec "$TEST_NODE" "$TEST_ACP_SERVER" "$@"\n', {
+    mode: 0o700,
+  });
+  const payload = { conversationId: 'fixture', toolCall: { name: 'finish' } };
+  const env = {
+    HOME: home,
+    SUPERAGENT_HOME: home,
+    SA_SECRET_SCAN_MODULE: '',
+    PATH: `${home}:${baseEnv.PATH}`,
+    TEST_NODE: Bun.which('node') ?? '',
+    TEST_ACP_SERVER: server,
+  };
+  expect(run('guard.cjs', 'agy', payload, env, HOOKS, 0, home)).toEqual({ decision: 'allow' });
+  expect(existsSync(join(home, 'scratch'))).toBe(false);
+});
 
 test('agy ACP edit_file meters current single and batch edits plus legacy edits', () => {
   const { call, repo, home } = agyFixture();
