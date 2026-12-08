@@ -1236,6 +1236,7 @@ describe('EV1 lifecycle, privacy and priors', () => {
       const next = {
         ...plan,
         repo,
+        packages: [{ ...plan.packages[0], max_net_lines: 0, scope: { write: ['**/*'] } }],
         deadline: new Date(Date.now() + 60000).toISOString(),
         budget: { weighted_tokens: 1000000 },
       };
@@ -1260,7 +1261,9 @@ describe('EV1 lifecycle, privacy and priors', () => {
       const first = readdirSync(join(sa, 'runs'))[0];
       const lint = JSON.parse(readFileSync(join(sa, 'runs', first), 'utf8')).plan_lint;
       expect(lint.rejected).toBe(false);
-      expect(lint.warnings).toHaveLength(3);
+      expect(lint.warnings).toHaveLength(5);
+      expect(lint.warnings).toContain('建议补齐 non_goals：core');
+      expect(lint.warnings).toContain('[core] scope.write 含 **/*，请收窄范围');
       expect(lint.warnings).toContain('重复失败检查已跳过：episodes 目录不存在');
       expect(lint.override).toBeUndefined();
       expect(existsSync(join(sa, 'launch-failures'))).toBe(false);
