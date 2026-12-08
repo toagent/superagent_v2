@@ -192,9 +192,13 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
     });
     return [{ script, inputs: [...new Set(inputs)].filter(input => !(outputs as readonly string[]).includes(input)), outputs }];
   }) : [];
+  const missingNonGoals: string[] = [], missingNetLines: string[] = [];
   for (const pkg of plan.packages) {
     const write = pkg.scope.write, commands = pkg.accept.map(check => check.cmd);
     const prefix = `[${pkg.id}] `;
+    if (!pkg.non_goals?.length) missingNonGoals.push(pkg.id);
+    if (pkg.max_net_lines === undefined) missingNetLines.push(pkg.id);
+    if (write.includes('**/*')) info.push(`${prefix}scope.write 含 **/*，请收窄范围`);
     if (pkg.closes_debt?.length) {
       if (knownDebts === null) info.push(`${prefix}closes_debt 未核验：债台账证据不可读`);
       else {
@@ -226,6 +230,8 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
         blocking.push(`${prefix}${generator.script} 输入在 scope，缺产出：${missing.join(', ')}；把产出加入 scope.write`);
     }
   }
+  if (missingNonGoals.length) info.push(`建议补齐 non_goals：${missingNonGoals.join(', ')}`);
+  if (missingNetLines.length) info.push(`建议补齐 max_net_lines：${missingNetLines.join(', ')}`);
   const repeated = repeatFailures(plan, override);
   return { blocking: [...blocking, ...repeated.blocking], info: [...info, ...repeated.info] };
 }

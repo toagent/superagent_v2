@@ -17,6 +17,10 @@ function snippets(markdown: string): string[] {
 }
 
 describe('agent reference', () => {
+  test('documents the optional non_goals plan field', () => {
+    expect(doc).toMatch(/^- `non_goals`.*明确不做/m);
+  });
+
   test('documents only registered commands and flags', () => {
     const entries = [...CLI_COMMAND_USAGE].sort((a, b) => b.command.length - a.command.length);
     const intakeCommands = INTAKE_USAGE.slice('intake '.length).split('|');

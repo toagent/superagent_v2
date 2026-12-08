@@ -94,6 +94,10 @@ export interface Plan {
     id: string;
     title: string;
     goal: string;
+    /**
+     * @maxItems 5
+     */
+    non_goals?: string[];
     closes_debt?: string[];
     scope: {
       /**

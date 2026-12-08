@@ -90,6 +90,11 @@
             "minLength": 1,
             "maxLength": 2000
           },
+          "non_goals": {
+            "type": "array",
+            "maxItems": 5,
+            "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" }
+          },
           "closes_debt": {
             "type": "array",
             "uniqueItems": true,

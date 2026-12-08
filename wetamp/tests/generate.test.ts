@@ -2164,13 +2164,42 @@ describe('renderBrief', () => {
     const caps = capsOf(fixture, p, []);
     const brief = renderBrief(p, '/GEN/hints/core.md', caps);
     expect(brief).toContain('净增行数上限：0');
+    expect(brief).not.toContain('规模参考目标');
     expect(brief).toContain(
       "bun '/GEN/.archon/scripts/sa-check.ts' net-lines '/GEN/attempts/.packages/core.net-lines.json'"
     );
 
-    const unlimited = renderBrief({ ...p, max_net_lines: undefined }, '/GEN/hints/core.md', caps);
-    expect(unlimited).not.toContain('净增行数上限');
-    expect(unlimited).not.toContain(' net-lines ');
+    for (const [size, lines] of [
+      ['S', 80],
+      ['M', 200],
+      ['L', 450],
+    ] as const) {
+      const advisory = renderBrief(
+        { ...p, size, max_net_lines: undefined },
+        '/GEN/hints/core.md',
+        caps
+      );
+      expect(advisory).toContain(
+        `规模参考目标（除非任务备注另有明确要求）：非测试代码净增 ≤ ${lines} 行。\n\n`
+      );
+      expect(advisory).not.toContain('净增行数上限');
+      expect(advisory).not.toContain(' net-lines ');
+    }
+    const tiersPath = join(tmp(), 'tiers.json');
+    const tiers = fixtureTiers();
+    const { net_lines_budget, ...legacyPolicy } = tiers.policy;
+    fs.writeFileSync(tiersPath, JSON.stringify({ ...tiers, policy: legacyPolicy }));
+    expect(loadTiers(tiersPath).policy.net_lines_budget).toEqual(net_lines_budget);
+    net_lines_budget.S = 42;
+    fs.writeFileSync(tiersPath, JSON.stringify(tiers));
+    expect(
+      renderBrief(
+        { ...p, size: 'S', max_net_lines: undefined },
+        '/GEN/hints/core.md',
+        caps,
+        loadTiers(tiersPath).policy
+      )
+    ).toContain('净增 ≤ 42 行');
   });
   test('counts staged source against the verifier baseline and exclusions', () => {
     const gen = tmp(),
@@ -2274,8 +2303,14 @@ describe('renderBrief', () => {
   });
   test('placeholders inside plan text are not expanded', () => {
     const p = { ...fixture.packages[0], goal: 'keep {{hint}} and $1 literal' };
-    expect(renderBrief(p, '/H/core.md', capsOf(fixture, p, []))).toContain(
-      'keep {{hint}} and $1 literal'
+    const render = (non_goals?: string[]) =>
+      renderBrief({ ...p, non_goals }, '/H/core.md', capsOf(fixture, p, []));
+    const heading = '## 明确不做（越界即违规）';
+    expect(render()).toContain(p.goal);
+    expect(render()).not.toContain(heading);
+    expect(render([])).not.toContain(heading);
+    expect(render(['keep $1 and {{hint}} literal', 'Keep API'])).toContain(
+      `${p.goal}\n\n${heading}\n\n- keep $1 and {{hint}} literal\n- Keep API\n\n## 预期改动范围`
     );
   });
 });

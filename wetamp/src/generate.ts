@@ -1644,7 +1644,10 @@ export function renderBrief(
   p: Pkg,
   hint: string,
   caps: Caps,
-  testBudget = loadTiers().policy.test_budget
+  {
+    test_budget,
+    net_lines_budget,
+  }: Pick<Tiers['policy'], 'test_budget' | 'net_lines_budget'> = loadTiers().policy
 ): string {
   const list = (xs: string[] | undefined): string =>
     xs?.length ? xs.map(x => `- \`${x}\``).join('\n') : '- （无）';
@@ -1653,7 +1656,7 @@ export function renderBrief(
   const gen = dirname(dirname(hint));
   const netLines =
     p.max_net_lines === undefined
-      ? ''
+      ? `规模参考目标（除非任务备注另有明确要求）：非测试代码净增 ≤ ${String(net_lines_budget[p.size])} 行。\n\n`
       : `净增行数上限：${String(p.max_net_lines)}。包开始后，在 worktree 根目录运行下列命令，先暂存需计入的新文件。\n\n` +
         `\`bun ${quote(join(gen, '.archon/scripts/sa-check.ts'))} net-lines ${quote(netLineInputsPath(attemptPath(gen, `pkg/${p.id}`)))}\`\n\n`;
   const vars: Partial<Record<string, string>> = {
@@ -1661,14 +1664,17 @@ export function renderBrief(
     title: p.title,
     risk: p.risk,
     size: p.size,
-    test_cases: String(testBudget[p.size].cases),
-    test_lines: String(testBudget[p.size].lines),
+    test_cases: String(test_budget[p.size].cases),
+    test_lines: String(test_budget[p.size].lines),
     net_lines: netLines,
     goal:
       p.goal +
       (p.requirements
         ? '\n\n需求与验收映射（accept 零基索引）：\n' + JSON.stringify(p.requirements, null, 2)
         : ''),
+    non_goals: p.non_goals?.length
+      ? `## 明确不做（越界即违规）\n\n${p.non_goals.map(goal => `- ${goal}`).join('\n')}\n\n`
+      : '',
     write: list(p.scope.write),
     read: list(p.scope.read_hint),
     accept: list(coderAccept.map(check => check.cmd)),
@@ -1852,7 +1858,7 @@ export function generate(
       join(dir, 'briefs', `${p.id}.md`),
       selectPrinciples(principles, p.scope.write) +
         '\n' +
-        renderBrief(p, join(dir, 'hints', `${p.id}.md`), capsOf(plan, p), tiers.policy.test_budget)
+        renderBrief(p, join(dir, 'hints', `${p.id}.md`), capsOf(plan, p), tiers.policy)
     );
   }
   const lessons = injectMemory(plan, dir, run);

@@ -227,6 +227,7 @@ export interface Tiers {
     exempt_paths: string[];
     budget_floor: { S: number };
     test_budget: Record<Pkg['size'], { cases: number; lines: number }>;
+    net_lines_budget: Record<Pkg['size'], number>;
   };
 }
 
@@ -266,11 +267,17 @@ export function loadTiers(path = join(WETAMP, 'tiers.json')): Tiers {
   if (typeof coderBudget.claude !== 'number' || !Number.isFinite(coderBudget.claude) || coderBudget.claude <= 0 || Object.entries(coderBudget).some(([provider, n]) => !['claude', 'codex'].includes(provider) || typeof n !== 'number' || !Number.isFinite(n) || n <= 0))
     throw new Error('tiers.policy.coder_budget_usd: expected positive finite provider budgets');
   const testBudget = obj(t.policy.test_budget);
+  const { net_lines_budget = { S: 80, M: 200, L: 450 } } = obj(t.policy);
+  const netLinesBudget = obj(net_lines_budget);
   for (const size of ['S', 'M', 'L']) {
     const value = obj(testBudget[size]);
     if (![value.cases, value.lines].every(n => typeof n === 'number' && Number.isInteger(n) && n > 0))
       throw new Error(`tiers.policy.test_budget.${size}: expected positive integer cases and lines`);
+    const lines = netLinesBudget[size];
+    if (typeof lines !== 'number' || !Number.isInteger(lines) || lines < 0)
+      throw new Error(`tiers.policy.net_lines_budget.${size}: expected a nonnegative integer`);
   }
+  t.policy.net_lines_budget = netLinesBudget as Tiers['policy']['net_lines_budget'];
   for (const c of CONSOLES) {
     const models = obj(obj(obj(t.routing).commander).by_console)[c];
     const reviewers = obj(obj(t.routing.reviewer).by_console)[c];

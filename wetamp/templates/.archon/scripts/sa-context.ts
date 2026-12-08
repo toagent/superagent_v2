@@ -152,6 +152,7 @@ export function roleContext(input: {
             id: p.id,
             title: p.title,
             goal: p.goal,
+            ...(p.non_goals?.length ? { non_goals: p.non_goals } : {}),
             notes: p.notes,
             scope: p.scope,
             accept: p.accept,

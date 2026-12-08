@@ -99,6 +99,7 @@ run 终态并完成 land/验收后提交复盘。`--effect` 与 `--improve` 各 
 `goal`、`scope.write`、`accept`、`risk`、`size`。常用可选字段：
 
 - `deps` 声明包依赖；`milestone` 把包归入同一交付批次；
+- `non_goals` 列出明确不做的事项（最多 5 条，每条 1–200 字符且含非空白字符），供编码和评审核对范围；
 - `max_net_lines` 限制非测试、非生成代码的净增行数；
 - `budget_min` 可为包内将军节点声明正整数分钟预算；缺省按 `size` 使用 S=30、M=45、L=60；
 - `signoff:"human"` 声明人工签收；`review_reason` 保存用户要求独立评审的原话；

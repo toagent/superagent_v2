@@ -93,6 +93,34 @@ test('size:L packages emit an informational split hint without blocking', () => 
   expect(result.info.join('\n')).toMatch(/\[core\] size:L.*S\/M/);
 });
 
+test('missing scope anchors are summarized and a repository-wide glob is flagged without blocking', () => {
+  const root = fixture();
+  const subject = plan(root, ['**/*'], ['bun test']);
+  const [core] = subject.packages;
+  subject.packages.push(
+    { ...core, id: 'empty', non_goals: [], max_net_lines: 0, scope: { write: ['src/**/*'] } },
+    { ...core, id: 'unbudgeted', non_goals: ['Keep API'], scope: { write: ['src/**/*'] } },
+    {
+      ...core,
+      id: 'complete',
+      non_goals: ['Keep API'],
+      max_net_lines: 0,
+      scope: { write: ['src/**/*'] },
+    }
+  );
+  const result = planPrecheck(subject, root);
+  expect(result.blocking).toEqual([]);
+  expect(result.info.filter(line => line.includes('non_goals'))).toEqual([
+    expect.stringMatching(/non_goals.*core, empty/),
+  ]);
+  expect(result.info.filter(line => line.includes('max_net_lines'))).toEqual([
+    expect.stringMatching(/max_net_lines.*core, unbudgeted/),
+  ]);
+  expect(result.info.filter(line => line.includes('收窄'))).toEqual([
+    expect.stringMatching(/\[core\].*scope\.write.*\*\*\/\*/),
+  ]);
+});
+
 test('hub modules with more than fifteen unit test consumers only add info', () => {
   const root = fixture(),
     result = planPrecheck(plan(root, ['wetamp/src/cli.ts'], []), root);

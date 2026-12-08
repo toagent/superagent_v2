@@ -2,6 +2,7 @@
   "schema_version": 2,
   "policy": {
     "budget_floor": { "S": 200000 },
+    "net_lines_budget": { "S": 80, "M": 200, "L": 450 },
     "test_budget": {
       "S": { "cases": 2, "lines": 40 },
       "M": { "cases": 4, "lines": 120 },

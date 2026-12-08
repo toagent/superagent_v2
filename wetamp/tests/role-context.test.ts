@@ -96,6 +96,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
     readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
   ) as Plan;
   plan.packages[1].requirements = [{ id: 'api', text: 'Write api.txt', verified_by: [0] }];
+  plan.packages[1].non_goals = ['Keep $1 and {{hint}} literal'];
   plan.packages[1].scope.write = ['src/client/view.ts', 'docs/guide.md'];
   cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
   cpSync(
@@ -197,6 +198,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   );
   expect(context.carry_over).toEqual({ blocking: ledger.blocking, debt: ledger.debt });
   expect(context.tasks[0].requirements).toEqual(reviewed[0].requirements);
+  expect(context.tasks[0].non_goals).toEqual(reviewed[0].non_goals);
   expect(context.principles).toContain('### [FE]');
   expect(context.principles).not.toContain('### [BE]');
   expect(context.diff).toBe('/delta.patch');
@@ -209,6 +211,13 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
     readFileSync(prepareContext({ ...input, node: 'review-m2-r3' }), 'utf8')
   );
   expect(missing.carry_over).toBe('unknown');
+  const originalPlan = JSON.stringify(plan);
+  for (const non_goals of [undefined, []]) {
+    plan.packages[1].non_goals = non_goals;
+    writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
+    expect(roleContext(input).tasks[0]).not.toHaveProperty('non_goals');
+  }
+  writeFileSync(join(gen, 'plan.json'), originalPlan);
   const pointer = join(art, 'review-m2-r2.context.json');
   writeFileSync(pointer, JSON.stringify({ path }));
   const startReview = (extra: Record<string, string> = {}) =>

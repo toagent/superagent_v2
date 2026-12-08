@@ -54,6 +54,21 @@ test('owner contracts reject optional keys, types and optionality drift', () => 
 }, 30000);
 
 describe('loadPlan', () => {
+  test('non_goals accepts empty and bounded lists and rejects invalid entries', () => {
+    const read = (non_goals: unknown) => {
+      const { path, root } = setup(p => {
+        pkgs(p)[0].non_goals = non_goals;
+      });
+      return loadPlan(path, [root]).packages[0].non_goals;
+    };
+    expect(read(undefined)).toBeUndefined();
+    expect(read([])).toEqual([]);
+    const atLimit = ['keep {{hint}} and $1 literal', 'a', 'b', 'c', 'x'.repeat(200)];
+    expect(read(atLimit)).toEqual(atLimit);
+    for (const value of [[...atLimit, 'extra'], [''], [' \t'], ['x'.repeat(201)], [0], null])
+      expect(() => read(value)).toThrow('/packages/0/non_goals');
+  });
+
   test('accepts Gemini console and rejects an unknown console', () => {
     const gemini = setup(p => {
       p.console = 'gemini';
