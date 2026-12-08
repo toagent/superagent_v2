@@ -22,6 +22,9 @@ const { gitRoot } = require('../hooks/heartbeat-panel.cjs') as {
   gitRoot: (cwd: string) => string | null;
 };
 
+export const HEARTBEAT_TTL_MS = 3_600_000;
+export const HEARTBEAT_TTL_S = HEARTBEAT_TTL_MS / 1000;
+
 export interface CommanderActivity {
   client: Launcher['client'];
   session_id: string;
@@ -40,6 +43,7 @@ export function commanderActivity(root: string, now: number): CommanderActivity[
   const rows: CommanderActivity[] = [];
   for (const beat of readLive(join(root, 'live'), now, true)) {
     const { client, session_id, cwd, host: source, pid, pid_start, at, event } = beat;
+    const ageMs = now - Date.parse(at);
     if (
       beat.role !== 'commander' ||
       !isAgentClient(client) ||
@@ -51,7 +55,8 @@ export function commanderActivity(root: string, now: number): CommanderActivity[
       !Number.isSafeInteger(pid) ||
       pid <= 1 ||
       !pid_start ||
-      !Number.isFinite(Date.parse(at))
+      !Number.isFinite(ageMs) ||
+      ageMs > HEARTBEAT_TTL_MS
     )
       continue;
     if (!starts.has(pid)) starts.set(pid, inspectProcess(pid).start);

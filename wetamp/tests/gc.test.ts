@@ -38,7 +38,6 @@ import {
   collectPlans,
   collectSuperviseLocks,
   gc as collect,
-  LIVE_RETENTION_MS,
 } from '../src/gc';
 import { fixturePlan, gitRepo, tmp } from './helpers';
 
@@ -119,8 +118,9 @@ test('live gc removes only old dead process heartbeats and dry-run preserves can
   const root = tmp(),
     live = join(root, 'live'),
     processStart = inspectProcess(process.pid).start,
-    old = new Date(Date.now() - LIVE_RETENTION_MS - 1).toISOString(),
-    fresh = new Date().toISOString();
+    now = Date.now(),
+    old = new Date(now - 3_600_001).toISOString(),
+    fresh = new Date(now - 3_600_000).toISOString();
   process.env.SUPERAGENT_HOME = root;
   mkdirSync(live, { recursive: true });
   // prettier-ignore
@@ -129,12 +129,19 @@ test('live gc removes only old dead process heartbeats and dry-run preserves can
   record('fresh-dead', 99999999, 'gone', fresh);
   record('old-live', process.pid, processStart!, old);
   record('old-reused', process.pid, 'prior-lifetime', old);
+  record('unknown-start', process.pid, '', old);
+  using clock = spyOn(Date, 'now').mockReturnValue(now);
   // prettier-ignore
   expect(gc(true).filter(e => e.object === 'live').map(e => e.run_id).sort()).toEqual(['old-dead.json', 'old-reused.json']);
-  expect(readdirSync(live)).toHaveLength(4);
+  expect(readdirSync(live)).toHaveLength(5);
   // prettier-ignore
   expect(gc().filter(e => e.object === 'live').map(e => e.action)).toEqual(['removed', 'removed']);
-  expect(readdirSync(live).sort()).toEqual(['fresh-dead.json', 'old-live.json']);
+  expect(readdirSync(live).sort()).toEqual([
+    'fresh-dead.json',
+    'old-live.json',
+    'unknown-start.json',
+  ]);
+  expect(clock).toHaveBeenCalled();
 });
 interface GitCall {
   command: string[];

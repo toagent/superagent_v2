@@ -118,6 +118,12 @@ test('问题置顶、验收流水线与 quota 状态栏', () => {
   expect(output.split('\n').find(line => line.includes('任务1'))).toContain('run-1');
   expect(output.trimEnd().split('\n').at(-1)).toContain('额度：Claude 今日 $1.23');
   expect(frame(heartbeat([]), 100, 20).trimEnd().split('\n').at(-1)).toContain('额度：未配置');
+  value.at = new Date(now - 3_481_000).toISOString();
+  const expired = frame(value, 100, 40);
+  expect(expired).toContain('等待 0');
+  expect(expired).not.toContain('等待裁决');
+  expect(expired).not.toContain('空转');
+  expect(expired.slice(expired.indexOf('进行中'))).toContain('任务1');
 });
 
 test('标题与状态栏按巡检时间显示新鲜度，tick 缺失时回退心跳时间', () => {

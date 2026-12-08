@@ -37,7 +37,7 @@ function fixture() {
   return {
     repo,
     clientRecord,
-    activity: () => commanderActivity(root, Date.now()),
+    activity: (now = Date.now()) => commanderActivity(root, now),
     event: (session_id: string, hook_event_name: string, tool_name?: string) => {
       // prettier-ignore
       beat('agy', {
@@ -101,9 +101,18 @@ test('连续调用前事件刷新最新工具，空事件保留它并且不存�
 });
 
 test('Stop 保留最近工具并标记回合结束，下一次请求恢复进行中', () => {
-  const f = fixture();
-  f.clientRecord(ids[0]);
-  expect(f.activity()[0]?.tool).toBeNull();
+  const f = fixture(),
+    now = Date.now(),
+    file = f.clientRecord(ids[0], 'agy', { at: new Date(now - 3_600_000).toISOString() });
+  const activity = f.activity(now);
+  expect(activity).toHaveLength(1);
+  expect(f.activity(now + 1)).toEqual([]);
+  expect(
+    panelModel(undefined, undefined, now + 1, undefined, undefined, undefined, activity)
+      .commanderActivity
+  ).toEqual([]);
+  expect(JSON.parse(readFileSync(file, 'utf8')).session_id).toBe(ids[0]);
+  expect(activity[0]?.tool).toBeNull();
   f.event(ids[0], 'PostToolUse', 'read_file');
   f.event(ids[0], 'Stop');
   const text = () =>

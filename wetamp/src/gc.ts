@@ -31,6 +31,7 @@ import { inspectProcess } from './launcher';
 import { alive, parseJobRecord } from './jobs';
 import { createRequire } from 'node:module';
 import { containsDelivery } from './reclaim';
+import { HEARTBEAT_TTL_MS } from './heartbeat';
 export interface ScratchAction {
   path: string;
   action: 'removed' | 'skipped' | 'would_remove';
@@ -104,7 +105,6 @@ export interface GcAction {
   record_error?: string;
 }
 
-export const LIVE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const JOB_RETENTION_MS = 14 * 24 * 60 * 60_000;
 function collectJobs(dryRun: boolean, now = Date.now()): GcAction[] {
   const dir = join(home().sa, 'jobs'),
@@ -223,11 +223,12 @@ function collectLive(dryRun: boolean, now = Date.now()): GcAction[] {
       if (!before.isFile()) return [];
       const record = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
       const at = typeof record.at === 'string' ? Date.parse(record.at) : NaN;
-      if (!Number.isFinite(at) || now - at <= LIVE_RETENTION_MS) return [];
+      if (!Number.isFinite(at) || now - at <= HEARTBEAT_TTL_MS) return [];
       if (
         record.host !== hostname() ||
         typeof record.pid !== 'number' ||
-        typeof record.pid_start !== 'string'
+        typeof record.pid_start !== 'string' ||
+        !record.pid_start
       )
         return [];
       let process = processes.get(record.pid);
@@ -244,7 +245,7 @@ function collectLive(dryRun: boolean, now = Date.now()): GcAction[] {
         run_id: name,
         object: 'live',
         action: dryRun ? 'would_remove' : 'removed',
-        reason: 'dead process heartbeat older than 7 days',
+        reason: 'dead process heartbeat older than 1 hour',
         path,
         at: new Date(at).toISOString(),
       };

@@ -1,7 +1,8 @@
 import { engineDateTime } from './config';
 import { isAbsolute, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
-import { tickHealth, type CommanderActivity, type Heartbeat, type TickRecord } from './heartbeat';
+import { HEARTBEAT_TTL_MS, HEARTBEAT_TTL_S, tickHealth } from './heartbeat';
+import type { CommanderActivity, Heartbeat, TickRecord } from './heartbeat';
 import { stageKind, type StageKind } from './board/cockpit';
 import type { Progress } from './board/eta';
 
@@ -126,6 +127,10 @@ export function panelModel(
   ntfyPaused?: PanelModel['ntfyPaused'],
   activity: CommanderActivity[] = []
 ): PanelModel {
+  const heartbeatAt = heartbeat?.at ?? new Date(now).toISOString();
+  const drift = driftAt(heartbeatAt, now);
+  const expired = (seconds: number | null | undefined): boolean =>
+    (seconds ?? 0) + drift > HEARTBEAT_TTL_S;
   const selected = heartbeat?.marshals.filter(filter) ?? [];
   const grouped = new Map<string, { marshal: Marshal; items: Marshal['running'] }>();
   for (const marshal of selected)
@@ -157,6 +162,7 @@ export function panelModel(
   // prettier-ignore
   const heavyQueue = (heartbeat?.heavy_queue ?? []).filter(item => selected.some(marshal => marshal.cwd === item.cwd || marshal.running.some(run => run.id === item.run))).map(item => { const holders = item.holders ?? (item.holder ? [item.holder] : []); return { command: item.command, queued_s: Math.max(0, Math.floor((now - Date.parse(item.queued_at)) / 1000)), holders: holders.map(holder => ({ command: holder.command, running_s: Math.max(0, Math.floor((now - Date.parse(holder.started_at)) / 1000)) })), ...(holders[0] ? { holder: { command: holders[0].command, running_s: Math.max(0, Math.floor((now - Date.parse(holders[0].started_at)) / 1000)) } } : {}) }; });
   const attention: PanelAttention[] = [];
+  let waiting = 0;
   for (const marshal of selected) {
     for (const item of marshal.running)
       if (
@@ -165,11 +171,14 @@ export function panelModel(
         (['idle', 'stalled'].includes(item.general.state) ||
           (item.general.state === 'working' && item.general.spinning))
       ) {
+        if (expired(item.general.idle_s)) continue;
         const run = byRun.get(`${marshal.project}\0${item.id}`);
         if (!run) continue;
         attention.push({ id: item.id, project: marshal.project, text: item.title, run });
       }
-    for (const wait of marshal.waiting)
+    for (const wait of marshal.waiting) {
+      if (expired(wait.waited_s)) continue;
+      waiting++;
       attention.push({
         id: wait.id,
         project: marshal.project,
@@ -177,19 +186,22 @@ export function panelModel(
         waited_s: wait.waited_s,
         ...(wait.next ? { next: wait.next } : {}),
       });
+    }
   }
   return {
-    heartbeatAt: heartbeat?.at ?? new Date(now).toISOString(),
+    heartbeatAt,
     checkedAt: tick?.at ?? heartbeat?.at ?? new Date(now).toISOString(),
     health: tickHealth(tick, now),
     projects: selected.map(item => item.project).join('、') || scopeLabel,
-    commanderActivity: activity.filter(row => filter({ ...row, owner: 'unknown' })),
+    commanderActivity: activity.filter(
+      row => now - Date.parse(row.at) <= HEARTBEAT_TTL_MS && filter({ ...row, owner: 'unknown' })
+    ),
     attention,
     runs,
     heavyQueue,
     stats: {
       running: runs.length,
-      waiting: selected.reduce((sum, item) => sum + item.waiting.length, 0),
+      waiting,
       reclaimPending: heartbeat?.reclaim_pending ?? 0,
       legacy: heartbeat?.legacy ?? 0,
     },
@@ -197,8 +209,8 @@ export function panelModel(
   };
 }
 
-const driftAt = (model: PanelModel, now: number): number =>
-  Math.max(0, Math.floor((now - Date.parse(model.heartbeatAt)) / 1000));
+const driftAt = (at: string, now: number): number =>
+  Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
 
 /*
  * Keep the text projection byte-compatible: scripts consume it while the TTY view uses the
@@ -216,7 +228,7 @@ export function renderPanel(
 ): string {
   const model = panelModel(heartbeat, tick, now, filter, scopeLabel, undefined, activity),
     commanderLines = model.commanderActivity.map(row => commanderActivityLabel(row, now)),
-    drift = driftAt(model, now),
+    drift = driftAt(model.heartbeatAt, now),
     checkedAge = Math.max(0, Math.floor((now - Date.parse(model.checkedAt)) / 1000)),
     health = !model.health.alive
       ? '巡检可能停了'

@@ -153,3 +153,21 @@ test('panelModel 集中结构化统计、阶段键与原始时长', () => {
   expect(model.checkedAt).toBe(tick().at);
   expect(panelModel(value, undefined, now).checkedAt).toBe(value.at);
 });
+
+test('等待和空转告警随快照漂移过期，任务与原始快照保留', () => {
+  const value = heartbeat();
+  value.marshals[0]!.running[0]!.general!.idle_s = 1800;
+  for (const [drift, count] of [
+    [1740, 1],
+    [1800, 1],
+    [1801, 0],
+  ] as const) {
+    const model = panelModel(value, tick(), now + drift * 1000);
+    expect(model.attention).toHaveLength(count * 2);
+    expect(model.stats.waiting).toBe(count);
+    expect(model.runs).toHaveLength(1);
+  }
+  expect(value.marshals[0]!.waiting).toHaveLength(1);
+  Reflect.deleteProperty(value.marshals[0]!.waiting[0]!, 'waited_s');
+  expect(panelModel(value, tick(), now + 3_600_000).stats.waiting).toBe(1);
+});
