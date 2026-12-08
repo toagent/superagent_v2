@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { getAgentProvider, providerRegistry } from '../../packages/providers/src/index';
 import { registerBuiltinProviders } from '../../packages/providers/src/in-process';
@@ -14,6 +15,7 @@ import { workflowRunSchema } from '../../packages/workflows/src/schemas/workflow
 import * as archonModule from '../src/archon';
 import * as coordination from '../src/coord';
 import { ledgerPath, loadLedger, main, type Ledger } from '../src/cli';
+import { inspectProcess } from '../src/launcher';
 import { fixtureArchon } from './fixtures/archon-stub';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import type { RunView } from '../src/archon';
@@ -47,6 +49,7 @@ function setup(
   });
   const oldPath = fixturePlan(root, repo),
     old = JSON.parse(readFileSync(oldPath, 'utf8')) as Plan;
+  old.console = 'claude';
   old.packages = [old.packages[0]];
   const next = structuredClone(old),
     state: { status: RunView['status']; repo: string } = { status: 'failed', repo };
@@ -72,6 +75,9 @@ function setup(
     // prettier-ignore
     adoptions: [{ at: '', from: 'r1', to: 'old-engine', engine_from: null, engine_to: '', reason: 'plan_replacement', packages: { core: { elapsed_ms: 20_000, failed_rounds: 1, first_failure: { node: 'code-core', reason: 'first', at: '', evidence: 'first.json' } } } }],
   };
+  const pid = process.pid;
+  const who = { client: 'agy', host: hostname(), pid, pid_start: inspectProcess(pid).start };
+  spies.push(spyOn(coordination, 'caller').mockReturnValue(who));
   ledger.controller = coordination
     .coord()
     .claim(coordination.runScope(ledger), coordination.caller()).controller;
@@ -204,5 +210,9 @@ test('run --adopt launches with the fresh policy and inherited AI profile', asyn
 test('run --adopt stops before dispatch if the generated policy is missing', () => {
   const s = setup(undefined, dir => unlinkSync(join(dir, 'policy.json')));
   expect(main(['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'])).toBe(1);
+  const failures = join(s.home, 'launch-failures');
+  const [failure] = readdirSync(failures);
+  const { reason } = JSON.parse(readFileSync(join(failures, failure), 'utf8'));
+  expect(reason).toMatch(/^承接启动缺少策略文件：.*\/policy\.json$/);
   expect(s.calls.some(call => call.startsWith('workflow run'))).toBe(false);
 });
