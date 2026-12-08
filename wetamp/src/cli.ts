@@ -1496,8 +1496,14 @@ function startRun(planPath: string, a: Args): number {
           '--cwd',
           plan.repo,
         ];
-        if (adopted) args.push('--adopt', adopted.run.id, '--detach');
-        else
+        if (adopted) {
+          const policyPath = join(gen.dir, 'policy.json');
+          if (!existsSync(policyPath)) throw new Error(`承接启动缺少策略文件：${policyPath}`);
+          // 保留祖先的 AI 快照，承接配置只传递新生成的策略路径。
+          const config = join(gen.dir, '.archon.adopt-config.yaml');
+          writeFileSync(config, Bun.YAML.stringify({ env: { SA_POLICY_PATH: policyPath } }));
+          args.push('--adopt', adopted.run.id, '--config', config, '--detach');
+        } else
           args.push(
             '--branch',
             branch,
