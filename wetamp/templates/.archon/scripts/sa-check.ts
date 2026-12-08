@@ -1644,7 +1644,8 @@ async function acceptOnce(
   const scopeAutoApproved =
     pendingScope.length > 0 &&
     autoApproveScope(pendingScope, policy(), await scopeConflicts(pendingScope, p));
-  const scopeDecisionRequest = scope.out_of_scope.length > 0 && onlyScopeDecision(coder);
+  const scopeDecisionRequest =
+    pendingScope.length > 0 && !scopeAutoApproved && onlyScopeDecision(coder);
   const result = {
     ...disposition(
       scopeDecisionRequest ? '' : coder,
@@ -2461,8 +2462,7 @@ export function deliveryDecision(input: {
   const adjudication =
     coder?.status !== 'done' &&
     ['scope_violation', 'plan_invalid'].includes(coder?.error_class ?? '') &&
-    report.reason === 'coder_needs' &&
-    !onlyScopeDecision(input.selfReport ?? '');
+    report.reason === 'coder_needs';
   const audit = {
     ...(coder && (report.reason || report.errorClassIgnored)
       ? { self_report_conflict: true as const }

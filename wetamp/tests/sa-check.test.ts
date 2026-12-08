@@ -5165,6 +5165,11 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     write(['src/a.ts']);
     const scopeCoder = JSON.stringify({ status: 'blocked', error_class: 'scope_violation', needs: [{ cap: 'scope_decision' }] });
     expect(go('G0', { coder: scopeCoder })).toMatchObject({
+      disposition: 'fail',
+      reason: 'coder_needs',
+      scope_auto_approved: ['src/b.md'],
+    });
+    expect(go('G0', { coder: JSON.stringify({ status: 'done', error_class: null, needs: [] }) })).toMatchObject({
       risk: 'G1',
       out_of_scope: ['src/b.md'],
       disposition: 'advance',
@@ -5516,47 +5521,65 @@ test('ROOT_ACCEPT malformed plan is an engine fault with original evidence and n
   expect(r.err).not.toContain('at plan (');
 });
 
-test.each(['scope_violation', 'plan_invalid'])(
-  'pure scope decision %s follows the scope mechanism',
-  error_class => {
+test.each(['historical approval', 'no outside files'])(
+  'pure scope decision with %s preserves cross-repo needs',
+  scenario => {
     const root = tmp(),
       repo = gitRepo(root),
-      base = sh('git rev-parse HEAD', repo).trim();
-    writeFileSync(join(repo, 'outside.ts'), 'candidate');
-    sh('git add outside.ts && git -c user.name=t -c user.email=t@l commit -qm outside', repo);
+      base = sh('git rev-parse HEAD', repo).trim(),
+      outside = scenario === 'historical approval',
+      file = 'outside-policy.ts';
+    writeFileSync(join(repo, file), 'candidate');
+    sh(`git add ${file} && git -c user.name=t -c user.email=t@l commit -qm candidate`, repo);
     const needs = [
       { cap: 'scope_decision', why: '401 vs required 403', minimal_ask: 'resolve contract' },
     ];
     const coder = JSON.stringify({
       status: 'blocked',
-      error_class,
+      error_class: outside ? 'scope_violation' : 'plan_invalid',
       needs,
       blockers: ['contract conflict'],
     });
     const plan = planFile(root, 'true');
     const value = JSON.parse(readFileSync(plan, 'utf8'));
-    value.packages[0].scope = { write: ['src/'] };
+    value.packages[0].scope = { write: [outside ? 'src/' : file] };
     writeFileSync(plan, JSON.stringify(value));
     const inputs = { plan, pkgs: 'a', coder, base, risk: 'G1' };
-    const verify = runScript(repo, { ...inputs, kind: 'accept', tag: 'verify-a' });
-    expect(verify.code).toBe(0);
-    expect(verify.out).toMatchObject({
-      disposition: 'advance',
-      reason: null,
-      out_of_scope: ['outside.ts'],
-      scope_auto_approved: ['outside.ts'],
-    });
+    const verify = () => runScript(repo, { ...inputs, kind: 'accept', tag: 'verify-a' });
+    if (outside) {
+      const held = verify();
+      expect(held.code).toBe(1);
+      expect(held.out).toMatchObject({ reason: 'scope_approval', out_of_scope: [file] });
+      const { scope_blobs: blobs } = held.out as { scope_blobs: Record<string, string> };
+      mkdirSync(join(root, 'approvals'));
+      writeFileSync(
+        join(root, 'approvals/human-scope-a.json'),
+        JSON.stringify({ files: [file], blobs })
+      );
+    }
+    const result = verify();
+    const expected = {
+      disposition: 'fail',
+      reason: 'coder_needs',
+      out_of_scope: outside ? [file] : [],
+      decision: { kind: 'block', needs, blockers: ['contract conflict'] },
+    };
+    expect(result.out).toMatchObject(expected);
+    expect(result.code).toBe(1);
+    expect(result.out).not.toHaveProperty('scope_blobs');
+    expect(result.out).not.toHaveProperty('error_class_ignored');
+    expect(JSON.parse(readFileSync(join(result.art, 'verify-a.json'), 'utf8'))).toMatchObject(
+      expected
+    );
     const settled = runScript(repo, {
       ...inputs,
       kind: 'settle',
       tag: 'settle-a',
-      first: JSON.stringify(verify.out),
+      first: 'repair',
       repaired: coder,
     });
-    expect(settled.code).toBe(0);
-    expect(
-      decide({ selfReport: coder, rechecks: [verify.out as Accept], risk: 'G1' })
-    ).toMatchObject({ verdict: 'pass', reason: null });
+    expect(settled.out).toMatchObject(expected);
+    expect(settled.code).toBe(1);
   }
 );
 

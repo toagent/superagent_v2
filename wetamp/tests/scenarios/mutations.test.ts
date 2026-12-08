@@ -119,8 +119,8 @@ const mutations: Mutation[] = [
     from: "return !!needs?.length && needs.every(need => need.cap === 'scope_decision');",
     to: 'return false;',
     test: 'tests/sa-check.test.ts',
-    name: 'pure scope decision scope_violation follows the scope mechanism',
-    expectedError: 'Received: 1',
+    name: 'pure scope decision with historical approval',
+    expectedError: '"reason": "coder_needs"',
   },
   {
     file: 'templates/.archon/scripts/sa-check.ts',
