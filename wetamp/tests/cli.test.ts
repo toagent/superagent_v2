@@ -400,6 +400,7 @@ test('plan precheck blocking ignores lint override', () => {
 // prettier-ignore
 test('recent matching coded run requires adopt unless fresh is explicit', () => {
   const s = stub([run('failed')]), repo = gitRepo(s.root);
+  fixtureSpies.push(spyOn(relay, 'relayQuota').mockReturnValue({}));
   process.env.SUPERAGENT_WRITE_ROOTS = s.root;
   writeFileSync(join(repo, 'base'), 'base');
   sh('git add base && git -c user.name=t -c user.email=t@l commit -qm base', repo);

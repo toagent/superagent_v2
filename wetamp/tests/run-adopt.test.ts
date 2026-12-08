@@ -1,6 +1,16 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { getAgentProvider, providerRegistry } from '../../packages/providers/src/index';
+import { registerBuiltinProviders } from '../../packages/providers/src/in-process';
+import {
+  loadWorkflowRunConfigFile,
+  sealWorkflowRunConfig,
+  unsealWorkflowRunConfig,
+} from '../../packages/core/src/config/run-config';
+import { prepareRunAiConfiguration } from '@archon/workflows/run-preflight';
+import { makeTestResolvedWorkflow } from '@archon/workflows/test-utils';
+import { workflowRunSchema } from '../../packages/workflows/src/schemas/workflow-run';
 import * as archonModule from '../src/archon';
 import * as coordination from '../src/coord';
 import { ledgerPath, loadLedger, main, type Ledger } from '../src/cli';
@@ -17,7 +27,8 @@ afterEach(() => {
 });
 
 function setup(
-  change: (next: Plan, state: { status: RunView['status']; repo: string }) => void = () => {}
+  change: (next: Plan, state: { status: RunView['status']; repo: string }) => void = () => {},
+  beforeValidate?: (dir: string) => void
 ) {
   const root = tmp(),
     repo = gitRepo(root),
@@ -31,6 +42,7 @@ function setup(
     ARCHON_HOME: join(home, 'archon'),
     SUPERAGENT_WRITE_ROOTS: root,
     SUPERAGENT_MEMORY: 'off',
+    SUPERAGENT_RELAY_QUOTA: 'off',
     GIT_CONFIG_GLOBAL: '/dev/null',
   });
   const oldPath = fixturePlan(root, repo),
@@ -83,6 +95,7 @@ function setup(
     spyOn(coordination, 'cleanEngine').mockReturnValue('a'.repeat(40)),
     spyOn(archonModule, 'archon').mockImplementation(args => {
       calls.push(args.join(' '));
+      if (args[0] === 'validate') beforeValidate?.(args[args.indexOf('--cwd') + 1]);
       return fixtureArchon(stub, args);
     })
   );
@@ -103,12 +116,12 @@ test('run --adopt rejects nonterminal, package, milestone, and cross-repo mismat
   }
 });
 
-test('run --adopt launches on the old branch with fresh plan and structured handoff', () => {
+test('run --adopt launches with the fresh policy and inherited AI profile', async () => {
   const s = setup();
   expect(main(['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'])).toBe(0);
   const call = s.calls.find(value => value.startsWith('workflow run')) ?? '';
   expect(call).toContain(' --adopt old-engine ');
-  expect(call).not.toMatch(/ --(?:branch|from|config) /);
+  expect(call).not.toMatch(/ --(?:branch|from) /);
   const id = readdirSync(join(s.home, 'runs'))
     .map(file => file.slice(0, -5))
     .find(value => value !== 'old-sa');
@@ -125,4 +138,71 @@ test('run --adopt launches on the old branch with fresh plan and structured hand
       first_failure: { node: 'code-core', reason: 'first' } } },
   });
   expect(readFileSync(join(ledger.gen_dir, 'hints/core.md'), 'utf8')).toContain('"changed_files"');
+  const configPath = join(ledger.gen_dir, '.archon.adopt-config.yaml');
+  expect(call).toContain(` --config ${configPath} `);
+  const env = { SA_POLICY_PATH: join(ledger.gen_dir, 'policy.json') };
+  expect(Bun.YAML.parse(readFileSync(configPath, 'utf8'))).toEqual({ env });
+  expect(sh('git check-ignore .archon.adopt-config.yaml', ledger.gen_dir).trim()).toBe(
+    '.archon.adopt-config.yaml'
+  );
+  registerBuiltinProviders();
+  process.env.TOKEN_ENCRYPTION_KEY = crypto.randomUUID().replaceAll('-', '').repeat(2);
+  const workflow = makeTestResolvedWorkflow({ name: 'adopt' });
+  let assistant: 'claude' | 'codex' = 'claude';
+  const deps = {
+    providers: providerRegistry,
+    getAgentProvider,
+    loadConfig: async () => ({
+      assistant,
+      assistants: { claude: { model: 'sonnet' }, codex: { model: 'gpt-5' } },
+      commands: {},
+      envVars: { SA_POLICY_PATH: '' },
+    }),
+    store: { getCodebaseEnvVars: async () => ({}) },
+    sealRunConfig: sealWorkflowRunConfig,
+    unsealRunConfig: unsealWorkflowRunConfig,
+  };
+  const prior = await prepareRunAiConfiguration(deps, workflow, ledger.repo);
+  assistant = 'codex';
+  const run = (metadata: Record<string, unknown>) =>
+    workflowRunSchema.parse({
+      id: 'fixture',
+      workflow_name: workflow.name,
+      status: 'failed',
+      started_at: new Date(),
+      user_message: '',
+      metadata,
+      origin: null,
+      conversation_id: null,
+      parent_conversation_id: null,
+      codebase_id: null,
+      outcome: null,
+      completed_at: null,
+      last_activity_at: null,
+      working_path: null,
+      user_id: null,
+      parent_run_id: null,
+      adopted_from_run_id: null,
+      output_root: null,
+      checkout_baseline: null,
+    });
+  const adopted = await prepareRunAiConfiguration(deps, workflow, ledger.repo, {
+    aiConfigurationRun: run({ ai_configuration: prior.aiConfigurationSnapshot }),
+    runConfig: await loadWorkflowRunConfigFile(configPath),
+  });
+  expect(adopted.aiConfigurationSnapshot).toEqual(prior.aiConfigurationSnapshot);
+  expect(adopted.config.envVars).toEqual(env);
+  const resumed = await prepareRunAiConfiguration(deps, workflow, ledger.repo, {
+    continuationRun: run({
+      ai_configuration: adopted.aiConfigurationSnapshot,
+      run_config: adopted.runConfigMetadata,
+    }),
+  });
+  expect(resumed.config.envVars).toEqual(env);
+});
+
+test('run --adopt stops before dispatch if the generated policy is missing', () => {
+  const s = setup(undefined, dir => unlinkSync(join(dir, 'policy.json')));
+  expect(main(['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'])).toBe(1);
+  expect(s.calls.some(call => call.startsWith('workflow run'))).toBe(false);
 });
