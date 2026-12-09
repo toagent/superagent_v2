@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runSnapshotProbe } from '../src/engine';
 import {
   judgeProbe,
   runProbe,
@@ -88,6 +89,29 @@ test('probe parses quick and wait JSON only from stdout', () => {
   expect(JSON.parse(readFileSync(evidence.evidence_path, 'utf8'))).not.toHaveProperty('attempts');
 });
 
+test('snapshot probe suppresses agy and Orca session variables from dotenv', () => {
+  const root = tmp();
+  const snapshot = join(root, 'snapshot');
+  const wetamp = join(snapshot, 'wetamp');
+  const scratch = join(root, 'scratch');
+  const session = [
+    'ANTIGRAVITY_CONVERSATION_ID=fixture-conversation',
+    'ORCA_STRUCTURED_SESSION=1',
+    'ORCA_AGENT_SESSION_ID=fixture-orca-session',
+  ];
+  mkdirSync(join(wetamp, 'src'), { recursive: true });
+  writeFileSync(join(wetamp, '.env'), session.join('\n') + '\n');
+  writeFileSync(
+    join(wetamp, 'src', 'cli.ts'),
+    `for (const key of ${JSON.stringify(session.map(entry => entry.split('=')[0]))}) {
+  if (process.env[key] !== '') throw new Error('expected empty probe environment variable: ' + key);
+}
+console.log(JSON.stringify({ ok: true, level: 'G1', duration_ms: 0, evidence_path: 'fixture' }));`
+  );
+  expect(runSnapshotProbe(snapshot, scratch)).toMatchObject({ ok: true });
+  expect(readdirSync(scratch)).toEqual([]);
+});
+
 test('probe failure preserves redacted stdout and stderr tails', () => {
   const evidence = fakeProbe(true),
     saved = JSON.parse(readFileSync(evidence.evidence_path, 'utf8')) as {
@@ -156,6 +180,7 @@ test('scope probe abandons after reading held run evidence and records cleanup f
     writeFileSync(attempts, JSON.stringify([{ id: '1', node: 'code-quick', provider: 'codex', model: 'test', status: 'completed' }]));
     writeFileSync(shim, `#!/bin/sh
 printf '%s\\n' "$1" >> '${trace}'
+[ "\${ANTIGRAVITY_CONVERSATION_ID-unset}\${ORCA_STRUCTURED_SESSION-unset}\${ORCA_AGENT_SESSION_ID-unset}" = "" ] || exit 94
 case "$1" in
 quick) echo '${JSON.stringify({ run_id: runId })}' ;;
 wait) echo '${JSON.stringify({ run_id: runId, state, delivery_state: 'not_reached', evidence: art })}'; exit 3 ;;
