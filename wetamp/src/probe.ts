@@ -223,6 +223,9 @@ function* probe(
 
   const env = {
     ...process.env,
+    ANTIGRAVITY_CONVERSATION_ID: '',
+    ORCA_STRUCTURED_SESSION: '',
+    ORCA_AGENT_SESSION_ID: '',
     SUPERAGENT_HOME: canonicalSa,
     ARCHON_HOME: canonicalArchon,
     SUPERAGENT_WRITE_ROOTS: root,

@@ -35,6 +35,11 @@ const fakeProbe = (missingRunId = false): ReturnType<typeof runProbe> => {
   writeFileSync(
     permission,
     `import { isWithinWriteRoots } from ${JSON.stringify(join(import.meta.dir, '../src/plan.ts'))};
+const { agyConversationId } = require(${JSON.stringify(join(import.meta.dir, '../hooks/identity.cjs'))});
+for (const key of ['ANTIGRAVITY_CONVERSATION_ID', 'ORCA_STRUCTURED_SESSION', 'ORCA_AGENT_SESSION_ID']) {
+  if (process.env[key] !== '') throw new Error('expected empty probe environment variable: ' + key);
+}
+if (agyConversationId(process.env) !== undefined) throw new Error('unexpected agy conversation');
 require(${JSON.stringify(join(import.meta.dir, '../hooks/scratch.cjs'))}).LEGACY_ROOT = ${JSON.stringify(join(root, 'legacy-scratch'))};
 if (!isWithinWriteRoots(process.cwd()) || isWithinWriteRoots(process.env.SUPERAGENT_HOME!))
   process.exit(93);`
@@ -43,8 +48,8 @@ if (!isWithinWriteRoots(process.cwd()) || isWithinWriteRoots(process.env.SUPERAG
   writeFileSync(
     shim,
     `#!/bin/sh
+"${process.execPath}" "${permission}" || exit $?
 if [ "$1" = quick ]; then
-  "${process.execPath}" "${permission}" || exit $?
   printf '%s\n' '{"event":"started"}' '${missingRunId ? '{"ok":true}' : '{"run_id":"run-1"}'}'
   printf '%s\n' '{"code":"superagent.disk_observed","token":"raw-secret"}' >&2
   ${missingRunId ? ':' : `mkdir -p "$SUPERAGENT_HOME/runs"; printf '%s\n' '${JSON.stringify({ run_id: 'run-1', engine_commit: Bun.spawnSync(['git', '-C', snapshot, 'rev-parse', 'HEAD']).stdout.toString().trim(), engine_snapshot: snapshot })}' > "$SUPERAGENT_HOME/runs/run-1.json"`}
@@ -56,6 +61,25 @@ else printf '%s\n' '{"run_id":"run-1","state":"completed","delivery_state":"publ
   process.env.ARCHON_HOME = join(root, 'sa', 'archon');
   return runProbe('G1', shim);
 };
+
+test('probe clears inherited agy and Orca session variables for quick and wait', () => {
+  const session = {
+    ANTIGRAVITY_CONVERSATION_ID: 'host-conversation',
+    ORCA_STRUCTURED_SESSION: '1',
+    ORCA_AGENT_SESSION_ID: 'host-orca-session',
+  };
+  const keys = [...Object.keys(session), 'SUPERAGENT_HOME', 'ARCHON_HOME'];
+  const previous = keys.map(key => [key, process.env[key]] as const);
+  try {
+    Object.assign(process.env, session);
+    expect(fakeProbe()).toMatchObject({ ok: true, run_id: 'run-1' });
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
 
 test('probe parses quick and wait JSON only from stdout', () => {
   const evidence = fakeProbe();

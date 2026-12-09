@@ -857,6 +857,9 @@ export function runSnapshotProbe(
       cwd: join(snapshot, 'wetamp'),
       env: {
         ...process.env,
+        ANTIGRAVITY_CONVERSATION_ID: '',
+        ORCA_STRUCTURED_SESSION: '',
+        ORCA_AGENT_SESSION_ID: '',
         SA_ENGINE_PROMOTER_TOKEN: '',
         DATABASE_URL: '',
         SUPERAGENT_HOME: join(scratch, 'sa'),
