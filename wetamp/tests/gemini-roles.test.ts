@@ -86,7 +86,7 @@ test('single:gemini pins a separate agy alias and generates fresh coder and repa
     const { layer } = await loadWorkflowRunConfigFile(config);
     expect(layer.aliases?.['@sa-agy-coder']).toMatchObject({
       provider: 'agy',
-      model: 'gemini-4-neon-%78high',
+      model: 'gemini-4-neon-xhigh',
     });
     expect(layer.aliases?.['@sa-coder']?.provider).toBe('codex');
     expect(layer.envVars?.SA_POLICY_PATH).toBe(join(generated, 'policy.json'));
@@ -140,7 +140,7 @@ test('plan draft switches vendors and publishes nothing on exhaustion', async ()
       expect([ok, existsSync(out)]).toEqual([Boolean(expected), Boolean(expected)]);
       expect(execution.at(-1)).toMatchObject(expected ? { provider: expected, status: 'completed' } : { provider: 'claude', status: 'failed' });
       const gemini = execution.filter(a => a.provider === 'gemini');
-      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-%68igh', 'gemini-4-neon-%78high', 'gemini-4-neon-%68igh'].slice(0, expected === 'gemini' ? 2 : 3));
+      expect(gemini.map(a => a.model)).toEqual(['gemini-4-carbon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-high'].slice(0, expected === 'gemini' ? 2 : 3));
       expect(gemini.map(a => a.status)).toEqual(expected === 'gemini' ? ['failed', 'completed'] : ['failed', 'failed', 'failed']);
       if (expected) expect(JSON.parse(readFileSync(out, 'utf8')).gemini_review).toBe(true);
       if (expected) {
@@ -184,9 +184,9 @@ test('plan draft CLI returns one JSON receipt when native fallback logs', async 
     }));
     const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect({ receipt: JSON.parse(stdout), exit }).toMatchObject({ exit: 0, receipt: { ok: true, path: out, execution: [
-      { provider: 'gemini', model: 'gemini-4-carbon-%68igh', status: 'failed', error: 'gateway HTTP 429' },
-      { provider: 'gemini', model: 'gemini-4-neon-%78high', status: 'failed', error: 'gateway HTTP 429' },
-      { provider: 'gemini', model: 'gemini-4-neon-%68igh', status: 'failed', error: 'gateway HTTP 429' },
+      { provider: 'gemini', model: 'gemini-4-carbon-high', status: 'failed', error: 'gateway HTTP 429' },
+      { provider: 'gemini', model: 'gemini-4-neon-xhigh', status: 'failed', error: 'gateway HTTP 429' },
+      { provider: 'gemini', model: 'gemini-4-neon-high', status: 'failed', error: 'gateway HTTP 429' },
       { provider: 'codex', model: 'gpt-6-astra', status: 'failed' },
       { provider: 'codex', model: 'gpt-6.2-sol', status: 'failed' },
       { provider: 'claude', model: 'claude-fable-5-2', status: 'completed' },

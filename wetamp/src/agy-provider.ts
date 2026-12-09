@@ -172,13 +172,21 @@ function agyResult(
       });
     const exhausted = errorStatus === 'RESOURCE_EXHAUSTED' || ACCOUNT_EXHAUSTED.test(detail);
     const refused = errorStatus === 'UNAVAILABLE' || GATEWAY_REFUSED.test(detail);
+    const rejectedBeforeSession =
+      !refused &&
+      model === undefined &&
+      body.conversation_id === '' &&
+      body.num_turns === 0 &&
+      errorSteps === 0;
     const classification: NonNullable<ResultChunk['failure']>['class'] = sawTool
       ? 'unknown'
       : exhausted
         ? 'quota_exhausted'
-        : unserved || (status === 'ERROR' && refused)
-          ? 'transient'
-          : 'unknown';
+        : rejectedBeforeSession
+          ? 'misconfigured'
+          : unserved || (status === 'ERROR' && refused)
+            ? 'transient'
+            : 'unknown';
     return {
       ...result,
       ...failure(
@@ -369,6 +377,7 @@ export async function* runAgy(
     if (invalid && !sawEvent) Object.assign(result, failure('unknown', 'agy 输出无效事件'));
     else if (
       abnormalExit &&
+      result.failure?.class !== 'misconfigured' &&
       (!terminal || terminal.status === 'SUCCESS' || (!sawTool && terminal.usage === undefined))
     ) {
       const prior = result.failure;
@@ -469,12 +478,23 @@ export function createAgyProvider(
     checkCredential: () => Promise.resolve({ state: 'not_checked', source: 'native' }),
     async *sendQuery(prompt, cwd, resume, options) {
       options?.abortSignal?.throwIfAborted();
-      const launch = agyLaunch(cwd, buildProviderSubprocessEnv(options), config);
+      const env = buildProviderSubprocessEnv(options);
+      const launch = agyLaunch(cwd, env, config);
       const model = options?.model;
+      const catalog = env.AGY_LLM_GATEWAY_MODELS?.trim();
+      const models = catalog
+        ? catalog
+            .split(',')
+            .map(id => id.trim())
+            .filter(Boolean)
+        : undefined;
       const problem =
         launch.problem ??
         (resume !== undefined || options?.execContext?.kind === 'container'
           ? 'agy 仅支持主机上的新会话'
+          : undefined) ??
+        (model?.trim() && models && !models.includes(model)
+          ? `agy 模型 ${model} 不在 AGY_LLM_GATEWAY_MODELS 目录中`
           : undefined);
       if (!launch.executable || problem || !model?.trim()) {
         yield failure('misconfigured', problem ?? 'agy 缺少模型标识');

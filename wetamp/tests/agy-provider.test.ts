@@ -24,7 +24,7 @@ import { loadPlan } from '../src/plan';
 import { fixturePlan, gitRepo, hookFixtureEnv, tmp } from './helpers';
 
 const fixtures = join(import.meta.dir, 'fixtures/agy');
-const model = 'gemini-4-neon-%78high';
+const model = 'gemini-4-neon-xhigh';
 test('agy 启动参数只允许默认 Agent', () => {
   expect(agyArgs(model)).not.toContain('--agent');
   for (const extra of [['--agent', 'custom'], ['--agent=custom'], ['--agent=']])
@@ -52,6 +52,7 @@ function fixture() {
     XDG_STATE_HOME: home,
     AGY_LLM_GATEWAY_URL: 'https://example.invalid',
     AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
+    AGY_LLM_GATEWAY_MODELS: '',
     FIXTURE_STREAM: output,
     FIXTURE_RUN: 'node-env',
     FIXTURE_EXIT: '0',
@@ -96,7 +97,7 @@ test('回放事件，校验工作目录、环境、原始模型标识和结构�
   const chunks = await collect(
     provider.sendQuery('检查', f.cwd, undefined, {
       model,
-      env: f.env,
+      env: { ...f.env, AGY_LLM_GATEWAY_MODELS: ` , ${model} , gemini-4-neon-high, ` },
       outputFormat: { type: 'json_schema', schema },
     })
   );
@@ -550,7 +551,11 @@ test('取消终止进程组内的子进程，预取消不启动', async () => {
   }
 });
 
-test('显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时禁止重放', async () => {
+test.each([
+  ['目录排除选中模型时不启动且不熔断', 'catalog'],
+  ['未配置目录且 CLI 未建会话时不熔断', 'no-session'],
+  ['显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时禁止重放', 'outage'],
+])('%s', async (_name, scenario) => {
   const f = fixture(),
     tiers = loadTiers(),
     repo = gitRepo(f.home);
@@ -581,7 +586,8 @@ test('显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时�
     'repo',
   ]);
   const prevArchon = process.env.ARCHON_HOME,
-    prevSa = process.env.SUPERAGENT_HOME;
+    prevSa = process.env.SUPERAGENT_HOME,
+    prevModels = process.env.AGY_LLM_GATEWAY_MODELS;
   process.env.ARCHON_HOME = f.home;
   process.env.SUPERAGENT_HOME = f.home;
   try {
@@ -596,16 +602,40 @@ test('显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时�
           yield { type: 'settled' };
         }
     );
-    const runNode = (stream: string, exit = '0') => {
+    const runNode = (stream: string, exit = '0', env: Record<string, string> = f.env) => {
       writeFileSync(f.output, stream);
       return collect(
         wrapped.sendQuery(pack, repo, undefined, {
           model,
           nodeConfig: { nodeId: `code-${plan.packages[0].id}` },
-          env: { ...f.env, SA_POLICY_PATH: policy, FIXTURE_EXIT: exit },
+          env: { ...env, SA_POLICY_PATH: policy, FIXTURE_EXIT: exit },
         })
       );
     };
+    if (scenario !== 'outage') {
+      const healthPath = join(f.home, 'agy-health.json');
+      const health = JSON.stringify({ state: 'up', probe_failures: 0, unserved_failures: 9 });
+      writeFileSync(healthPath, health);
+      const env: Record<string, string> = { ...f.env };
+      delete process.env.AGY_LLM_GATEWAY_MODELS;
+      if (scenario === 'catalog') env.AGY_LLM_GATEWAY_MODELS = ' , gemini-4-carbon-high, ';
+      else delete env.AGY_LLM_GATEWAY_MODELS;
+      const rejection = JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'ERROR',
+          conversation_id: '',
+          num_turns: 0,
+          usage: { input_tokens: 0, output_tokens: 0 },
+        },
+      });
+      const chunks = await runNode(rejection, '1', env);
+      expect(chunks.at(-2)).toMatchObject({ failure: { class: 'misconfigured' } });
+      expect(chunks.at(-1)).toEqual({ type: 'settled' });
+      expect(existsSync(join(f.home, 'args'))).toBe(scenario === 'no-session');
+      expect(readFileSync(healthPath, 'utf8')).toBe(health);
+      return;
+    }
     const toolStep =
       '{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"DONE"}}';
     const exhausted =
@@ -691,6 +721,8 @@ test('显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时�
     else process.env.ARCHON_HOME = prevArchon;
     if (prevSa === undefined) delete process.env.SUPERAGENT_HOME;
     else process.env.SUPERAGENT_HOME = prevSa;
+    if (prevModels === undefined) delete process.env.AGY_LLM_GATEWAY_MODELS;
+    else process.env.AGY_LLM_GATEWAY_MODELS = prevModels;
   }
 });
 

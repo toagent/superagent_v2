@@ -143,7 +143,7 @@
       "pools": {
         "claude": ["claude-opus-5-5", "claude-fable-5-2"],
         "chatgpt": ["gpt-6-astra", "gpt-6.2-sol"],
-        "gemini": ["gemini-4-carbon-%68igh", "gemini-4-neon-%78high", "gemini-4-neon-%68igh"]
+        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"]
       }
     },
     "strategist": {
@@ -152,31 +152,31 @@
       "pools": {
         "claude": ["claude-opus-5-5", "claude-fable-5-2"],
         "chatgpt": ["gpt-5.6-sol", "gpt-6-astra"],
-        "gemini": ["gemini-4-neon-%68igh", "gemini-4-carbon-%68igh", "gemini-4-neon-%78high"]
+        "gemini": ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-neon-xhigh"]
       }
     },
     "general": {
       "name": "将军",
-      "purpose": "编码：所有控制台默认首选 gpt-6.2-sol；single:gemini 首选 gemini-4-neon-%78high，single:claude 首选 claude-opus-5-5。",
+      "purpose": "编码：所有控制台默认首选 gpt-6.2-sol；single:gemini 首选 gemini-4-neon-xhigh，single:claude 首选 claude-opus-5-5。",
       "pools": {
         "chatgpt": ["gpt-6.2-sol", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-sol"],
         "claude": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
-        "gemini": ["gemini-4-neon-%78high", "gemini-4-neon-%68igh"]
+        "gemini": ["gemini-4-neon-xhigh", "gemini-4-neon-high"]
       }
     }
   },
   "routing": {
     "gemini": {
-      "code": ["gemini-4-neon-%78high", "gemini-4-neon-%68igh"],
-      "command": ["gemini-4-carbon-%68igh", "gemini-4-neon-%78high", "gemini-4-neon-%68igh"],
-      "review": ["gemini-4-neon-%68igh", "gemini-4-carbon-%68igh", "gemini-4-neon-%78high"]
+      "code": ["gemini-4-neon-xhigh", "gemini-4-neon-high"],
+      "command": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"],
+      "review": ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-neon-xhigh"]
     },
     "budget": { "claude_daily_usd": 3000, "claude_medium_usd": 2000, "codex_warning_usd": 500 },
     "commander": {
       "by_console": {
         "claude": ["claude-fable-5-2", "claude-opus-5-5"],
         "codex": ["gpt-6-astra", "gpt-6.2-sol"],
-        "gemini": ["gemini-4-carbon-%68igh", "gemini-4-neon-%78high", "gemini-4-neon-%68igh"]
+        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"]
       }
     },
     "coder": {
@@ -187,8 +187,8 @@
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
-        "gemini-4-neon-%78high",
-        "gemini-4-neon-%68igh"
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high"
       ]
     },
     "reviewer": {
