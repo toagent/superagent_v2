@@ -275,21 +275,53 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   expect(stale.exitCode).not.toBe(0);
   expect(stale.stderr.toString()).toContain('stale review refs');
   const completedGate = join(art, 'gate-m2-r2.json');
-  const resumeCompletedGate = (verdict: 'fix' | 'pass') => {
+  const resumeCompletedGate = (verdict: 'fix' | 'pass', publish = '') => {
     writeFileSync(completedGate, JSON.stringify({ verdict, reviewed_head: context.refs.head }));
     return startReview({
       INPUTS_COUNTER: join(gen, 'attempt'),
       INPUTS_GEN: gen,
       INPUTS_REVIEW: 'review-m2-r2',
       INPUTS_GATE: 'gate-m2-r2',
+      INPUTS_PUBLISH: publish,
     });
   };
   const fixed = resumeCompletedGate('fix');
   expect(fixed.exitCode, fixed.stderr.toString()).toBe(0);
   expect(fixed.stdout.toString().trim()).toBe('{"attempt":"0"}');
-  const passed = resumeCompletedGate('pass');
+  const publish = 'publish-m2.json';
+  const passed = resumeCompletedGate('pass', publish);
   expect(passed.exitCode).not.toBe(0);
   expect(passed.stderr.toString()).toContain('stale review refs');
+  const integrated = sh('git rev-parse HEAD', repo).trim();
+  sh('git -c user.name=t -c user.email=t@l commit --allow-empty -qm later', repo);
+  const receipt = { status: 'published', integrated };
+  for (const value of [receipt, { status: 'published', receipt }]) {
+    writeFileSync(join(art, publish), JSON.stringify(value));
+    const resumed = resumeCompletedGate('pass', publish);
+    expect(resumed.exitCode, resumed.stderr.toString()).toBe(0);
+  }
+  const fork = sh(
+    `git -c user.name=t -c user.email=t@l commit-tree HEAD^{tree} -p ${head} -m fork`,
+    repo
+  ).trim();
+  for (const value of [
+    null,
+    { ...receipt, integrated: 'HEAD' },
+    { ...receipt, integrated: fork },
+    { status: 'rejected', receipt },
+    { status: 'published', receipt: { ...receipt, status: 'rejected' } },
+  ]) {
+    writeFileSync(join(art, publish), JSON.stringify(value));
+    expect(resumeCompletedGate('pass', publish).stderr.toString()).toContain('stale review refs');
+  }
+  writeFileSync(join(art, publish), '');
+  expect(resumeCompletedGate('pass', publish).stderr.toString()).toContain('stale review refs');
+  const outside = join(gen, publish);
+  writeFileSync(outside, JSON.stringify(receipt));
+  symlinkSync(outside, join(art, 'publish-outside.json'));
+  expect(resumeCompletedGate('pass', 'publish-outside.json').stderr.toString()).toContain(
+    'stale review refs'
+  );
   // Reproducible read-volume comparison on the same fixture, including complete requirements.
   const before =
     Buffer.byteLength(JSON.stringify(ledger)) +

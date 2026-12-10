@@ -260,8 +260,8 @@ const mutations: Mutation[] = [
   },
   {
     file: 'templates/.archon/scripts/sa-context.ts',
-    from: "(context.refs.head === head || completedGate.verdict === 'fix');",
-    to: 'context.refs.head === head;',
+    from: "completedGate.verdict === 'fix' ||",
+    to: '',
     test: 'tests/scenarios/scenario-rest.test.ts',
     name: 'S14a',
     expectedError: 'context: stale review refs',

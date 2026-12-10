@@ -15,6 +15,7 @@ import type { CoderOutput } from '../../../src/contract';
 import { capabilityGuidance, resolveCapabilities, withoutSkills } from './capabilities';
 import { selectPrinciples } from './principles';
 import {
+  artifactJsonPath,
   readAttempt,
   netLineInputsPath,
   environmentIdentity,
@@ -355,6 +356,36 @@ export function contextPack(
   return sections.join('\n\n');
 }
 
+function publishedReview(artifacts: string, reviewed: string, head: string): boolean {
+  const file = process.env.INPUTS_PUBLISH;
+  if (!file || file !== basename(file)) return false;
+  const path = artifactJsonPath(join(artifacts, file));
+  if (!path) return false;
+  interface Receipt {
+    status?: string;
+    integrated?: string;
+  }
+  let value: (Receipt & { receipt?: Receipt | null }) | 'unknown' | null;
+  try {
+    value = read(path) as typeof value;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  if (!value || value === 'unknown' || value.status !== 'published' || value.receipt === null)
+    return false;
+  const receipt = value.receipt ?? value;
+  if (receipt.status !== 'published') return false;
+  const integrated = receipt.integrated;
+  if (typeof integrated !== 'string' || !/^[a-f0-9]{40}$/i.test(integrated)) return false;
+  const ancestor = (from: string, to: string) =>
+    Bun.spawnSync(['git', 'merge-base', '--is-ancestor', '--', from, to], {
+      stdout: 'ignore',
+      stderr: 'ignore',
+    }).exitCode === 0;
+  return ancestor(reviewed, integrated) && ancestor(integrated, head);
+}
+
 if (import.meta.main) {
   try {
     // Native script nodes use the engine's input channel; frozen CLI callers keep positional args.
@@ -384,10 +415,13 @@ if (import.meta.main) {
         stderr: 'pipe',
       });
       if (git.exitCode !== 0) throw new Error(git.stderr.toString());
+      const pointerName = process.env.INPUTS_CONTEXT_POINTER;
+      const reviewPointer = join(
+        artifacts,
+        `${pointerName?.length ? pointerName : review}.context.json`
+      );
       const pointer = review
-        ? (read(join(artifacts, `${review}.context.json`)) as
-            | { path: string; attempt?: number }
-            | 'unknown')
+        ? (read(reviewPointer) as { path: string; attempt?: number } | 'unknown')
         : 'unknown';
       const context =
         pointer === 'unknown' ? 'unknown' : (read(pointer.path) as RoleContext | 'unknown');
@@ -397,16 +431,20 @@ if (import.meta.main) {
             | 'unknown')
         : 'unknown';
       const head = git.stdout.toString().trim();
-      // A fix hands HEAD to the next round; approval resumes still require the frozen candidate.
+      // A completed fix or publish can advance HEAD beyond the frozen candidate.
       const completedReview =
         review &&
         gate &&
         pointer !== 'unknown' &&
         pointer.attempt === Number(attempt) &&
         context !== 'unknown' &&
+        context.node === review &&
         completedGate !== 'unknown' &&
         completedGate.reviewed_head === context.refs.head &&
-        (context.refs.head === head || completedGate.verdict === 'fix');
+        (context.refs.head === head ||
+          completedGate.verdict === 'fix' ||
+          (completedGate.verdict === 'pass' &&
+            publishedReview(artifacts, context.refs.head, head)));
       if (review && !completedReview) {
         if (pointer === 'unknown') throw new Error('context: missing prepared review');
         if (context === 'unknown' || context.node !== review || context.refs.head !== head)
@@ -433,14 +471,11 @@ if (import.meta.main) {
             throw new Error(`context: cannot rebuild carry-over; original ${pointer.path}`);
           const path = freezeContext(artifacts, rebuilt);
           writeFileSync(
-            join(artifacts, `${review}.context.json`),
+            reviewPointer,
             JSON.stringify({ path, attempt: Number(attempt), rebuilt_from: pointer.path })
           );
         } else if (pointer.attempt !== Number(attempt))
-          writeFileSync(
-            join(artifacts, `${review}.context.json`),
-            JSON.stringify({ ...pointer, attempt: Number(attempt) })
-          );
+          writeFileSync(reviewPointer, JSON.stringify({ ...pointer, attempt: Number(attempt) }));
       }
       if (contextNode || pkg) {
         const node = contextNode?.length ? contextNode : `code-${pkg}`;

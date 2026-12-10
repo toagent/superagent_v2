@@ -227,7 +227,7 @@ function auxiliary(cmd: string[], limit = CHECK_AUX_TIMEOUT_MS) {
   return result;
 }
 const artifacts = process.env.ARTIFACTS_DIR ?? '';
-const artifactJsonPath = (value: string): string | undefined => {
+export const artifactJsonPath = (value: string): string | undefined => {
   try {
     const path = realpathSync(value);
     return dirname(path) === realpathSync(artifacts) && basename(path).endsWith('.json')
@@ -1840,7 +1840,7 @@ function finish(
       }
       const context = freezeContext(artifacts, contextValue);
       writeFileSync(
-        join(artifacts, `${node}.context.json`),
+        join(artifacts, `${env('CONTEXT_POINTER') || node}.context.json`),
         JSON.stringify({
           path: context,
           attempt: readAttempt(env('CONTEXT_COUNTER') || attemptPath(gen, env('MILESTONE'))),

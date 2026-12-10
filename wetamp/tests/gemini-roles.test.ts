@@ -207,10 +207,12 @@ test('formal review consumes frozen evidence, records Gemini and switches on fai
   mkdirSync(artifacts, { recursive: true });
   const diff = join(artifacts, 'change.patch'), log = join(artifacts, 'accept.log');
   writeFileSync(diff, git('diff', base, 'HEAD')); writeFileSync(log, 'acceptance marker');
-  writeFileSync(join(artifacts, `${node}.context.json`), JSON.stringify({ path: freezeContext(artifacts, {
+  const material = {
     node, execution: { role: 'review', round: 1 }, refs: { base, head: git('rev-parse', 'HEAD'), delta_base: base }, diff,
-    acceptance: { log }, carry_over: null, tasks: [{ goal: 'task marker' }],
-  }) }));
+    acceptance: { log, delta: diff }, carry_over: null, tasks: [{ goal: 'task marker' }],
+  };
+  const pointer = join(artifacts, `${node}.context.json`);
+  writeFileSync(pointer, JSON.stringify({ path: freezeContext(artifacts, material) }));
   const policy = join(dir, 'policy.json'), tiers = loadTiers(), models = tiers.routing.gemini!.review;
   const [author, alternate] = tiers.routing.reviewer.by_console.codex;
   writeFileSync(policy, JSON.stringify(snapshotPolicy(tiers)));
@@ -243,7 +245,7 @@ test('formal review consumes frozen evidence, records Gemini and switches on fai
       yield { type: 'result', ...(code === 500 ? { isError: true } : { structuredOutput: verdict }) };
       yield { type: 'settled' };
     });
-    const check = () => Array.fromAsync(provider.sendQuery('review', dir, undefined, { model: models[0], env: { SA_POLICY_PATH: policy }, nodeConfig: { nodeId: node } }));
+    const check = (nodeId = node) => Array.fromAsync(provider.sendQuery('review', dir, undefined, { model: models[0], env: { SA_POLICY_PATH: policy }, nodeConfig: { nodeId } }));
     const authorAttempt = { id: 'author', node: 'code-core', model: author, provider: 'codex', status: 'completed' } as const;
     for (code of [200, -3, 500]) {
       ledger.writePolicyAttempts(artifacts, [authorAttempt]);
@@ -265,7 +267,15 @@ test('formal review consumes frozen evidence, records Gemini and switches on fai
     code = -4;
     await expect(geminiTurn(models[0], 'matrix', undefined, 1_000)).rejects.toThrow('gateway response exceeds limit');
     ledger.writePolicyAttempts(artifacts, [authorAttempt]);
-    code = 200; rmSync(log);
+    code = 200;
+    const resync = 'review-resync-m1-r1';
+    writeFileSync(join(artifacts, 'final-accept-m1.json'), '{"risk":"G1"}');
+    writeFileSync(join(artifacts, `${resync}.context.json`), readFileSync(pointer));
+    writeFileSync(pointer, JSON.stringify({ path: freezeContext(artifacts, { ...material, refs: { ...material.refs, head: base } }) }));
+    expect((await check(resync)).at(-2)).toMatchObject({ structuredOutput: verdict });
+    expect(ledger.readPolicyAttempts(artifacts).at(-1)).toMatchObject({ provider: 'gemini', status: 'completed' });
+    rmSync(log);
+    ledger.writePolicyAttempts(artifacts, [authorAttempt]);
     expect((await check()).at(-2)).toMatchObject({ structuredOutput: { status: 'INCOMPLETE' } });
     expect(ledger.readPolicyAttempts(artifacts)).toEqual([authorAttempt]);
   } finally { restore(); server.stop(true); }

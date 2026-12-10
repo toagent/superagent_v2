@@ -726,7 +726,8 @@ export function buildWorkflow(
                 ? `$ARTIFACTS_DIR/accepted-${m.id}.json`
                 : `$ARTIFACTS_DIR/${acceptId(round - 1)}.json`,
             context_node: reviewContract,
-            context_counter: attemptPath(gen, `review-resync-${m.id}-r${String(round)}`),
+            context_pointer: reviewer,
+            context_counter: attemptPath(gen, reviewer),
             tag: accepted,
             ...(round === 1
               ? {
@@ -753,7 +754,7 @@ export function buildWorkflow(
         id: reviewAttempt,
         when: reviewWhen,
         depends_on: [accepted],
-        ...attemptInputs(attemptPath(gen, `review-resync-${m.id}-r${String(round)}`)),
+        ...attemptInputs(attemptPath(gen, reviewer)),
         output_format: attemptOutputFormat,
       });
       if (!fake)
@@ -762,12 +763,9 @@ export function buildWorkflow(
           when: reviewWhen,
           always_run: true,
           depends_on: [reviewAttempt],
-          ...attemptInputs(
-            attemptPath(gen, `review-resync-${m.id}-r${String(round)}`),
-            '',
-            reviewContract,
-            gate
-          ),
+          ...attemptInputs(attemptPath(gen, reviewer), '', reviewContract, gate, {
+            context_pointer: reviewer,
+          }),
           output_format: attemptOutputFormat,
         });
       integrationNodes.push({
@@ -784,7 +782,7 @@ export function buildWorkflow(
                 milestone: m.id,
                 risk: ref.optional(acceptedHandle, 'risk', ''),
                 round,
-                context: `$ARTIFACTS_DIR/${reviewContract}.context.json`,
+                context: `$ARTIFACTS_DIR/${reviewer}.context.json`,
                 briefs: m.packages.map(brief).join(' '),
                 accept_log: ref.optional(acceptedHandle, 'log', ''),
                 diff: ref.optional(acceptedHandle, 'delta', ''),
@@ -1394,7 +1392,9 @@ export function buildWorkflow(
           when: reviewWhen,
           always_run: true,
           depends_on: [reviewAttempt],
-          ...attemptInputs(attemptPath(gen, `review-${t}`), '', `review-${t}`, `gate-${t}`),
+          ...attemptInputs(attemptPath(gen, `review-${t}`), '', `review-${t}`, `gate-${t}`, {
+            publish: `publish-${m.id}.json`,
+          }),
           output_format: attemptOutputFormat,
         });
       const reviewHandle = conditionalOutput<ReviewerOutput>(`review-${t}`);

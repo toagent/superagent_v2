@@ -1768,12 +1768,26 @@ describe('buildWorkflow', () => {
     expect(
       deliveryIntegration.loop_group.nodes.find(n => n.id === 'resolve-context-resync-m1')?.with
     ).toMatchObject({ context_node: 'resolve-sync-m1' });
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'review-context-resync-m1-r1')?.with
-    ).toMatchObject({ review: 'review-m1-r1' });
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'review-resync-m1-r1')?.with
-    ).toMatchObject({ context: '$ARTIFACTS_DIR/review-m1-r1.context.json' });
+    const integrationNodes = deliveryIntegration.loop_group.nodes;
+    for (let i = 1; i <= RESYNC_MAX_ROUNDS; i++) {
+      const pointer = `review-resync-m1-r${String(i)}`;
+      const contract = `review-m1-r${String(i)}`;
+      const accept = i === 1 ? 'final-accept-m1' : `diff-resync-m1-r${String(i)}`;
+      expect(integrationNodes.find(n => n.id === accept)?.with).toMatchObject({
+        context_node: contract,
+        context_pointer: pointer,
+      });
+      expect(
+        integrationNodes.find(n => n.id === `review-context-resync-m1-r${String(i)}`)
+      ).toMatchObject({ always_run: true, with: { review: contract, context_pointer: pointer } });
+      expect(integrationNodes.find(n => n.id === pointer)?.with).toMatchObject({
+        context: `$ARTIFACTS_DIR/${pointer}.context.json`,
+      });
+      expect(deliveryNodes.find(n => n.id === `review-context-m1-r${String(i)}`)).toMatchObject({
+        always_run: true,
+        with: { publish: 'publish-m1.json' },
+      });
+    }
     expect(
       deliveryIntegration.loop_group.nodes.find(n => n.id === 'final-accept-m1')?.with
     ).toMatchObject({ delta_base: '$resync-base-m1.output' });

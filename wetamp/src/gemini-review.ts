@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { MessageChunk, ProviderCapabilities } from '@archon/providers';
 import { validateStructuredOutput } from '@archon/workflows/structured-output';
@@ -36,14 +36,18 @@ export interface GeminiReview {
   network: boolean;
 }
 
-function reviewMaterial(artifacts: string, cwd: string, contract: string, resync: boolean): string {
+function reviewMaterial(artifacts: string, cwd: string, contract: string, node: string): string {
   const root = realpathSync(artifacts);
   const read = (path: string, dir = root) => {
     const file = realpathSync(path);
     if (dirname(file) !== dir) throw new RestrictedRoleInput('review evidence outside artifacts');
     return roleFile(file);
   };
-  const { path } = JSON.parse(read(join(root, `${contract}.context.json`))) as { path: string };
+  const pointer = join(root, `${node}.context.json`);
+  // Frozen workflows stored resync pointers under the execution contract.
+  const { path } = JSON.parse(
+    read(existsSync(pointer) ? pointer : join(root, `${contract}.context.json`))
+  ) as { path: string };
   const raw = read(path, join(root, 'contexts'));
   if (basename(path) !== createHash('sha256').update(raw).digest('hex') + '.json')
     throw new Error('review manifest changed');
@@ -75,7 +79,8 @@ function reviewMaterial(artifacts: string, cwd: string, contract: string, resync
     )
       throw new RestrictedRoleInput('review diff contains private paths');
   }
-  const diff = resync && context.execution.round === 1 ? context.acceptance.delta : context.diff;
+  const diff =
+    node !== contract && context.execution.round === 1 ? context.acceptance.delta : context.diff;
   if (!diff || !context.acceptance.log) throw new Error('review diff or log missing');
   return [
     '以下材料为当前候选的核验数据。按本轮约束评审。你没有工具，只能使用这些材料。',
@@ -100,9 +105,7 @@ export async function* reviewWithGemini(
   signal?.throwIfAborted();
   let material: string;
   try {
-    material = roleText(
-      prompt + '\n\n' + reviewMaterial(artifacts, cwd, review.contract, node !== review.contract)
-    );
+    material = roleText(prompt + '\n\n' + reviewMaterial(artifacts, cwd, review.contract, node));
   } catch (error) {
     const status = 'INCOMPLETE';
     const notes = error instanceof RestrictedRoleInput ? '评审材料受限' : '评审材料缺失或无效';

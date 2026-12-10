@@ -15,6 +15,7 @@ if (!output) throw new Error('missing detached scenario result path');
 const id = (process.env.SCENARIO_ID ?? 'S1') as
   | 'S1'
   | 'S4'
+  | 'S10'
   | 'S12'
   | 'S14a'
   | 'S14b'

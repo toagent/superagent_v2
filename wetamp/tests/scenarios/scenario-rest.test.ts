@@ -94,7 +94,7 @@ const waitFor = async (path: string): Promise<void> => {
 };
 
 const interruptedScenario = async (
-  id: 'S14a' | 'S14b' | 'S14c',
+  id: 'S10' | 'S14a' | 'S14b' | 'S14c',
   block: {
     node?: string;
     afterCompletedNode?: string;
@@ -110,6 +110,8 @@ const interruptedScenario = async (
     env: {
       ...process.env,
       SCENARIO_ID: id,
+      SCENARIO_RISK: 'G2',
+      SCENARIO_PASS_ROUND: '2',
       SCENARIO_RESULT: output,
       SCENARIO_READY: ready,
       SCENARIO_BLOCK_NODE: block.node,
@@ -673,6 +675,54 @@ test('interrupted check retry with hint reruns coder', async () => {
     context = /^上下文文件：(.+)$/m.exec(prompt)?.[1] ?? '';
   expect(readFileSync(context, 'utf8')).toContain(`## hint p\n${hint}`);
   expect(readFileSync(join(f.home, 'gen', result.runId, 'hints/p.md'), 'utf8')).toBe(`${hint}\n`);
+}, 120_000);
+
+test('S10: resume after m1 publishes and m2 advances HEAD', async () => {
+  const state = await interruptedScenario('S10', { afterCompletedNode: 'code-p2' });
+  await withInterruptedHome(state, async () => {
+    const artifacts = join(state.archonHome, 'artifacts', 'runs', state.runId);
+    const receipt = JSON.parse(readFileSync(join(artifacts, 'publish-m1.json'), 'utf8'));
+    expect(sh('git rev-parse HEAD', state.worker).trim()).not.toBe(receipt.integrated);
+    for (const round of ['r1', 'r2']) {
+      const gate = JSON.parse(readFileSync(join(artifacts, `gate-m1-${round}.json`), 'utf8'));
+      const pointer = JSON.parse(
+        readFileSync(join(artifacts, `review-m1-${round}.context.json`), 'utf8')
+      );
+      expect(JSON.parse(readFileSync(pointer.path, 'utf8')).refs.head).toBe(gate.reviewed_head);
+    }
+    const resync = JSON.parse(
+      readFileSync(join(artifacts, 'review-resync-m1-r1.context.json'), 'utf8')
+    );
+    expect(JSON.parse(readFileSync(resync.path, 'utf8'))).toMatchObject({
+      node: 'review-m1-r1',
+      refs: { head: receipt.integrated },
+    });
+    await failWorkflowRun(state.runId, 'interrupted', { exitReason: 'process_terminated' });
+    const result = await resumeInProcess({
+      ...state,
+      saved: { ...process.env },
+      roles: [],
+      spec: {
+        id: 'S10',
+        risk: 'G2',
+        passRound: 2,
+        plan: { goal: 'Resume the second milestone', accept: 'grep -qx S10 scenario.txt' },
+        agents: { code: { path: 'scenario.txt', content: 'S10\n' } },
+        expected: { terminal: 'completed', publishCount: 1 },
+      },
+    });
+    expect(result.terminal.completed).toEqual([state.runId]);
+    for (const [step, count] of Object.entries({
+      'review-context-m1-r2': 2,
+      'review-m1-r1': 1,
+      'review-m1-r2': 1,
+      'integrate-m1.publish-m1': 1,
+      'integrate-m2.publish-m2': 1,
+    }))
+      expect(
+        result.events.filter(e => e.event_type === 'node_completed' && e.step_name === step)
+      ).toHaveLength(count);
+  });
 }, 120_000);
 
 test('S14a: kill after durable fix completion, tick recovery, and publish without replay', async () => {
