@@ -73,12 +73,14 @@ interface Finding {
 // These rules infer secrets from generic field names and entropy, so prompt input must not
 // block on them. Tool-output redaction keeps them enabled to catch unmanaged secret values.
 export const HEURISTIC_RULES = new Set(['generic-api-key', 'password-assignment']);
+const DEFAULT_GITLEAKS_TIMEOUT_MS = 15_000;
 export interface ScanOptions {
   secrets?: ManagedSecret[];
   gitleaks?: boolean;
   heuristics?: boolean;
   keyValues?: boolean;
   config?: string;
+  timeoutMs?: number;
 }
 // prettier-ignore
 export const redactGitleaksFindings = (text: string, findings: Finding[]): string => {
@@ -119,7 +121,10 @@ function isPathPair({ Match, Secret }: Finding): boolean {
 function gitleaks(text: string, options: ScanOptions): Finding[] {
   if (!text || options.gitleaks === false) return [];
   const config = options.config ?? process.env.SA_GITLEAKS_CONFIG ?? defaultConfig();
-  const result = spawnSync('gitleaks', ['stdin', '--config', config, '--ignore-gitleaks-allow', '--no-banner', '--report-format', 'json', '--report-path', '-'], { input: text, encoding: 'utf8' });
+  const result = spawnSync('gitleaks', ['stdin', '--config', config, '--ignore-gitleaks-allow', '--no-banner', '--report-format', 'json', '--report-path', '-'], {
+    input: text, encoding: 'utf8', timeout: options.timeoutMs ?? DEFAULT_GITLEAKS_TIMEOUT_MS, killSignal: 'SIGKILL',
+  });
+  if (result.error) throw new Error('scan_failed');
   if (result.status === 0) return [];
   if (result.status !== 1) throw new Error('scan_failed');
   try {

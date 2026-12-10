@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import {
   closeSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -79,6 +80,88 @@ test('sourced redactor flushes before shell exit and keeps cd and exit status', 
     expect(Buffer.from((await background.stdout.getReader().read()).value ?? []).toString()).toContain('BACKGROUND');
   }
 });
+
+test('shell exit observes scanner timeout and the failed stream acknowledges split markers', async () => {
+  const dir = tmp();
+  await buildSecrets(dir);
+  const cjs = join(dir, 'sa-redact.cjs');
+  const scanner = join(dir, 'gitleaks');
+  const env = { HOME: dir, PATH: `${dir}:${process.env.PATH}`, SA_REDACT_CJS: cjs };
+  const marker = '[REDACTED:scan_failed]';
+  writeFileSync(
+    scanner,
+    `#!/usr/bin/env node
+require('node:fs').writeFileSync(process.env.FIXTURE_PID, String(process.pid));
+process.on('SIGTERM', () => {});
+setTimeout(() => process.exit(0), 4200);
+`,
+    { mode: 0o755 }
+  );
+  const source = join(import.meta.dir, '../secrets/sa-redact.sh');
+  await Promise.all(
+    ['zsh', 'bash'].map(async shell => {
+      const output = join(dir, shell);
+      const stdout = openSync(output, 'w');
+      try {
+        const started = performance.now();
+        const child = Bun.spawn(
+          [shell, '-c', '. "$1"; echo fixture; sleep 0.2; exit 7', shell, source],
+          { env: { ...env, FIXTURE_PID: output + '.pid' }, stdout }
+        );
+        expect(await child.exited).toBe(7);
+        expect(readFileSync(output, 'utf8')).toBe(marker);
+        expect(performance.now() - started).toBeLessThan(5000);
+        expect(() => process.kill(Number(readFileSync(output + '.pid', 'utf8')), 0)).toThrow(
+          'ESRCH'
+        );
+      } finally {
+        closeSync(stdout);
+      }
+    })
+  );
+
+  writeFileSync(scanner, "#!/usr/bin/env node\nprocess.stdout.write('x'.repeat(2 ** 21));\n");
+  for (const trigger of ['newline', 'timer', 'sentinel', 'error'] as const) {
+    const ack = join(tmp(), 'ack');
+    const argv =
+      trigger === 'error'
+        ? [
+            'node',
+            '-e',
+            `require(process.argv[1]);
+        for (let i = 0; i < 2; i++) process.stdin.emit('error', new Error('fixture')); `,
+            cjs,
+          ]
+        : ['node', cjs];
+    const child = Bun.spawn(argv, {
+      env: { ...env, SA_REDACT_SENTINEL: 'fixture-sentinel', SA_REDACT_ACK: ack },
+      stdin: 'pipe',
+      stdout: 'pipe',
+    });
+    const reader = child.stdout.getReader();
+    try {
+      const first = {
+        newline: 'discard\nfixture-',
+        timer: 'discardfixture-',
+        sentinel: 'discardfixture-sentinel\ndiscard again\n',
+        error: 'fixture-',
+      }[trigger];
+      child.stdin.write(first);
+      expect(Buffer.from((await reader.read()).value ?? []).toString()).toBe(marker);
+      if (trigger !== 'sentinel') {
+        expect(existsSync(ack)).toBeFalse();
+        child.stdin.write('sentinel\ndiscard again\n');
+      }
+      const deadline = performance.now() + 1_000;
+      while (!existsSync(ack) && performance.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(ack)).toBeTrue();
+    } finally {
+      child.stdin.end();
+      expect(await child.exited).toBe(0);
+    }
+    expect((await reader.read()).done).toBeTrue();
+  }
+}, 10_000);
 
 // Codex runs non-login shells with a core env: node and gitleaks may be missing from PATH.
 test('install-rendered helper works with a minimal PATH and says so when the redactor cannot start', async () => {

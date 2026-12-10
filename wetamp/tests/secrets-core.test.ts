@@ -129,6 +129,38 @@ test('built cjs stays consistent and the stream redacts bytewise chunks or fails
   );
 });
 
+test('Node scanner kills a stalled gitleaks and rejects even a clean eventual exit', async () => {
+  const dir = tmp();
+  await buildSecrets(dir);
+  const pidFile = join(dir, 'pid');
+  writeFileSync(
+    join(dir, 'gitleaks'),
+    `#!/usr/bin/env node
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.on('SIGTERM', () => {});
+setTimeout(() => process.exit(0), 900);
+`,
+    { mode: 0o755 }
+  );
+  const result = Bun.spawnSync(
+    [
+      'node',
+      '-e',
+      `
+    const { scanText } = require(process.argv[1]);
+    try { scanText('fixture input', { secrets: [], timeoutMs: 450 }); }
+    catch (error) { if (error.message === 'scan_failed') process.exit(42); throw error; }
+  `,
+      join(dir, 'secret-scan.cjs'),
+    ],
+    {
+      env: { HOME: dir, PATH: `${dir}:${process.env.PATH}` },
+    }
+  );
+  expect(result.exitCode).toBe(42);
+  expect(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0)).toThrow('ESRCH');
+});
+
 test('secret commands persist names only; install renders OS denies and dry-run migration is read-only', () => {
   const home = tmp(),
     calls: string[][] = [],
