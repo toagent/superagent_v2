@@ -3739,6 +3739,37 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
       out.mockRestore();
     }
   }, 20_000);
+  test('heartbeat CLI hides cleaned job waits before the snapshot is refreshed', () => {
+    const root = tmp(),
+      beat = join(root, 'heartbeat.json');
+    process.env.SUPERAGENT_HOME = root;
+    process.env.ARCHON_HOME = join(root, 'archon');
+    mkdirSync(join(root, 'jobs'));
+    const at = new Date().toISOString();
+    const waiting = ['cleaned', 'pending'].map(id => ({
+      id,
+      kind: 'job',
+      waiting_for: `wait-${id}`,
+      waited_s: 1,
+    }));
+    const stale = JSON.stringify({
+      at,
+      reclaim_pending: 0,
+      marshals: [{ project: 'repo', running: [], waiting }],
+    });
+    writeFileSync(beat, stale);
+    writeFileSync(
+      join(root, 'jobs', 'cleaned.json'),
+      JSON.stringify({ state: 'lost', ended_at: at })
+    );
+    writeFileSync(join(root, 'jobs', 'pending.json'), '{');
+    const result = nativeSpawnSync([BIN, 'heartbeat', '--all'], { env: process.env });
+    expect(result.exitCode).toBe(0);
+    const panel = result.stdout.toString();
+    expect(panel).toContain('wait-pending');
+    expect(panel).not.toContain('wait-cleaned');
+    expect(readFileSync(beat, 'utf8')).toBe(stale);
+  });
   test('heartbeat records every fast-stage duration before launching maintenance', async () => {
     const s = stub([run('completed')]);
     const out = spyOn(console, 'log').mockImplementation(() => undefined),

@@ -275,7 +275,16 @@ test('heartbeat omits cleaned lost jobs from responsibilities', () => {
     summary: {},
     rows: [],
     activity: {
-      jobs: [job, { ...job, id: 'cleaned', ended_at: new Date(now).toISOString() }],
+      jobs: [
+        job,
+        { ...job, id: 'cleaned', ended_at: new Date(now).toISOString() },
+        {
+          ...job,
+          id: 'unowned-cleaned',
+          launcher: undefined,
+          ended_at: new Date(now).toISOString(),
+        },
+      ],
       terms: [],
       procs: [],
       remote: [],
@@ -287,6 +296,9 @@ test('heartbeat omits cleaned lost jobs from responsibilities', () => {
     activity: 'active',
   }));
   expect(result.marshals[0]?.waiting.map(item => item.id)).toEqual(['lost']);
+  expect(result.unowned).toBe(0);
+  const offline = heartbeat(snap, cockpit(snap, now), now, () => ({ state: 'offline' }));
+  expect(offline).toMatchObject({ reclaim_pending: 1, unowned: 0 });
 });
 
 // prettier-ignore

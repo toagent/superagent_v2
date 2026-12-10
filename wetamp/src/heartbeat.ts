@@ -82,6 +82,9 @@ export function commanderActivity(root: string, now: number): CommanderActivity[
 interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; node?: string; coder?: boolean; role: string; model?: string | null; state: string; elapsed_s: number | null; last_activity_s: number | null; estimate: Progress; attention?: string; general?: GeneralAssessment; progress?: NodeProgress }
 // prettier-ignore
 export interface Responsibility { id: string; kind?: 'run' | 'coord' | 'decision' | 'job'; since?: string; what: string; code: string; waiting_for: string; waited_s: number; next?: string; actionable?: boolean }
+export const { filterCleanedLostJobWaiting } = require('../hooks/coord.cjs') as {
+  filterCleanedLostJobWaiting: (root: string, items: Responsibility[]) => Responsibility[];
+};
 // prettier-ignore
 interface Marshal { owner: Identity | 'unknown'; owner_key: (string | number | null)[] | 'unknown'; cwd: string; repo_path?: string; project: string; running: Item[]; waiting: Responsibility[]; line: string }
 // prettier-ignore
@@ -231,7 +234,7 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
     const pending = coordination.get(`repo:${marshal.cwd}`);
     if (pending) marshal.waiting.push({ id: `repo:${marshal.cwd}`, kind: 'coord', since: pending.oldest, what: '仓库交接', code: 'coordination_pending', waiting_for: `${String(pending.count)} 条协调消息`, waited_s: age(pending.oldest, now) ?? 0, next: 'superagent inbox' });
   }
-  for (const job of snapshot.activity?.jobs.filter(j => ['queued', 'running', 'lost'].includes(j.state)) ?? []) {
+  for (const job of snapshot.activity?.jobs.filter(j => ['queued', 'running'].includes(j.state) || (j.state === 'lost' && !j.ended_at)) ?? []) {
     if (!job.launcher) { unowned++; continue; }
     let owner: Identity = job.launcher;
     if (presenceOf(owner).state !== 'online') try { owner = coord().owner(repoScope(job.cwd)).owner ?? owner; } catch { /* Historical cwd may no longer resolve. */ }
@@ -245,7 +248,7 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
       continue;
     }
     if (job.state === 'running' && active.has(job.id)) marshal.running.push({ id: job.id, kind: 'job', title: job.title, stage: run?.stage ?? job.state, role: roleTag(job.tier, job.model), model: job.model, state: job.state, elapsed_s: age(job.started_at, now), last_activity_s: null, estimate: run?.progress ?? unknownProgress() });
-    if (job.state === 'lost' && !job.ended_at) marshal.waiting.push({ id: job.id, kind: 'job', since: job.started_at, what: '作业丢失', code: 'lost', waiting_for: job.title, waited_s: age(job.started_at, now) ?? 0, next: `superagent job clean ${job.id}` });
+    if (job.state === 'lost') marshal.waiting.push({ id: job.id, kind: 'job', since: job.started_at, what: '作业丢失', code: 'lost', waiting_for: job.title, waited_s: age(job.started_at, now) ?? 0, next: `superagent job clean ${job.id}` });
   }
   for (const marshal of groups.values()) {
     const roles = marshal.running.map(item => `${item.role} ${item.general ? ({ working: '干活', idle: `空转 ${String(Math.floor(item.general.idle_s / 60))}m${item.general.waiting_command ? '（在等命令）' : ''}`, stalled: `停滞 ${String(Math.floor(item.general.idle_s / 60))}m`, handed_back: '已交回', unknown: `观测未知${item.general.reason ? `（${item.general.reason}）` : ''}` }[item.general.state]) : item.stage} ${item.progress ? `${String(Math.floor((item.progress.elapsed_s ?? 0) / 60))}/${String(Math.floor(item.progress.budget_s / 60))} 分钟 · ${item.progress.last_event_s === null ? '最近事件未知' : `最近事件 ${String(item.progress.last_event_s)}s 前`}` : item.last_activity_s === null ? '活动未知' : `活动${String(Math.floor(item.last_activity_s / 60))}m前`} ${item.estimate.basis === 'history' ? `历史耗时估算~${String(item.estimate.pct ?? '?')}%` : '估算未知'}`);

@@ -435,7 +435,7 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
   const { allMarshals, cwdFilter, panelModel, renderPanel } = load(
     './panel'
   ) as typeof import('./panel');
-  const { commanderActivity, queueTickStaleAlert } = load(
+  const { commanderActivity, filterCleanedLostJobWaiting, queueTickStaleAlert } = load(
     './heartbeat'
   ) as typeof import('./heartbeat');
   let filter = allMarshals;
@@ -456,6 +456,16 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
     scopeLabel = basename(cwd);
   }
   const readActivity = () => commanderActivity(home().sa, Date.now());
+  const readHeartbeat = (): Heartbeat | undefined => {
+    const root = home().sa;
+    const value = readJson(join(root, 'heartbeat.json')) as Heartbeat | undefined;
+    if (!value) return;
+    value.marshals = value.marshals.map(marshal => ({
+      ...marshal,
+      waiting: filterCleanedLostJobWaiting(root, marshal.waiting),
+    }));
+    return value;
+  };
   const readModel = (activity = readActivity()) => {
     const pause = ntfyPauseInfo(),
       pauseCwd =
@@ -463,7 +473,7 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
           ? basename(pause.by.cwd)
           : undefined;
     return panelModel(
-      readJson(join(home().sa, 'heartbeat.json')) as Heartbeat | undefined,
+      readHeartbeat(),
       readJson(join(home().sa, 'tick.json')) as TickRecord | undefined,
       Date.now(),
       filter,
@@ -476,7 +486,7 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
   };
   const draw = (activity = readActivity()): string =>
     renderPanel(
-      readJson(join(home().sa, 'heartbeat.json')) as Heartbeat | undefined,
+      readHeartbeat(),
       readJson(join(home().sa, 'tick.json')) as TickRecord | undefined,
       Date.now(),
       filter,

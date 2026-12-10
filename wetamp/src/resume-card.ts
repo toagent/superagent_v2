@@ -13,7 +13,12 @@ import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { runStatuses } from './archon';
 import { coord } from './coord';
-import { responsibilities, type Heartbeat, type Responsibility } from './heartbeat';
+import {
+  filterCleanedLostJobWaiting,
+  responsibilities,
+  type Heartbeat,
+  type Responsibility,
+} from './heartbeat';
 import { loadLedger } from './ledger';
 type Client = 'claude' | 'codex';
 type Payload = Partial<Record<'session_id' | 'transcript_path', string>>;
@@ -75,10 +80,13 @@ export function responsibilityList(
   try {
     const root = process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent');
     const heartbeat = JSON.parse(readFileSync(join(root, 'heartbeat.json'), 'utf8')) as Heartbeat;
-    const items = heartbeat.marshals.flatMap(m =>
-      m.owner !== 'unknown' && m.owner.session_id === sessionId
-        ? responsibilities(heartbeat, m.owner)
-        : []
+    const items = filterCleanedLostJobWaiting(
+      root,
+      heartbeat.marshals.flatMap(m =>
+        m.owner !== 'unknown' && m.owner.session_id === sessionId
+          ? responsibilities(heartbeat, m.owner)
+          : []
+      )
     );
     const retro = existsSync(join(root, 'runs'))
       ? readdirSync(join(root, 'runs')).flatMap(file => {

@@ -15,6 +15,24 @@ function read(file) {
     throw error;
   }
 }
+function filterCleanedLostJobWaiting(home, items) {
+  return items.filter(item => {
+    if (item.kind !== 'job' || typeof item.id !== 'string' || !item.id || /[^\w-]/.test(item.id))
+      return true;
+    try {
+      const job = read(path.join(home, 'jobs', `${item.id}.json`));
+      return !(
+        job?.state === 'lost' &&
+        !job.worktree &&
+        typeof job.ended_at === 'string' &&
+        job.ended_at.length > 0
+      );
+    } catch {
+      // An unreadable record cannot confirm cleanup.
+      return true;
+    }
+  });
+}
 function files(home, dir) {
   const root = path.join(home, 'coord', dir);
   try {
@@ -210,7 +228,7 @@ function unread(home, who, seen = [], archon, _notify, now = Date.now) {
   );
   const heartbeat = read(path.join(home, 'heartbeat.json')),
     marshal = heartbeat?.marshals?.find(m => m.owner !== 'unknown' && same(m.owner, who)),
-    due = (marshal?.waiting || []).flatMap(item => {
+    due = filterCleanedLostJobWaiting(home, marshal?.waiting || []).flatMap(item => {
       if (item.actionable === false) return [];
       const parsed = Date.parse(item.since),
         age = Number.isFinite(parsed)
@@ -241,6 +259,7 @@ function notifications(messages) {
 module.exports = {
   hash,
   read,
+  filterCleanedLostJobWaiting,
   files,
   repoScope,
   resolveOwner,
