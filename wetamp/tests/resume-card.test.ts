@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import { Coordination, type RunRef } from '../src/coord';
+import { cleanJob } from '../src/jobs';
 import { responsibilityList, resumeCard, waitingAsks, waitingRuns } from '../src/resume-card';
 process.env.TZ = 'Asia/Taipei';
 const trackTempRoot = trackTempRoots();
@@ -43,6 +45,59 @@ describe('resume card', () => {
         ['running', 'pending', 'held', 'completed'].map(status => ({ run_id: status, status }))
       ).map(run => run.status)
     ).toEqual(['running', 'pending']);
+  });
+  test('Stop and coordination recheck stale jobs against the persisted cleanup', () => {
+    const home = tmp(),
+      previous = process.env.SUPERAGENT_HOME,
+      archon = process.env.ARCHON_HOME;
+    const require = createRequire(import.meta.url);
+    const { waiterGate } = require('../hooks/stop-gate.cjs');
+    const { unread } = require('../hooks/coord.cjs');
+    const owner = { client: 'claude', session_id: 's' };
+    const payload = { session_id: 's', hook_event_name: 'Stop' };
+    const job = {
+      id: 'lost',
+      kind: 'codex',
+      state: 'lost',
+      started_at: new Date(0).toISOString(),
+      wrapper_pid: 99999999,
+      pid: 0,
+    };
+    const waiting = (id: string) => ({ id, kind: 'job', waited_s: 600, waiting_for: id });
+    const beat = join(home, 'heartbeat.json'),
+      file = join(home, 'jobs', 'lost.json');
+    process.env.SUPERAGENT_HOME = home;
+    process.env.ARCHON_HOME = join(home, 'archon');
+    try {
+      mkdirSync(join(home, 'jobs'));
+      lines(file, [{ ...job, worktree: { path: '/unremoved' } }]);
+      const stale = JSON.stringify({ marshals: [{ owner, waiting: [waiting(job.id)] }] });
+      writeFileSync(beat, stale);
+      for (const client of ['claude', 'agy'])
+        expect(waiterGate(payload, client)).toMatchObject({ decision: 'block' });
+      expect(unread(home, owner)).toHaveLength(1);
+      lines(file, [job]);
+      cleanJob(job.id);
+      expect(readFileSync(beat, 'utf8')).toBe(stale);
+      for (const client of ['claude', 'agy']) expect(waiterGate(payload, client)).toBeNull();
+      expect(unread(home, owner)).toEqual([]);
+      lines(join(home, 'escape.json'), [{ ...job, ended_at: job.started_at }]);
+      lines(join(home, 'jobs', 'empty.json'), [{ ...job, ended_at: '' }]);
+      writeFileSync(join(home, 'jobs', 'broken.json'), '{');
+      lines(join(home, 'jobs', 'worktree.json'), [
+        { ...job, ended_at: job.started_at, worktree: { path: '/unremoved' } },
+      ]);
+      const ids = ['missing', 'empty', 'broken', '../escape', 'worktree'];
+      lines(beat, [{ marshals: [{ owner, waiting: [waiting(job.id), ...ids.map(waiting)] }] }]);
+      expect(responsibilityList('s').map(item => item.id)).toEqual(ids);
+      expect(unread(home, owner)).toHaveLength(ids.length);
+      expect(waiterGate(payload, 'claude')).toMatchObject({ decision: 'block' });
+    } finally {
+      if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+      else process.env.SUPERAGENT_HOME = previous;
+      if (archon === undefined) delete process.env.ARCHON_HOME;
+      else process.env.ARCHON_HOME = archon;
+    }
   });
   test('waiting asks returns only live pending asks for the originating session', () => {
     const state = join(tmp(), 'state.json'),
