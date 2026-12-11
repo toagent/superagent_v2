@@ -575,20 +575,17 @@ export function demandStats( pairs: Pair[], calls: Call[], sessions: UsageSessio
     },
   };
 }
-/** Delivery receipts are independent of execution status; missing legacy evidence stays explicit. */
+/** Delivery receipts are counted for completed runs; missing legacy evidence stays explicit. */
 export function deliveryStats(pairs: Pair[]) {
   const counts: Record<string, number> = {};
   const undelivered: { run: string; repo: string; status: string; reason: string }[] = [];
   for (const { ledger: l, run } of pairs) {
+    if (run instanceof Error || run.status !== 'completed') continue;
     const receipt = l.delivery_result;
-    const published = run instanceof Error ? undefined : publishProjection(l, run);
+    const published = publishProjection(l, run);
     const status = published?.status ?? receipt?.status ?? (l.delivery ? 'missing' : 'legacy');
     counts[status] = (counts[status] ?? 0) + 1;
-    if (
-      !(run instanceof Error) &&
-      run.status === 'completed' &&
-      !['integrated', 'published'].includes(status)
-    )
+    if (!['integrated', 'published'].includes(status))
       undelivered.push({
         run: l.run_id,
         repo: l.repo,

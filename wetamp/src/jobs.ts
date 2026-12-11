@@ -261,13 +261,16 @@ async function exec(
   const outputPath = f.output ? resolve(f.output) : undefined;
   const lastPath = outputPath ? lastOutputPath(outputPath) : undefined;
   let before: string | null = null;
+  let beforeLast: string | null = null;
   const settleOutput = (text?: string): void => {
     if (!outputPath || !lastPath) return;
     if (text !== undefined) writeFileSync(lastPath, text);
     const after = outputFingerprint(outputPath);
+    const afterLast = outputFingerprint(lastPath);
     if (after !== null && after !== before) return;
     if (text !== undefined) writeFileSync(outputPath, text);
-    else if (existsSync(lastPath)) writeFileSync(outputPath, readFileSync(lastPath));
+    else if (afterLast !== null && afterLast !== beforeLast)
+      writeFileSync(outputPath, readFileSync(lastPath));
   };
   // The caller chose cwd; Codex's git-repo trust check would otherwise reject non-git dirs.
   const codexCommand = () => ['codex', 'exec', '--json', '--skip-git-repo-check', '-o', lastPath ?? resolve(join(dir(), `${id}.output`)), '-'];
@@ -510,6 +513,7 @@ async function exec(
       const launchSignal = stop.signal;
       if (!launchSignal.aborted) {
         before = outputFingerprint(outputPath);
+        beforeLast = outputFingerprint(lastPath);
         child = Bun.spawn(cmd, {
           cwd: job.cwd,
           env,
