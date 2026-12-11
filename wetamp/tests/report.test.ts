@@ -167,6 +167,23 @@ describe('F-22 report', () => {
       }
     }
   });
+
+  test('delivery ignores non-completed runs while retaining completed missing receipts', () => {
+    const pairs = ['cancelled', 'abandoned', 'failed'].map(status => ({
+      ledger: { run_id: status, repo: '/repo', delivery: { checkout: '/repo' } } as Ledger,
+      run: { id: status, status } as import('../src/archon').RunView,
+    }));
+    pairs.push({
+      ledger: { run_id: 'completed', repo: '/repo', delivery: { checkout: '/repo' } } as Ledger,
+      run: { id: 'completed', status: 'completed' } as import('../src/archon').RunView,
+    });
+
+    const stats = deliveryStats(pairs);
+    expect(stats.delivery).toEqual({ missing: 1 });
+    expect(stats.undelivered).toEqual([
+      { run: 'completed', repo: '/repo', status: 'missing', reason: 'delivery receipt missing' },
+    ]);
+  });
   test('standalone and historical jobs appear in summary with inferred usage and unknown gaps', () => {
     const root = tmp();
     const keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const;
