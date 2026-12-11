@@ -9,6 +9,7 @@
  * - Lazy logger pattern means @archon/paths mock must be set up before the module import
  */
 import { describe, test, expect, mock, beforeEach, afterAll, afterEach, spyOn } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'path';
 import { tmpdir } from 'node:os';
 import { removeTempTree } from '@archon/paths/test-utils';
@@ -25,8 +26,13 @@ import {
 import { createMockLogger } from '../test/mocks/logger';
 
 // Capture the real functions before the re-export is replaced by the module mock.
-const { findCommandFiles: discoverCommandFiles, isPathInside } =
-  await import('@archon/paths/archon-paths');
+const {
+  findCommandFiles: discoverCommandFiles,
+  isPathInside,
+  ensureProjectStructure: ensureRealStructure,
+  createProjectSourceSymlink: linkRealSource,
+  getProjectSourcePath: getRealSourcePath,
+} = await import('@archon/paths/archon-paths');
 
 // ── DB mocks ────────────────────────────────────────────────────────────────
 const mockCreateCodebase = mock<typeof CodebaseDb.createCodebase>(() =>
@@ -60,8 +66,9 @@ const mockFindCodebaseByName = mock<typeof CodebaseDb.findCodebaseByName>(() =>
   Promise.resolve(null)
 );
 const mockUpdateCodebase = mock<typeof CodebaseDb.updateCodebase>(() => Promise.resolve());
-const mockCreateProjectSourceSymlink = mock((): Promise<void> => Promise.resolve());
-const mockEnsureProjectStructure = mock((): Promise<void> => Promise.resolve());
+const mockCreateProjectSourceSymlink = mock<typeof linkRealSource>(() => Promise.resolve());
+const mockEnsureProjectStructure = mock<typeof ensureRealStructure>(() => Promise.resolve());
+let fixtureProjectHome: string | undefined;
 
 mock.module('../db/codebases', () => ({
   createCodebase: mockCreateCodebase,
@@ -93,8 +100,10 @@ mock.module('@archon/paths', () => ({
   }),
   getCommandFolderSearchPaths: mock(() => ['.archon/commands']),
   ensureProjectStructure: mockEnsureProjectStructure,
-  getProjectSourcePath: mock(
-    (owner: string, repo: string) => `/home/test/.archon/workspaces/${owner}/${repo}/source`
+  getProjectSourcePath: mock((owner: string, repo: string) =>
+    fixtureProjectHome
+      ? getRealSourcePath(owner, repo)
+      : `/home/test/.archon/workspaces/${owner}/${repo}/source`
   ),
   createProjectSourceSymlink: mockCreateProjectSourceSymlink,
   isInsideArchonWorkspaces: (p: string) => isPathInside('/home/test/.archon/workspaces', p),
@@ -185,8 +194,8 @@ function clearMocks(): void {
   mockFindCodebaseByDefaultCwd.mockReset();
   mockFindCodebaseByName.mockReset();
   mockUpdateCodebase.mockReset();
-  mockCreateProjectSourceSymlink.mockClear();
-  mockEnsureProjectStructure.mockClear();
+  mockCreateProjectSourceSymlink.mockReset().mockResolvedValue(undefined);
+  mockEnsureProjectStructure.mockReset().mockResolvedValue(undefined);
   mockFindCommandFiles.mockReset();
   mockLogger.info.mockClear();
   mockLogger.debug.mockClear();
@@ -1006,6 +1015,47 @@ describe('registerRepository', () => {
     clearMocks();
     restoreSpies();
     setupSpies();
+  });
+
+  test.each([
+    ['registers a second clone of the same remote', true],
+    ['registers beside an orphaned source symlink', false],
+  ] as const)('%s', async (_label, firstIsRegistered) => {
+    const home = await fsPromises.mkdtemp(join(tmpdir(), 'archon-parallel-clones-'));
+    const previousHome = process.env.ARCHON_HOME;
+    process.env.ARCHON_HOME = fixtureProjectHome = home;
+    try {
+      spyFsRm.mockRestore();
+      mockEnsureProjectStructure.mockImplementation(ensureRealStructure);
+      mockCreateProjectSourceSymlink.mockImplementation(linkRealSource);
+      const first = resolve(home, 'first');
+      const second = resolve(home, 'second clone');
+      await Promise.all([first, second].map(path => fsPromises.mkdir(path)));
+      spyExecFileAsync.mockResolvedValue({ stdout: 'https://github.com/owner/repo', stderr: '' });
+      mockCreateCodebase.mockImplementation(async data => makeCodebase({ ...data, id: data.name }));
+      if (firstIsRegistered) {
+        await registerRepository(first);
+        mockFindCodebaseByName.mockResolvedValueOnce(makeCodebase({ default_cwd: first }));
+      } else {
+        await ensureRealStructure('owner', 'repo');
+        await linkRealSource('owner', 'repo', first);
+      }
+      const repo = `second-clone-${createHash('sha256').update(second).digest('hex').slice(0, 8)}`;
+      expect(await registerRepository(second)).toMatchObject({
+        name: `owner/${repo}`,
+        defaultCwd: second,
+        alreadyExisted: false,
+      });
+      expect(await fsPromises.readlink(getRealSourcePath('owner', 'repo'))).toBe(first);
+      expect(await fsPromises.readlink(getRealSourcePath('owner', repo))).toBe(second);
+      expect(mockCreateCodebase).toHaveBeenCalledTimes(firstIsRegistered ? 2 : 1);
+      expect(mockUpdateCodebase).not.toHaveBeenCalled();
+    } finally {
+      fixtureProjectHome = undefined;
+      if (previousHome === undefined) delete process.env.ARCHON_HOME;
+      else process.env.ARCHON_HOME = previousHome;
+      await removeTempTree(home);
+    }
   });
 
   test.each([false, true])(

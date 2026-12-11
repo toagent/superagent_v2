@@ -8,6 +8,7 @@ import {
   type ProjectBaseBranchInspection,
 } from '../schemas/codebase';
 import { loadRepoConfig } from '../config/config-loader';
+import { createHash } from 'node:crypto';
 import { access, rm, stat } from 'fs/promises';
 import { join, basename, resolve } from 'path';
 import type { IWorkflowHostStore } from '../workflows/host-store';
@@ -550,6 +551,15 @@ export async function cloneRepository(
   return result;
 }
 
+function buildDisambiguatedRepoName(localPath: string, fallbackRepo: string): string {
+  const safeBase = basename(localPath)
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const hash8 = createHash('sha256').update(localPath).digest('hex').slice(0, 8);
+  const base = safeBase || (/^[a-zA-Z0-9._-]+$/.test(fallbackRepo) ? fallbackRepo : 'repo');
+  return `${base}-${hash8}`;
+}
+
 /**
  * Register an existing local repository in the supplied store (no git clone).
  */
@@ -626,7 +636,7 @@ export async function registerRepository(
   // resolves the Archon home to the literal /.archon, so another host sharing the
   // database can hold its own checkout at the byte-identical path. Repointing
   // would silently break that other host, so the operator moves it explicitly.
-  const sameName = await codebases.findCodebaseByName(name);
+  let sameName = await codebases.findCodebaseByName(name);
   if (
     sameName &&
     !isInsideArchonWorkspaces(localPath) &&
@@ -640,15 +650,44 @@ export async function registerRepository(
     );
   }
 
-  if (sameName) rejectExistingChoice(options);
-  else await validateRegistrationChoice(localPath, options);
-
-  // Create project structure and source symlink
   const parsed = parseOwnerRepo(name);
   const projOwner = parsed?.owner ?? ownerName;
-  const projRepo = parsed?.repo ?? repoName;
-  await ensureProjectStructure(projOwner, projRepo);
-  await createProjectSourceSymlink(projOwner, projRepo, localPath);
+  let projRepo = parsed?.repo ?? repoName;
+  const disambiguatedRepo = buildDisambiguatedRepoName(localPath, projRepo);
+
+  while (true) {
+    if (sameName && sameName.default_cwd !== localPath) {
+      if (projRepo === disambiguatedRepo) {
+        throw new ProjectRegistrationError(
+          `Project "${name}" is already registered at ${sameName.default_cwd}`
+        );
+      }
+    } else {
+      if (sameName) rejectExistingChoice(options);
+      else await validateRegistrationChoice(localPath, options);
+
+      await ensureProjectStructure(projOwner, projRepo);
+      try {
+        await createProjectSourceSymlink(projOwner, projRepo, localPath);
+        break;
+      } catch (error) {
+        // The paths helper exposes this conflict through its error message.
+        if (
+          projRepo === disambiguatedRepo ||
+          !(error instanceof Error) ||
+          !error.message.startsWith(
+            `Source symlink at ${getProjectSourcePath(projOwner, projRepo)} already points to `
+          )
+        ) {
+          throw error;
+        }
+      }
+    }
+
+    projRepo = disambiguatedRepo;
+    name = `${projOwner}/${projRepo}`;
+    sameName = await codebases.findCodebaseByName(name);
+  }
   getLog().info(
     { owner: projOwner, repo: projRepo, path: getProjectSourcePath(projOwner, projRepo) },
     'project_structure_created'
