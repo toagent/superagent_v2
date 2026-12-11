@@ -1157,6 +1157,20 @@ writeFileSync(args[args.indexOf('-o') + 1], 'last reply');
       expect(readFileSync(join(root, 'report.last.md'), 'utf8')).toBe('last reply');
     }
   });
+  test('Codex does not backfill a stale last report after an early exit', async () => {
+    const root = tmp(),
+      prompt = join(root, 'prompt.md'),
+      output = join(root, 'report.md');
+    writeFileSync(prompt, 'fixture prompt');
+    writeFileSync(join(root, 'report.last.md'), 'stale report');
+    writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat >/dev/null\nexit 3\n', { mode: 0o755 });
+    setClaudeDown();
+    const p = run(promptArgs('codex-stale-last', 'general', prompt, '--output', output), '', root, {
+      PATH: `${root}:${process.env.PATH!}`,
+    });
+    expect(await p.exited).toBe(3);
+    expect(existsSync(output)).toBe(false);
+  });
   // prettier-ignore
   test('Claude keeps the full report and saves the stdout reply separately', async () => {
     const root = tmp(), prompt = join(root, 'prompt.md'), output = join(root, 'report.md');
