@@ -103,7 +103,7 @@ test('CLI 写入 launcher 会话并拒绝无效参数和缺失会话', () => {
   expect(run(['30', '--reason', '授权'], 'dispatcher', 'general').exitCode).toBe(64);
   expect(readdirSync(join(home, 'hooks'))).toEqual([]);
 
-  seed({ investigate_calls: 12 });
+  seed({ investigate_calls: 12, investigate_warned: true });
   const reason = '  用户授权 30 次  ';
   const result = run(['30', '--reason', reason]);
   expect(result.exitCode).toBe(0);

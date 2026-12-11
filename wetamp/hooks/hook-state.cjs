@@ -93,6 +93,8 @@ function recordInvestigationGrant(home, session, calls, reason) {
     const used = state.investigate_calls === undefined ? 0 : state.investigate_calls;
     if (!Number.isSafeInteger(used) || used < 0) throw new Error('排查计量状态损坏');
     state.investigate_grant = { calls, reason, at: new Date().toISOString() };
+    // Re-arm the low-budget warning for the new grant limit.
+    delete state.investigate_warned;
     return used;
   });
 }
