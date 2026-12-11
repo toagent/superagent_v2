@@ -11,6 +11,13 @@
 #                           并把 ~/.local/bin/superagent 指向本仓库 bin/superagent（worker 上即桩；原为普通文件时先备份）
 set -euo pipefail
 WETAMP="$(cd -P "$(dirname "$0")/.." && pwd)"
+SUPERAGENT_HOME_ROOT="${SUPERAGENT_HOME:-$HOME/.superagent}"
+if [ -d "$SUPERAGENT_HOME_ROOT" ]; then SUPERAGENT_HOME_ROOT="$(cd -P "$SUPERAGENT_HOME_ROOT" && pwd)"; fi
+SNAPSHOT_RELATIVE="${WETAMP#"$SUPERAGENT_HOME_ROOT"/}"
+if [[ "$SNAPSHOT_RELATIVE" =~ ^engine/[0-9a-fA-F]{40}/wetamp$ ]]; then
+  echo "install.sh: 当前位于引擎快照，请从主检出运行 wetamp/scripts/install.sh" >&2
+  exit 64
+fi
 mode="" dry=""
 while [ $# -gt 0 ]; do
   case "$1" in

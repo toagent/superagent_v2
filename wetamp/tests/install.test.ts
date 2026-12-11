@@ -64,6 +64,30 @@ function runInstall(
 }
 
 describe('install.sh', () => {
+  test('refuses to install from an engine snapshot', () => {
+    const home = tmp(),
+      snapshot = join(home, 'engine', 'a'.repeat(40), 'wetamp'),
+      launchd = join(home, 'LaunchAgents');
+    mkdirSync(join(snapshot, 'scripts'), { recursive: true });
+    cpSync(
+      join(import.meta.dir, '..', 'scripts', 'install.sh'),
+      join(snapshot, 'scripts', 'install.sh')
+    );
+    const p = Bun.spawnSync([join(snapshot, 'scripts', 'install.sh')], {
+      env: {
+        ...process.env,
+        SUPERAGENT_HOME: home,
+        SA_LAUNCHD_DIR: launchd,
+        SA_SKIP_LAUNCHD_RELOAD: '1',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(p.exitCode).toBe(64);
+    expect(p.stderr.toString()).toContain('请从主检出运行 wetamp/scripts/install.sh');
+    expect(existsSync(launchd)).toBe(false);
+  });
+
   test('idempotent: second run changes nothing and keeps unrelated keys', () => {
     const home = tmp();
     mkdirSync(join(home, 'archon'), { recursive: true });

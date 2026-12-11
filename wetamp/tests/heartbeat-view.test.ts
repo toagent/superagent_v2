@@ -154,7 +154,7 @@ test('ntfy pause notice 显示来源、未知来源且未暂停输出不变', ()
 
 test('tick 停摆超过五分钟置顶提示，恢复后消失', () => {
   const command =
-    'launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wetamp.superagent.supervise-tick.plist';
+    '请从主检出运行 wetamp/scripts/install.sh，修复未加载或程序路径失效的 launchd 配置';
   const stale = frame(heartbeat([]), 100, 20, undefined, undefined, {
     at: new Date(now - 6 * 60_000).toISOString(),
   });

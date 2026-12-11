@@ -478,9 +478,7 @@ test('heartbeat persistence ignores clocks, refreshes at 900s, and health classi
   let queuedId = queueTickStaleAlert(stale, undefined, alert => queued.push(alert.id));
   queuedId = queueTickStaleAlert(stale, queuedId, alert => queued.push(alert.id));
   expect(queued).toEqual([`tick-stale:${String(Math.floor((now - 6 * 60_000) / 60_000))}`]);
-  expect(stale?.message).toContain(
-    'launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wetamp.superagent.supervise-tick.plist'
-  );
+  expect(stale?.message).toContain('请从主检出运行 wetamp/scripts/install.sh');
   expect(queueTickStaleAlert(undefined, queuedId, () => undefined)).toBeUndefined();
   // prettier-ignore
   expect(tickHealth({ at: new Date(now).toISOString(), collect: { ok: true }, publish: { ok: true } }, now)).toEqual({ ok: true, alive: true, messages: [], failedStages: [] });

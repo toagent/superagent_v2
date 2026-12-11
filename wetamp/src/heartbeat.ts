@@ -283,7 +283,7 @@ export function tickStaleAlert(tick: TickRecord | undefined, now: number): TickS
   if (!Number.isFinite(parsed)) return;
   const elapsed = now - parsed, minutes = Math.floor(elapsed / 60_000);
   if (elapsed <= 5 * 60_000) return;
-  return { id: `tick-stale:${String(Math.floor(parsed / 60_000))}`, minutes, message: `supervise-tick 已停 ${String(minutes)} 分钟：launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wetamp.superagent.supervise-tick.plist` };
+  return { id: `tick-stale:${String(Math.floor(parsed / 60_000))}`, minutes, message: `supervise-tick 已停 ${String(minutes)} 分钟：请从主检出运行 wetamp/scripts/install.sh，修复未加载或程序路径失效的 launchd 配置` };
 }
 // prettier-ignore
 export function queueTickStaleAlert(alert: TickStaleAlert | undefined, previousId: string | undefined, queue: (alert: TickStaleAlert) => void): string | undefined {
