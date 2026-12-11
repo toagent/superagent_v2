@@ -86,7 +86,14 @@ test('unreadable evidence preserves totals and only obscures a relevant daily me
   expect(currentSnapshot).toMatchObject({
     unreadable: 1,
     unreadable_started_at: [today],
-    unreadable_sources: [{ run_id: 'today', started_at: today, reason: 'gate_unreadable' }],
+    unreadable_sources: [
+      {
+        run_id: 'today',
+        started_at: today,
+        path: expect.stringContaining('gate-m1-r1.json'),
+        reason: expect.stringContaining('JSON'),
+      },
+    ],
   });
   const current = debt.debtMetrics(currentSnapshot);
   // prettier-ignore
@@ -137,8 +144,11 @@ test('CLI lists and explicitly closes debt; plan precheck warns for an unknown I
   writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(view)}'\n`, { mode: 0o755 });
   process.env.SA_ARCHON_BIN = bin;
   const logs: string[] = [],
-    original = console.log;
+    errors: string[] = [],
+    original = console.log,
+    originalError = console.error;
   console.log = value => logs.push(String(value));
+  console.error = value => errors.push(String(value));
   try {
     expect(main(['debt', 'list', '--json'])).toBe(0);
     const listed = JSON.parse(logs.pop()!) as { id: string; repo: string; status: string }[];
@@ -149,7 +159,14 @@ test('CLI lists and explicitly closes debt; plan precheck warns for an unknown I
     // prettier-ignore
     const plan = { repo, base_ref: 'HEAD', budget: { weighted_tokens: 1 }, packages: [{ id: 'p', title: 'p', goal: 'p', closes_debt: ['000000000000'], scope: { write: ['x'] }, accept: [{ cmd: 'true', timeout_s: 1 }], risk: 'G0', size: 'S' }] } as Plan;
     expect(planPrecheck(plan, repo).info.join('\n')).toContain('closes_debt 不存在');
+    const brokenGate = join(output, 'artifacts', 'runs', run, 'gate-bad-r1.json');
+    writeFileSync(brokenGate, '{');
+    expect(main(['debt', 'list', '--diagnose'])).toBe(0);
+    expect(logs.some(line => line.includes(text))).toBe(true);
+    expect(errors.join('\n')).toContain(brokenGate);
+    expect(errors.join('\n')).toContain('JSON');
   } finally {
     console.log = original;
+    console.error = originalError;
   }
 });

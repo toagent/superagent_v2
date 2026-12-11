@@ -19,6 +19,7 @@ export interface DebtRecord { id: string; repo: string; run: string; text: strin
 interface DebtIssue {
   run_id: string;
   started_at?: string;
+  path?: string;
   reason: string;
 }
 // prettier-ignore
@@ -84,13 +85,18 @@ function loadSources(): {
   const ledgers: DebtLedger[] = [],
     issues: DebtIssue[] = [];
   for (const file of readdirSync(dir).filter(name => name.endsWith('.json'))) {
+    const path = join(dir, file);
     try {
-      const value = JSON.parse(readFileSync(join(dir, file), 'utf8')) as DebtLedger;
+      const value = JSON.parse(readFileSync(path, 'utf8')) as DebtLedger;
       if (![value.run_id, value.archon_run_id, value.repo].every(x => typeof x === 'string'))
         throw new Error('invalid ledger');
       ledgers.push(value);
-    } catch {
-      issues.push({ run_id: file, reason: 'ledger_unreadable' });
+    } catch (error) {
+      issues.push({
+        run_id: file,
+        path,
+        reason: error instanceof Error ? error.message : String(error),
+      });
     }
   }
   const projections = runProjections(ledgers.map(l => l.archon_run_id));
@@ -148,30 +154,39 @@ export function debtSnapshot(input?: DebtSource[], closuresFile = closurePath())
         continue;
       }
       for (const { file } of latest.values()) {
-        const path = join(art, file),
-          value = JSON.parse(readFileSync(path, 'utf8')) as { decision?: { debt?: unknown } };
-        if (
-          !Array.isArray(value.decision?.debt) ||
-          !value.decision.debt.every(x => typeof x === 'string')
-        )
-          continue;
-        const opened = statSync(path).mtime.toISOString();
-        for (const text of value.decision.debt) {
-          const id = debtId(repo, text),
-            previous = records.get(id);
-          if (!previous || opened < previous.opened_at)
-            records.set(id, {
-              id,
-              repo,
-              run: ledger.run_id,
-              text,
-              opened_at: opened,
-              status: 'open',
-            });
+        const path = join(art, file);
+        try {
+          const value = JSON.parse(readFileSync(path, 'utf8')) as { decision?: { debt?: unknown } };
+          if (
+            !Array.isArray(value.decision?.debt) ||
+            !value.decision.debt.every(x => typeof x === 'string')
+          )
+            continue;
+          const opened = statSync(path).mtime.toISOString();
+          for (const text of value.decision.debt) {
+            const id = debtId(repo, text),
+              previous = records.get(id);
+            if (!previous || opened < previous.opened_at)
+              records.set(id, {
+                id,
+                repo,
+                run: ledger.run_id,
+                text,
+                opened_at: opened,
+                status: 'open',
+              });
+          }
+        } catch (error) {
+          issues.push({
+            run_id: ledger.run_id,
+            started_at: startedAt,
+            path,
+            reason: error instanceof Error ? error.message : String(error),
+          });
         }
       }
-    } catch {
-      bad('gate_unreadable');
+    } catch (error) {
+      bad(error instanceof Error ? error.message : String(error));
     }
   }
   const { closures, bad, badAt } = readClosures(closuresFile);
