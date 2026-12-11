@@ -466,7 +466,7 @@ export function installPolicyExecutor(): void {
       capabilities: agyCapabilities,
       credentials: antigravityCredentials,
       parseConfig: raw => parseNeonConfig(raw, 'agy'),
-      factory: () => wrapPolicyProvider(createAgyProvider(), 'agy'),
+      factory: () => createAgyProvider(),
     });
   // prettier-ignore
   if (!isRegisteredProvider('gemini'))
