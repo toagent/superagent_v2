@@ -482,7 +482,7 @@ export function installPolicyExecutor(): void {
         sendQuery() { throw new Error('Gemini is available only to opted-in review nodes'); },
       }, 'gemini'),
     });
-  for (const provider of ['codex', 'claude'] as const) {
+  for (const provider of ['agy', 'codex', 'claude'] as const) {
     const registration = getRegistration(provider),
       factory = nativeFactories[provider] ?? registration.factory;
     nativeFactories[provider] = factory;

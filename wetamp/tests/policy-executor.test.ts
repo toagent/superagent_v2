@@ -736,3 +736,34 @@ test('runtime coder failover stays on Codex and retains native role config', asy
     false
   );
 });
+
+test('runtime coder failover crosses to a healthy provider after a typed 503', async () => {
+  const s = setup({
+    type: 'result',
+    isError: true,
+    failure: { class: 'transient', evidence: '503 Service Unavailable' },
+  });
+  const agy: Alias = { provider: 'agy', model: 'gemini-4-neon-high', effort: 'high' };
+  const calls: string[] = [];
+  const agyProvider = fake(options => {
+    calls.push(options.model!);
+    return success;
+  });
+  const chunks = await collect(
+    executePolicy(
+      {
+        ...s.execution,
+        candidates: [pool[0], agy],
+        sendQueryFor: candidate =>
+          candidate.provider === 'agy' ? agyProvider.sendQuery : s.execution.sendQuery,
+      },
+      'p',
+      '/scratch'
+    )
+  );
+  expect(calls).toEqual([agy.model]);
+  expect(chunks).toContainEqual(
+    expect.objectContaining({ type: 'warning', code: 'superagent.vendor_failover' })
+  );
+  expect(chunks).toContainEqual(expect.objectContaining({ type: 'result', text: 'done' }));
+});
