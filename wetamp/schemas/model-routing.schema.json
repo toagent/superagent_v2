@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "commander": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by_console"],
+      "properties": { "by_console": { "$ref": "#/$defs/consoles" } }
+    },
+    "coder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["models"],
+      "properties": { "models": { "$ref": "#/$defs/models" } }
+    },
+    "reviewer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by_console"],
+      "properties": {
+        "by_console": { "$ref": "#/$defs/consoles" },
+        "by_risk": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^G[012]$": { "$ref": "#/$defs/models" } }
+        }
+      }
+    },
+    "gemini": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "review"],
+      "properties": {
+        "command": { "$ref": "#/$defs/models" },
+        "review": { "$ref": "#/$defs/models" },
+        "code": { "$ref": "#/$defs/models" }
+      }
+    }
+  },
+  "$defs": {
+    "models": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "consoles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claude", "codex"],
+      "patternProperties": { "^(claude|codex|gemini)$": { "$ref": "#/$defs/models" } }
+    }
+  }
+}

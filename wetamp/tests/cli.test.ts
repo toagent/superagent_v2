@@ -1007,8 +1007,9 @@ describe('HF3 latest-engine recovery', () => {
     writeFileSync(ledgerPath('sa1'), JSON.stringify(s.ledger));
     return s;
   };
-  test('same fingerprint resumes without changing the run id', () => {
+  test('same fingerprint resumes despite a broken user route', () => {
     const s = setup(engineHash());
+    writeFileSync(join(s.root, 'home/model-routing.json'), '{');
     expect(captured(() => main(['resume', 'sa1'])).code).toBe(0);
     expect(s.calls()).toContain('workflow resume r --detach --json');
     expect(loadLedger('sa1').adoptions).toBeUndefined();
@@ -2610,6 +2611,42 @@ describe('run (archon stub)', () => {
       expect(reviewer.model).not.toBe(coder.model);
     }
   );
+  test('new runs freeze live routing without changing engine identity or old snapshots', () => {
+    const s = stub([]),
+      repo = featureRepo(s.root),
+      path = join(s.root, 'home/model-routing.json');
+    process.env.SUPERAGENT_WRITE_ROOTS = s.root;
+    writeFileSync(join(s.root, 'home/archon/config.yaml'), Bun.YAML.stringify({ aliases: want }));
+    const plan = fixturePlan(s.root, repo, p => {
+      p.mode = 'single:chatgpt';
+    });
+    const dispatch = () => {
+      const started = captured(() => main(['run', plan, '--fake', '--allow-overlap', 'fixture']));
+      expect(started.code, started.out).toBe(0);
+      return loadLedger(JSON.parse(started.out).run_id);
+    };
+    const before = dispatch();
+    const policy = (l: Ledger) => JSON.parse(readFileSync(join(l.gen_dir, 'policy.json'), 'utf8'));
+    const original = policy(before);
+    const models = ['gpt-live-first', 'gpt-live-second'];
+    writeFileSync(path, JSON.stringify({ coder: { models } }));
+    const after = dispatch();
+    expect(policy(after).routing.coder.models).toEqual(models);
+    expect(policy(before)).toEqual(original);
+    expect(after.workflow_hash).toBe(before.workflow_hash);
+    expect(after.workflow_hash).toBe(engineHash());
+    const calls = s.calls().filter(call => call.startsWith('workflow run'));
+    expect(pinned(calls.at(-1)!)['@sa-coder']).toMatchObject({ model: models[0] });
+    expect(pinned(calls[0])['@sa-coder']).toMatchObject({
+      model: original.routing.coder.models[0],
+    });
+    writeFileSync(path, '{"coder":{"models":[]}}');
+    const rejected = captured(() => main(['run', plan]));
+    expect(rejected.code).not.toBe(0);
+    expect(rejected.out).toContain(path);
+    expect(rejected.out).toContain('/coder/models');
+    expect(s.calls().filter(call => call.startsWith('workflow run'))).toEqual(calls);
+  });
   const drifted = (where: 'global' | 'repo'): { code: number; out: string; calls: string[] } => {
     const s = stub([]);
     const repo = gitRepo(s.root);

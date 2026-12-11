@@ -5,10 +5,10 @@ import { tmp } from './helpers';
 
 const root = resolve(import.meta.dir, '../..'),
   script = join(root, 'wetamp/scripts/check-serving-rules.ts');
-const run = (repo: string, engine: string) =>
+const run = (repo: string, engine: string, home = tmp()) =>
   Bun.spawnSync([process.execPath, script], {
     cwd: repo,
-    env: { ...process.env, SUPERAGENT_SERVING_ENGINE_DIR: engine },
+    env: { ...process.env, SUPERAGENT_SERVING_ENGINE_DIR: engine, SUPERAGENT_HOME: home },
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -61,4 +61,18 @@ test('current project rules pass the current checkout schema', () => {
     when: ['.superagent/rules.json'],
     check: { cmd: 'bun wetamp/scripts/check-serving-rules.ts', timeout_s: 120, cache: false },
   });
+});
+
+test('serving validator checks routing even without repository rules', () => {
+  const home = tmp();
+  const repo = tmp();
+  const routing = join(home, 'model-routing.json');
+  writeFileSync(routing, '{"coder":{"models":["gpt-local"]}}');
+  const accepted = run(repo, root, home);
+  expect(accepted.exitCode, accepted.stderr.toString()).toBe(0);
+  writeFileSync(routing, '{"coder":{"models":["unknown-model"]}}');
+  const rejected = run(repo, root, home);
+  expect(rejected.exitCode).toBe(1);
+  expect(rejected.stderr.toString()).toContain(routing);
+  expect(rejected.stderr.toString()).toContain('coder.models');
 });

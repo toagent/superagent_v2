@@ -297,7 +297,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
     ],
   },
   { command: 'jobs', audience: 'agent', flags: ['all'] },
-  { command: 'models', audience: 'agent', flags: ['mode'] },
+  { command: 'models', audience: 'agent', positionals: '[init]', flags: ['mode'] },
   {
     command: 'report',
     audience: 'agent',

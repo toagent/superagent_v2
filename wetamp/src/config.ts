@@ -253,9 +253,29 @@ export function effortFor(
 export const isGeminiModel = (model: unknown): model is string =>
   typeof model === 'string' && GEMINI_MODEL.test(model);
 
-// prettier-ignore
 export function loadTiers(path = join(WETAMP, 'tiers.json')): Tiers {
-  const t = JSON.parse(readFileSync(path, 'utf8')) as Tiers;
+  return validateTiers(JSON.parse(readFileSync(path, 'utf8')) as Tiers);
+}
+
+function modelList(
+  value: unknown,
+  field: string,
+  accepts: (provider: Alias['provider']) => boolean = () => true
+): void {
+  if (!Array.isArray(value) || !value.length)
+    throw new Error(`tiers.routing.${field}: expected a nonempty model list`);
+  for (const [index, model] of value.entries()) {
+    try {
+      if (typeof model === 'string' && accepts(providerOf(model))) continue;
+    } catch {
+      // Identify the invalid element without echoing its value.
+    }
+    throw new Error(`tiers.routing.${field}[${String(index)}]: invalid model or provider`);
+  }
+}
+
+// prettier-ignore
+export function validateTiers(t: Tiers): Tiers {
   const { validateCommanderGate } = createRequire(import.meta.url)('../hooks/micro-edit.cjs') as {
     validateCommanderGate: (gate: unknown) => void;
   };
@@ -283,14 +303,12 @@ export function loadTiers(path = join(WETAMP, 'tiers.json')): Tiers {
     const reviewers = obj(obj(t.routing.reviewer).by_console)[c];
     if (c === 'gemini' && models === undefined && reviewers === undefined) continue;
     const provider = c === 'gemini' ? 'agy' : c;
-    if (!Array.isArray(models) || !models.length || models.some(m => typeof m !== 'string' || providerOf(m) !== provider))
-      throw new Error(`tiers.routing.commander.by_console.${c}: expected models for ${c}`);
-    if (c === 'gemini') {
-      if (!Array.isArray(reviewers) || !reviewers.length ||
-          reviewers.some(m => typeof m !== 'string' || providerOf(m) === 'agy'))
-        throw new Error('tiers.routing: Gemini console requires non-Neon review candidates');
-    }
+    modelList(models, `commander.by_console.${c}`, actual => actual === provider);
+    modelList(reviewers, `reviewer.by_console.${c}`, actual => c !== 'gemini' || actual !== 'agy');
   }
+  modelList(t.routing.coder.models, 'coder.models');
+  for (const [risk, models] of Object.entries(t.routing.reviewer.by_risk ?? {}))
+    modelList(models, `reviewer.by_risk.${risk}`);
   if (t.routing.gemini !== undefined)
     for (const role of ['command', 'review', 'code'] as const) {
       const models = obj(t.routing.gemini)[role];

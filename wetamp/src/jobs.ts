@@ -14,14 +14,8 @@ import { isAgentClient, launcher, recordSuccessfulDispatch, type Launcher } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { setImmediate as yieldEventLoop } from 'node:timers/promises';
 import { EXIT_USAGE, parseArgs } from './cli';
-import {
-  consoleForClient,
-  formatEngineTime,
-  home,
-  loadTiers,
-  routeNotice,
-  routeState,
-} from './config';
+import { loadModelRouting } from './model-routing';
+import { consoleForClient, formatEngineTime, home, routeNotice, routeState } from './config';
 import {
   claudeAdmission,
   recordAgyOutcome,
@@ -670,8 +664,8 @@ export async function jobCli(
   refreshBudgetQuota();
   let execution: Job['execution'];
   if (jobRole) {
-    const tiers = loadTiers();
-    const health = refreshClaudeHealth().health, admission = claudeAdmission(a.flags.mode, health);
+    const { tiers } = loadModelRouting();
+    const health = refreshClaudeHealth(undefined, undefined, tiers).health, admission = claudeAdmission(a.flags.mode, health);
     if (!admission.ok) throw new Error(`${admission.reason}: ${admission.detail}${
       !automatic && kindOf(cmd[0]) === 'claude' ? '; remove -- <cmd> and use --prompt-file for automatic routing' : ''}`);
     const state = routeState(tiers, a.flags.mode, Date.now(), health);

@@ -529,6 +529,32 @@ process.exit(await jobCli(['job', 'exec', '--title', 'empty-role', '--', 'bun', 
     ...extra,
   ];
   // prettier-ignore
+  test('role jobs use the updated first model and reject an invalid route before recording', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md');
+    const path = join(process.env.SUPERAGENT_HOME!, 'model-routing.json');
+    mkdirSync(process.env.SUPERAGENT_HOME!, { recursive: true });
+    writeFileSync(prompt, 'fixture prompt');
+    writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+    const dispatch = (title: string) =>
+      run(promptArgs(title, 'general', prompt, '--mode', 'single:chatgpt'), '', root, {
+        PATH: `${root}:${process.env.PATH!}`,
+      });
+    for (const [first, second] of [['gpt-local-a', 'gpt-local-b'], ['gpt-local-b', 'gpt-local-a']]) {
+      writeFileSync(path, JSON.stringify({ coder: { models: [first, second] } }));
+      const child = dispatch(first);
+      const [exit, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      expect(exit, error).toBe(0);
+      expect(readJobs().jobs.find(job => job.title === first)?.model).toBe(first);
+    }
+    writeFileSync(path, '{"coder":{"models":[]}}');
+    const child = dispatch('invalid');
+    const [exit, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(exit).not.toBe(0);
+    expect(error).toContain(path);
+    expect(error).toContain('/coder/models');
+    expect(readJobs().jobs).toHaveLength(2);
+  });
+  // prettier-ignore
   test('review jobs require a reason and reject duplicate card rounds', async () => {
     const card = join(tmp(), 'review.md');
     writeFileSync(card, 'review target');

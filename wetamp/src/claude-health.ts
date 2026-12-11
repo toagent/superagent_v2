@@ -171,8 +171,8 @@ export const claudeProbeModel = (tiers: Tiers): string | undefined =>
     budget: { degraded: false, notice: '' },
     claude: { state: 'up', probe_failures: 0 },
   }).candidates.find(candidate => candidate.provider === 'claude')?.model;
-function probeClaude(): ReturnType<Probe> {
-  const model = claudeProbeModel(loadTiers());
+function probeClaude(tiers?: Tiers): ReturnType<Probe> {
+  const model = claudeProbeModel(tiers ?? loadTiers());
   if (!model) return { ok: false, class: 'probe_failed' };
   const script = `import { probeClaudeAvailability } from '@archon/providers';
 const model = process.env.ARCHON_CLAUDE_PROBE_MODEL!;
@@ -202,14 +202,14 @@ console.log(JSON.stringify({ ok: result.ok, class: result.failure?.class, eviden
     };
   }
 }
-export function refreshClaudeHealth(now = Date.now(), probe?: Probe) {
+export function refreshClaudeHealth(now = Date.now(), probe?: Probe, tiers?: Tiers) {
   const h = readClaudeHealth(now);
   if (h.state === 'up' || (h.state === 'down' && Date.parse(h.next_probe_at ?? '') > now))
     return { health: h, persisted: true };
   const lease = acquire('claude', '.probe.lock', 0);
   if (lease instanceof Error) return { health: h, persisted: false, error: lease.message };
   try {
-    const result = (probe ?? probeClaude)(),
+    const result = probe ? probe() : probeClaude(tiers),
       evidence = result.evidence ? redact(result.evidence).trim().slice(-300) : undefined,
       outcome: ClaudeOutcome = {
         provider: 'claude',

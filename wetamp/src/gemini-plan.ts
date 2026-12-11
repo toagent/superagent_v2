@@ -2,7 +2,7 @@ import { existsSync, linkSync, realpathSync, unlinkSync, writeFileSync } from 'n
 import { basename, dirname, join } from 'node:path';
 import { setLogDestination } from '@archon/paths';
 import { ClaudeProvider, CodexProvider } from '@archon/providers/in-process';
-import { loadTiers, resolveRoute, routeState, WETAMP } from './config';
+import { resolveRoute, routeState, WETAMP } from './config';
 import {
   GeminiGatewayError,
   geminiTurn,
@@ -11,6 +11,7 @@ import {
   roleText,
   settledRoleResult,
 } from './gemini-role';
+import { loadModelRouting } from './model-routing';
 import { validatePlan, type Plan } from './plan';
 import type { PolicyAttempt } from '../templates/.archon/scripts/policy-attempts';
 
@@ -22,7 +23,7 @@ export async function draftPlan(brief: string, output: string) {
     throw new Error('plan draft: output path unavailable');
   const input = roleFile(brief);
   if (!input.trim()) throw new Error('plan draft: empty brief');
-  const tiers = loadTiers();
+  const { tiers } = loadModelRouting();
   const prompt = roleText(
     [
       '你是 superagent 元帅。根据给定任务制定可执行的 plan。只输出符合下方 schema 的 JSON 对象。',

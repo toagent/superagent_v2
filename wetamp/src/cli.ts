@@ -19,6 +19,7 @@ import {
 } from './ntfy';
 import { runAttention } from '../../packages/workflows/src/schemas/workflow-run';
 // superagent 兼容 CLI：plan.json 协议 → archon workflow 动词。输出 JSON；退出码见 EXIT。
+import { frozenModelRouting, initModelRouting, loadModelRouting } from './model-routing';
 import { installMode } from './install-mode';
 import {
   PROBE_SCENARIOS,
@@ -160,7 +161,6 @@ import {
   consoleForClient,
   formatEngineTime,
   home,
-  loadTiers,
   resolveRoute,
   routeNotice,
   routeState,
@@ -878,7 +878,9 @@ function recoverRun(
               : {}),
           },
           l.delivery,
-          runningEngineSnapshot()
+          runningEngineSnapshot(),
+          undefined,
+          frozenModelRouting(join(l.gen_dir, 'policy.json'))
         );
         freezePlanRules(plan, gen.dir, l.gen_dir);
         adopted = {
@@ -1294,13 +1296,14 @@ function startRun(planPath: string, a: Args): number {
       );
       if (!a.flags.fresh && !adoptId) rulesChecked.plan_lint.rejected = true;
     }
-    const health = refreshClaudeHealth().health,
+    const { tiers } = loadModelRouting();
+    const health = refreshClaudeHealth(undefined, undefined, tiers).health,
       admissionHealth = claudeAdmission(plan.mode, health);
     if (!admissionHealth.ok) {
       print({ ...admissionHealth, status: 'rejected' });
       return EXIT_USAGE;
     }
-    const routing = routeState(loadTiers(), plan.mode, Date.now(), health);
+    const routing = routeState(tiers, plan.mode, Date.now(), health);
     if (a.flags.adopt !== undefined && !adoptId)
       throw new Error('--adopt requires a non-empty run id');
     const repo = repoScope(plan.repo),
@@ -1464,7 +1467,8 @@ function startRun(planPath: string, a: Args): number {
           carried,
           delivery,
           engine.path,
-          routing
+          routing,
+          tiers
         );
         freezePlanRules(plan, gen.dir);
         const branch = adopted?.ledger.branch ?? `sa/${run}`;
@@ -4056,8 +4060,8 @@ export async function claudeCommanderFailover(
       );
       return { status: 'recovered' };
     }
-    const model = resolveRoute(loadTiers(), 'codex', 'single:chatgpt', 'command').candidates[0]
-        .model,
+    const model = resolveRoute(loadModelRouting().tiers, 'codex', 'single:chatgpt', 'command')
+        .candidates[0].model,
       checked = now().toISOString(),
       executable = bin(),
       results: AgentLaunch[] = [];
@@ -4277,21 +4281,45 @@ export function main(argv: string[]): number {
       return 0;
     }
     case 'models': {
+      if (target === 'init') {
+        const path = initModelRouting();
+        if (a.flags.json) print({ path });
+        else console.log(path);
+        return 0;
+      }
+      const { tiers, overrides } = loadModelRouting();
       refreshBudgetQuota();
-      const tiers = loadTiers(),
-        mode = a.flags.mode ?? 'auto',
-        health = refreshClaudeHealth().health,
+      const mode = a.flags.mode ?? 'auto',
+        health = refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
         neon_health = readAgyHealth();
       // prettier-ignore
       const models = Object.fromEntries(CONSOLES.filter(c => tiers.routing.commander.by_console[c]).map(c => [c,
         Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state).candidates.map(a => a.model)]))]));
+      const sources = {
+        commander: overrides.commander ? 'user' : 'engine',
+        general: (
+          mode === 'single:gemini' && tiers.routing.gemini?.code
+            ? overrides.gemini
+            : overrides.coder
+        )
+          ? 'user'
+          : 'engine',
+        strategist: overrides.reviewer ? 'user' : 'engine',
+      };
       if (a.flags.json)
-        print({ ...models, budget: state.budget, route_state: { ...state, agy: neon_health } });
+        print({
+          ...models,
+          sources: Object.fromEntries(Object.keys(models).map(c => [c, sources])),
+          budget: state.budget,
+          route_state: { ...state, agy: neon_health },
+        });
       else {
         for (const [c, roles] of Object.entries(models))
           for (const [r, candidates] of Object.entries(roles))
-            console.log(`${c} ${r}: ${candidates.join(', ')}`);
+            console.log(
+              `${c} ${r} [${sources[r as keyof typeof sources]}]: ${candidates.join(', ')}`
+            );
         if (routeNotice(state)) console.log(routeNotice(state));
         if (neon_health.state === 'down')
           console.log(

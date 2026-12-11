@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createRequire } from 'node:module';
+import { modelRoutingPath } from '../src/model-routing';
 
 interface Validator {
   (data: unknown): boolean;
@@ -17,7 +18,10 @@ const json = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'));
 
 function main(): void {
   const rulesPath = join(process.cwd(), '.superagent', 'rules.json');
-  if (!existsSync(rulesPath)) return;
+  const hasRules = existsSync(rulesPath);
+  const routingPath = modelRoutingPath();
+  const hasRouting = lstatSync(routingPath, { throwIfNoEntry: false });
+  if (!hasRules && !hasRouting) return;
   const configured =
     process.env.SUPERAGENT_SERVING_ENGINE_DIR ??
     join(process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'), 'engine', 'current');
@@ -29,6 +33,14 @@ function main(): void {
   }
   const schemas = join(engine, 'wetamp', 'schemas');
   const require = createRequire(join(engine, 'packages', 'workflows', 'package.json'));
+  if (hasRouting) {
+    const validator = join(engine, 'wetamp/src/model-routing.ts');
+    if (!existsSync(validator))
+      throw new Error(`${routingPath}: 在服引擎 ${basename(engine)} 尚不支持用户模型路由`);
+    const { loadModelRouting } = require(validator) as typeof import('../src/model-routing');
+    loadModelRouting();
+  }
+  if (!hasRules) return;
   const ajvModule = require('ajv/dist/2020') as { default: AjvCtor };
   const ajv = new ajvModule.default({ allErrors: true, validateFormats: false });
   ajv.addSchema(json(join(schemas, 'plan.schema.json')), 'plan.schema.json');

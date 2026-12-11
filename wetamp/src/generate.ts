@@ -1747,12 +1747,12 @@ export function generate(
   carried?: Continuation,
   delivery?: import('./land').DeliveryTarget,
   engineSnapshot?: string,
-  routingState?: RouteState
+  routingState?: RouteState,
+  tiers = loadTiers()
 ): Gen {
   const engineWetamp = engineSnapshot ? join(engineSnapshot, 'wetamp') : WETAMP;
   const engine_commit = cleanEngine();
   assertSQLite(plan.repo);
-  const tiers = loadTiers();
   const state = routingState ?? routeState(tiers, plan.mode);
   const policy = snapshotPolicy(tiers);
   const principlesPath = join(WETAMP, 'templates', '.archon', 'principles.md');
@@ -1769,7 +1769,7 @@ export function generate(
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'recovery-evidence.json'), JSON.stringify(carried.recovery));
   }
-  const engine_hash = engineHash(WETAMP, policy.hash);
+  const engine_hash = engineHash();
   if (previousHash !== undefined && existsSync(join(dir, '.archon'))) {
     let backup = join(dir, `.archon.${previousHash.slice(0, 8) || 'unknown'}`);
     if (existsSync(backup)) backup += `.${String(Date.now())}`;
