@@ -99,7 +99,7 @@ test.each(['online', 'offline'] as const)(
   300_000
 );
 
-test('overlap wins over repository ownership, while another run remains fenced', () => {
+test('overlap warns while a second run starts and the first remains fenced', () => {
   const s = setup(identity('claude', 'marshal-b')),
     first = invoke(s.env, 'run', plan(s.root, s.repo, 'shared.txt'), '--fake');
   expect(first.code, first.out + first.err).toBe(0);
@@ -108,10 +108,14 @@ test('overlap wins over repository ownership, while another run remains fenced',
     c = new Coordination({ sa: s.sa }),
     foreign = identity('claude', 'marshal-b');
   ledger.controller = c.claim(runScope(ledger), foreign, true, 'fixture transfer').controller;
+  // Keep the scope visible even if the fake workflow goes terminal before the second launch.
+  ledger.delivery_result = { status: 'blocked', reason: 'fixture pending delivery' };
   writeFileSync(ledgerPath, JSON.stringify(ledger));
   const second = invoke(s.env, 'run', plan(s.root, s.repo, 'shared.txt'), '--fake');
-  expect(second.code, second.out + second.err).toBe(64);
-  expect(second.json).toMatchObject({ reason: 'scope_overlap' });
+  expect(second.code, second.out + second.err).toBe(0);
+  expect(second.json).toMatchObject({
+    overlap_warnings: [{ run_id: first.json!.run_id, paths: ['shared.txt'] }],
+  });
   const cancel = invoke(s.env, 'cancel', first.json!.run_id);
   expect(cancel.code).toBe(1);
   expect(cancel.out + cancel.err).toContain('fencing');

@@ -1702,8 +1702,8 @@ test.each([
   if (scenario === 'completed') l.delivery_result = { status: 'blocked', reason: 'merge conflict' };
   if (scenario === 'relative' || scenario === 'unreadable') {
     l.gen_dir = join(s.root, 'missing-gen');
-    l.plan = 'historical.json';
-    if (scenario === 'relative') writeFileSync(join(s.repo, l.plan), readFileSync(plan));
+    l.plan = '../historical.json';
+    if (scenario === 'relative') writeFileSync(join(s.root, 'historical.json'), readFileSync(plan));
   }
   writeFileSync(join(s.sa, 'runs', l.run_id + '.json'), JSON.stringify(l));
   const terminal = {
@@ -1772,10 +1772,19 @@ test.each([
       writeFileSync(input, JSON.stringify(next));
     }
     const args = scenario.startsWith('quick')
-      ? ['quick', '--goal', 'overlap fixture', '--accept', 'true', '--repo', s.repo]
+      ? [
+          'quick',
+          '--goal',
+          'overlap fixture',
+          '--accept',
+          'true',
+          '--repo',
+          s.repo,
+          '--scope',
+          'core.txt',
+        ]
       : ['run', input];
-    const allowed =
-      scenario.includes('override') || ['disjoint', 'deleted-repo'].includes(scenario);
+    const allowed = !['unknown', 'unreadable', 'state-unreadable'].includes(scenario);
     const flags = scenario.includes('override') ? ['--allow-overlap', 'coordinated handoff'] : [];
     expect(main([...args, '--fake', ...flags]), outputs.join('\n')).toBe(allowed ? 0 : 64);
     const result = JSON.parse(outputs.at(-1)!);
@@ -1784,21 +1793,29 @@ test.each([
       expect(result.overlap_warnings).toEqual(
         expect.arrayContaining([expect.objectContaining({ run_id: l.run_id })])
       );
-      if (scenario === 'overlap') expect(result.overlap_warnings).toHaveLength(1);
-      if (['unknown', 'unreadable', 'state-unreadable'].includes(scenario))
-        expect(result.overlap_warnings[0].error).toBeString();
+      expect(result.overlap_warnings[0].error).toBeString();
       expect(launch).not.toHaveBeenCalled();
       return;
     }
     expect(result.default_contact).toMatchObject(b);
-    if (scenario.includes('override')) {
+    if (['disjoint', 'deleted-repo'].includes(scenario)) {
+      expect(result.overlap_warnings).toEqual([]);
+    } else if (scenario.includes('database') || scenario === 'unknown-override') {
       expect(result.overlap_warnings).toMatchObject([
-        { run_id: scenario.includes('database') ? 'unknown' : l.run_id, paths: expect.any(Array) },
+        {
+          run_id: scenario.includes('database') ? 'unknown' : l.run_id,
+          paths: [],
+          error: expect.any(String),
+        },
       ]);
-      expect(
-        JSON.parse(readFileSync(join(s.sa, 'runs', result.run_id + '.json'), 'utf8')).allow_overlap
-      ).toBe('coordinated handoff');
-    } else expect(result.overlap_warnings).toEqual([]);
+    } else {
+      const paths = scenario.startsWith('quick') ? ['core.txt'] : ['core.txt', 'api.txt'];
+      expect(result.overlap_warnings).toEqual([{ run_id: l.run_id, paths }]);
+    }
+    const saved = JSON.parse(readFileSync(join(s.sa, 'runs', result.run_id + '.json'), 'utf8'));
+    expect(saved.allow_overlap).toBe(
+      scenario.includes('override') ? 'coordinated handoff' : undefined
+    );
     expect(launch.mock.calls.some(([args]) => args[1] === 'get')).toBe(false);
     expect(s.c.owner(runScope({ run_id: result.run_id, repo: s.repo })).owner).toEqual(a);
     expect(s.c.owner(s.scope).owner).toEqual(b);

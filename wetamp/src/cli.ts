@@ -1310,7 +1310,7 @@ function startRun(planPath: string, a: Args): number {
           throw new Error(`preflight: plan lint: ${plan_lint.warnings.join('; ')}`);
         // Report unreadable scope evidence before capacity inspection can fail on the same DB.
         const conflicts = scopeOverlaps(plan);
-        if (conflicts.length && !allow_overlap) {
+        if (!allow_overlap && conflicts.some(conflict => conflict.error !== undefined)) {
           print({
             ok: false,
             status: 'rejected',
@@ -1374,9 +1374,9 @@ function startRun(planPath: string, a: Args): number {
           print(failure);
           return EXIT_ALIAS_DRIFT;
         }
-        // Recheck under the shared launch lock so concurrent starts cannot both pass.
+        // Refresh warnings under the launch lock to include runs admitted during preflight.
         const overlap_warnings = scopeOverlaps(plan);
-        if (overlap_warnings.length && !allow_overlap) {
+        if (!allow_overlap && overlap_warnings.some(conflict => conflict.error !== undefined)) {
           print({ ok: false, status: 'rejected', reason: 'scope_overlap', overlap_warnings });
           return EXIT_USAGE;
         }
@@ -4271,6 +4271,7 @@ export function main(argv: string[]): number {
     console.log(a.flags.all ? allUsage() : USAGE);
     return 0;
   }
+  // DATABASE_URL makes the SQLite-backed run status unreadable.
   if (
     ['run', 'quick'].includes(verb) &&
     process.env.DATABASE_URL &&
