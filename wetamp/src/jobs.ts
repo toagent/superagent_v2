@@ -126,6 +126,16 @@ export const roleOf = (flag: Tier | undefined, env = process.env): Tier | null =
 
 const dir = (): string => join(home().sa, 'jobs');
 
+export function lastOutputPath(output: string): string {
+  const resolved = resolve(output);
+  return `${resolved.endsWith('.md') ? resolved.slice(0, -3) : resolved}.last.md`;
+}
+
+function outputFingerprint(path: string | undefined): string | null {
+  const stat = path ? statSync(path, { throwIfNoEntry: false }) : undefined;
+  return stat?.isFile() && stat.size > 0 ? `${String(stat.size)}:${String(stat.mtimeMs)}` : null;
+}
+
 /** tmp + rename：board 与 `jobs` 读到的要么是旧版本要么是新版本，不会是半个文件。 */
 function save(j: Job): void {
   const f = join(dir(), `${j.id}.json`);
@@ -248,8 +258,19 @@ async function exec(
   const launched = launcher(home().sa);
   const requestRef = f.request_ref ?? process.env.SA_JOB_REQUEST_REF?.trim();
   const id = newRunId();
+  const outputPath = f.output ? resolve(f.output) : undefined;
+  const lastPath = outputPath ? lastOutputPath(outputPath) : undefined;
+  let before: string | null = null;
+  const settleOutput = (text?: string): void => {
+    if (!outputPath || !lastPath) return;
+    if (text !== undefined) writeFileSync(lastPath, text);
+    const after = outputFingerprint(outputPath);
+    if (after !== null && after !== before) return;
+    if (text !== undefined) writeFileSync(outputPath, text);
+    else if (existsSync(lastPath)) writeFileSync(outputPath, readFileSync(lastPath));
+  };
   // The caller chose cwd; Codex's git-repo trust check would otherwise reject non-git dirs.
-  const codexCommand = () => ['codex', 'exec', '--json', '--skip-git-repo-check', '-o', resolve(f.output ?? join(dir(), `${id}.output`)), '-'];
+  const codexCommand = () => ['codex', 'exec', '--json', '--skip-git-repo-check', '-o', lastPath ?? resolve(join(dir(), `${id}.output`)), '-'];
   if (f.automatic && f.execution) cmd = f.execution.provider === 'codex' ? codexCommand()
     : f.execution.provider === 'agy' ? ['agy'] : ['claude', '-p'];
   const job: Job = {
@@ -428,6 +449,7 @@ async function exec(
           if (job.card && cardBytes && !cardHash)
             console.error(`job: prompt-file 与 --card 内容不一致，跳过写入 Neon 原生证明（card: ${job.card}）`);
           const nativeInit: { event: 'init'; conversation_id: string; init: { model: string } }[] = [];
+          before = outputFingerprint(outputPath);
           for await (const chunk of runAgy(launch.executable, agyArgs(job.execution.model), prompt,
             job.cwd, launch.env, { abortSignal: stop.signal }, {
               spawned: running,
@@ -456,10 +478,8 @@ async function exec(
               job.agy_input_sha256 = cardHash;
             }
             if (chunk.failure) console.error(`job: ${chunk.failure.evidence}`);
-            if (chunk.text) {
-              console.log(chunk.text);
-              if (f.output) writeFileSync(resolve(f.output), chunk.text);
-            }
+            if (chunk.text) console.log(chunk.text);
+            settleOutput(chunk.text);
           }
         } else {
           code = 1;
@@ -488,19 +508,19 @@ async function exec(
       if (input && f.execution?.provider === 'claude') cmd.push('--job-input');
       if (job.execution?.role === 'review') reviewBefore = reviewTree();
       const launchSignal = stop.signal;
-      if (!launchSignal.aborted) child = Bun.spawn(cmd, {
-        cwd: job.cwd,
-        env,
-        stdin: input ?? 'ignore',
-        stdout: f.output && f.execution?.provider === 'claude' ? 'pipe' : 'inherit',
-        stderr: 'inherit',
-      });
+      if (!launchSignal.aborted) {
+        before = outputFingerprint(outputPath);
+        child = Bun.spawn(cmd, {
+          cwd: job.cwd,
+          env,
+          stdin: input ?? 'ignore',
+          stdout: outputPath && f.execution?.provider === 'claude' ? 'pipe' : 'inherit',
+          stderr: 'inherit',
+        });
+      }
       if (child) {
         const output = child.stdout instanceof ReadableStream
-          ? new Response(child.stdout).text().then(text => {
-              process.stdout.write(text);
-              if (f.output) writeFileSync(resolve(f.output), text);
-            })
+          ? new Response(child.stdout).text()
           : undefined;
         running(child.pid);
         identity = setInterval(() => {
@@ -510,7 +530,11 @@ async function exec(
           }
         }, 5000);
         code = await child.exited;
-        await output;
+        const text = await output;
+        if (text !== undefined) {
+          process.stdout.write(text);
+          settleOutput(text);
+        } else if (job.execution?.provider === 'codex') settleOutput();
         if (outcomePath) {
           try {
             const value = JSON.parse(readFileSync(outcomePath, 'utf8')) as Record<string, unknown>;

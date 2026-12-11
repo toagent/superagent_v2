@@ -14,6 +14,7 @@ import {
 import {
   cleanJob,
   kindOf,
+  lastOutputPath,
   modelOf,
   projectJob,
   readJobs,
@@ -1122,7 +1123,9 @@ const input = await Bun.stdin.text(); console.log(JSON.stringify({ args: process
       );
       expect(received.args).toContain('-');
       expect(received.args).toContain('--skip-git-repo-check');
-      expect(received.args).toContain(output);
+      expect(lastOutputPath(output)).toBe(`${output}.last.md`);
+      expect(received.args[received.args.indexOf('-o') + 1]).toBe(lastOutputPath(output));
+      expect(received.args).not.toContain(output);
       expect(JSON.stringify(received.args)).not.toContain(contents);
       expect(stderr).toContain('selected codex/');
       expect(stderr).toContain('全 Codex 模式');
@@ -1130,6 +1133,43 @@ const input = await Bun.stdin.text(); console.log(JSON.stringify({ args: process
         'codex'
       );
     }
+  });
+  // prettier-ignore
+  test('Codex preserves a new report and backfills missing, empty or unchanged reports', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md'), output = join(root, 'report.md');
+    writeFileSync(prompt, 'fixture prompt');
+    writeFileSync(join(root, 'codex'), `#!/usr/bin/env bun
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (process.env.WRITE_REPORT === 'yes') writeFileSync('report.md', 'full report');
+writeFileSync(args[args.indexOf('-o') + 1], 'last reply');
+`, { mode: 0o755 });
+    setClaudeDown();
+    for (const initial of [undefined, '', 'stale report', 'rewrite']) {
+      if (existsSync(output)) unlinkSync(output);
+      if (initial !== undefined) writeFileSync(output, initial);
+      const p = run(promptArgs('codex-report', 'general', prompt, '--output', 'report.md'), '', root, {
+        PATH: `${root}:${process.env.PATH!}`, WRITE_REPORT: initial === 'rewrite' ? 'yes' : 'no',
+      });
+      const [stderr, exit] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+      expect(exit, stderr).toBe(0);
+      expect(readFileSync(output, 'utf8')).toBe(initial === 'rewrite' ? 'full report' : 'last reply');
+      expect(readFileSync(join(root, 'report.last.md'), 'utf8')).toBe('last reply');
+    }
+  });
+  // prettier-ignore
+  test('Claude keeps the full report and saves the stdout reply separately', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md'), output = join(root, 'report.md');
+    writeFileSync(prompt, 'fixture prompt');
+    writeFileSync(join(root, 'claude'), `#!/bin/sh
+case "$1" in plugin) echo '[]';; *) cat >/dev/null; printf 'full report' >report.md; echo '{"type":"result","is_error":false,"result":"last reply"}';; esac
+`, { mode: 0o755 });
+    const p = run(promptArgs('claude-report', 'general', prompt, '--output', output, '--mode', 'single:claude'),
+      '', root, { PATH: `${root}:${process.env.PATH!}` });
+    const [stderr, exit] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    expect(exit, stderr).toBe(0);
+    expect(readFileSync(output, 'utf8')).toBe('full report');
+    expect(readFileSync(join(root, 'report.last.md'), 'utf8')).toBe('last reply\n');
   });
   test('automatic Claude records typed failure while a missing outcome preserves health and exit', async () => {
     const root = tmp(),
