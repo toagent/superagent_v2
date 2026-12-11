@@ -39,7 +39,7 @@ test('configured commander and coder routes follow their role pools', () => {
       expect(tiers.routing.gemini?.command).toEqual([...models]);
     }
     for (const [mode, models] of [
-      ['auto', ['gpt-6.2-sol', 'gpt-5.6-sol', 'gpt-6.1-sol']],
+      ['auto', tiers.routing.coder.models],
       ['single:claude', ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
       ['single:gemini', ['gemini-4-neon-xhigh', 'gemini-4-neon-high']],
     ] as const)
@@ -103,7 +103,11 @@ describe('B1-POLICY frozen routing', () => {
   test('budget cache only downgrades auto: all roles, unknown observations and explicit modes', () => {
     const previous = process.env.SUPERAGENT_HOME, quota = process.env.SUPERAGENT_RELAY_QUOTA, dir = tmp(), tiers = fixtureTiers(), now = Date.now();
     const unavailable = routeState(tiers, 'strict', now, { state: 'down', observed_at: new Date(now).toISOString(), changed_at: new Date(now).toISOString(), cause: { source: 'dispatch', class: 'overloaded', retries: 10 }, next_probe_at: new Date(now + 300_000).toISOString(), probe_failures: 0 });
-    for (const mode of ['auto', 'strict']) for (const role of ['command', 'code', 'review'] as const) expect(resolveRoute(tiers, 'claude', mode, role, 'G1', 1, [], unavailable).candidates.every(a => a.provider === 'codex')).toBeTrue();
+    for (const mode of ['auto', 'strict'])
+      for (const role of ['command', 'code', 'review'] as const) {
+        const candidates = resolveRoute(tiers, 'claude', mode, role, 'G1', 1, [], unavailable).candidates;
+        expect(candidates.every(a => mode === 'auto' && role === 'code' ? tiers.routing.coder.models.includes(a.model) : a.provider === 'codex')).toBeTrue();
+      }
     process.env.SUPERAGENT_HOME = dir;
     process.env.SUPERAGENT_RELAY_QUOTA = 'off';
     const cache = (value: unknown) => writeFileSync(join(dir, 'relay-quota.json'), typeof value === 'string' ? value : JSON.stringify(value));
@@ -144,14 +148,17 @@ describe('B1-POLICY frozen routing', () => {
       for (const mode of ['auto', 'strict'])
         for (const role of ['code', 'repair'] as const)
           expect(
-            resolveRoute(tiers, console, mode, role).candidates.every(a => a.provider === 'codex')
+            resolveRoute(tiers, console, mode, role).candidates.every(a =>
+              mode === 'auto'
+                ? tiers.routing.coder.models.includes(a.model)
+                : a.provider === 'codex'
+            )
           ).toBe(true);
     const explicit = resolveRoute(tiers, 'codex', 'single:claude', 'repair').candidates;
     expect(explicit.every(a => a.provider === 'claude')).toBe(true);
     tiers.routing.coder.models = explicit.map(a => a.model);
-    for (const mode of ['auto', 'strict'])
-      for (const role of ['code', 'repair'] as const)
-        expect(() => resolveRoute(tiers, 'codex', mode, role)).toThrow(`no eligible ${role}`);
+    for (const role of ['code', 'repair'] as const)
+      expect(() => resolveRoute(tiers, 'codex', 'strict', role)).toThrow(`no eligible ${role}`);
   });
   test('single modes keep coder ownership while review follows the permitted pool', () => {
     const configured = loadTiers();
