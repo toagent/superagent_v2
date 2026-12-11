@@ -17,7 +17,7 @@ import type { answerNtfyDecision } from './decisions';
 import { assertEngineAccess, currentEngineSnapshot } from './engine';
 import type { Heartbeat, TickRecord, TickStage } from './heartbeat';
 import { installMode } from './install-mode';
-import { inspectProcess } from './launcher';
+import { inspectProcess, launcher } from './launcher';
 import { artifactsOf, readJson } from './ledger';
 import { mergeTask } from './merge';
 import {
@@ -190,6 +190,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
     flags: ['allow-overlap', 'adopt', 'fresh'],
     operatorFlags: ['fake', 'lint-override'],
   },
+  { command: 'grant', audience: 'agent', positionals: '<calls>', flags: ['reason'] },
   { command: 'retro', audience: 'agent', positionals: '<run>', flags: ['effect', 'improve'] },
   {
     command: 'plan',
@@ -404,6 +405,47 @@ export function parseArgs(argv: string[]): Args {
   const { values, positionals } = parse({ args: argv, options: OPTIONS, allowPositionals: true });
   if (positionals[0] === 'quick') quickSize(values.size);
   return { _: positionals, flags: values };
+}
+
+export function grantCommand({ _: args, flags }: Args): number {
+  const raw = args[1];
+  const calls = Number(raw);
+  const { reason } = flags;
+  if (
+    args.length !== 2 ||
+    Object.keys(flags).some(flag => flag !== 'reason' && flag !== 'json') ||
+    !/^\d+$/.test(raw) ||
+    !Number.isSafeInteger(calls) ||
+    calls < 1 ||
+    !reason?.trim()
+  ) {
+    console.error('用法：superagent grant <正安全整数> --reason "<用户原话>"');
+    return EXIT_USAGE;
+  }
+  const sa = home().sa;
+  const who = launcher(sa);
+  const { derivedBy } = load('../hooks/guard.cjs') as {
+    derivedBy: (
+      payload: { cwd: string },
+      client: NonNullable<typeof who>['client']
+    ) => string | null;
+  };
+  if (!who?.session_id?.trim() || derivedBy({ cwd: process.cwd() }, who.client)) {
+    console.error('无法确定当前元帅会话，请在自己的元帅会话中运行 superagent grant。');
+    return EXIT_USAGE;
+  }
+  const session = who.session_id;
+  const { recordInvestigationGrant } = load('../hooks/hook-state.cjs') as {
+    recordInvestigationGrant: (
+      home: string,
+      session: string,
+      calls: number,
+      reason: string
+    ) => number;
+  };
+  const used = recordInvestigationGrant(sa, session, calls, reason);
+  console.log(JSON.stringify({ session, calls, used, remaining: calls - used }));
+  return 0;
 }
 
 interface Broadcast {

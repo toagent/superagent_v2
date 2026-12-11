@@ -299,23 +299,28 @@ function commanderGate(payload, client, env, text, root) {
       if (!labels.length) return outcomeNotice;
       return once(state, 'investigate', payload, () => {
         const calls = state.investigate_calls === undefined ? 0 : state.investigate_calls;
-        if (!Number.isSafeInteger(calls) || calls < 0) throw new Error('排查计量状态损坏');
+        const grant = state.investigate_grant;
+        const limit = grant?.calls ?? gate.investigate_calls;
+        if (!Number.isSafeInteger(calls) || calls < 0 ||
+            (grant !== undefined && (!Number.isSafeInteger(grant?.calls) || grant.calls < 1)))
+          throw new Error('排查计量状态损坏');
         const recent = state.investigate_recent ?? [];
         const message =
-          `排查预算已用完（${gate.investigate_calls} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。测试、构建、部署与线上核验等执行命令不计入预算。`;
+          `排查预算已用完（${limit} 次）。请在后台用 ${DISPATCH_HELP} 把排查交给将军，派出后预算自动恢复。测试、构建、部署与线上核验等执行命令不计入预算。`;
         const next = calls + labels.length;
-        if (next > gate.investigate_calls && block && pureRead) {
+        if (next > limit && block && pureRead) {
           const history = recent.length ? `最近计数类别：${recent.join('、')}。` : '';
-          return deny(`G-1 ${message}${history}`);
+          return deny(`G-1 ${message}${history}用户明确授权更高上限时：superagent grant <次数> --reason '<用户原话>'。`);
         }
-        state.investigate_calls = next;
+        state.investigate_calls = Math.min(next, Number.MAX_SAFE_INTEGER);
         state.investigate_recent = [...recent, ...labels].slice(-3);
-        if (!block && calls <= gate.investigate_calls && next > gate.investigate_calls)
+        if (!block && calls <= limit && next > limit)
           return { systemMessage: `SUPERAGENT advisory G-1: ${message}` };
-        const remaining = gate.investigate_calls - next;
+        const remaining = limit - next;
         if (block && remaining <= 2 && !state.investigate_warned) {
           state.investigate_warned = true;
-          return { systemMessage: `SUPERAGENT G-1：排查预算剩 ${remaining} 次，后续只读排查请交将军。` };
+          const grantedLimit = grant === undefined ? '' : `（上限 ${limit} 次）`;
+          return { systemMessage: `SUPERAGENT G-1：排查预算剩 ${remaining} 次${grantedLimit}，后续只读排查请交将军。` };
         }
         return null;
       }) ?? outcomeNotice;

@@ -88,7 +88,15 @@ function recordSuccessfulDispatch(home, launcher) {
   const file = sessionStateFile(home, launcher.session_id);
   if (fs.existsSync(file)) withState(file, resetInvestigation);
 }
+function recordInvestigationGrant(home, session, calls, reason) {
+  return withState(sessionStateFile(home, session), state => {
+    const used = state.investigate_calls === undefined ? 0 : state.investigate_calls;
+    if (!Number.isSafeInteger(used) || used < 0) throw new Error('排查计量状态损坏');
+    state.investigate_grant = { calls, reason, at: new Date().toISOString() };
+    return used;
+  });
+}
 module.exports = {
   withLock, withState, atomicWrite, once, markNotice, bunExecutable, sessionStateFile,
-  resetInvestigation, recordSuccessfulDispatch,
+  resetInvestigation, recordSuccessfulDispatch, recordInvestigationGrant,
 };

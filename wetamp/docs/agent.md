@@ -182,7 +182,7 @@ Orca 对话版 Neon 的默认目录为 `~/Library/Application Support/orca/antig
 
 ## 元帅微改与排查护栏（G-1）
 
-`policy.commander_gate` 默认是 `{"mode":"block","investigate_calls":12}`。
+`tiers.json` 的 `policy.commander_gate.investigate_calls` 设置默认排查上限。
 元帅首次调用工具时记录会话的 Git 工作树基线，HEAD 变化后重建。后续调用比较已暂存和未暂存的改动，
 按 `micro_edit` 的 30 行或 2 个文件、禁止新建代码文件及 `risk_paths` 判断是否超限。原生结构化编辑
 仍在执行前计量。仓库外的计划和 scratch、仓库内的豁免路径不计。超限后可用只读 Git 查看、等待、交接和
@@ -196,6 +196,9 @@ Shell 分类会拆开管道、连接命令和 `bash -lc` 的内容，并处理 `
   其中独立排查段继续扣减，例如 `git status && bun test`。
 - 执行或引擎输出后的管道格式化不计费，例如 `bun test | tail -20` 和 `superagent status | head`。
 - `superagent run`、`quick` 或 `job exec` 成功后复位排查预算。
+
+用户明确授权后，在当前元帅会话运行 `superagent grant <次数> --reason '<用户原话>'`。
+次数须为正安全整数。授权保留本会话已用次数，派单成功重置用量后仍沿用授权上限。
 
 `policy.commander_gate.rules` 可覆盖内置命令分类，按去除包装后的 argv 匹配最长前缀。
 例如 `[{"prefix":["sqlite3"],"class":"read"},{"prefix":["git","log"],"class":"exec"}]`。

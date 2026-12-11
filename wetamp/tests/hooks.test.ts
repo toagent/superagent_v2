@@ -307,7 +307,9 @@ test('agy ACP permits shell writes before execution and observes actual reposito
 });
 
 test('agy ACP counts inline probes and summaries without prediction, retaining native risk checks', () => {
-  const { call } = agyFixture();
+  const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 12 } });
+  symlinkSync(join(HOOKS, '../node_modules'), join(hooks, '../node_modules'));
+  const { call, home } = agyFixture(hooks);
   const shell = (CommandLine: string) => call('run_command', { CommandLine }, null, CommandLine);
   const summary = "python3 -c 'import json,sys; print(json.load(sys.stdin))'";
   const child = (argv: string[]) => {
@@ -325,6 +327,12 @@ test('agy ACP counts inline probes and summaries without prediction, retaining n
     expect(shell(cmd), cmd).toEqual({ decision: 'allow' });
   for (const cmd of ['python3 -c ""', 'node -e', `${summary} > a.ts`])
     expect(shell(cmd), cmd).toEqual({ decision: 'allow' });
+  const stateFile = join(
+    home,
+    'hooks',
+    `${createHash('sha256').update('fixture').digest('hex')}.json`
+  );
+  expect(JSON.parse(readFileSync(stateFile, 'utf8')).investigate_calls).toBe(12);
   const nodeWrite = `node -e 'require("fs").writeFileSync("a.ts", "")'`;
   const curlWrite = child(['curl', '-q', '--output', 'a.ts', 'https://example.com']);
   expect(shell(nodeWrite)?.reason).toContain('排查预算');
@@ -1427,8 +1435,9 @@ describe('guard.cjs', () => {
   }, 30_000);
 
   test('G-1 排查预算：三端去重，拒绝第 13 次，派单后恢复', () => {
-    const { home, repo, guard } = setup();
-    const agy = agyFixture();
+    const hooks = hooksWith({ commander_gate: { mode: 'block', investigate_calls: 12 } });
+    const { home, repo, guard } = setup(hooks);
+    const agy = agyFixture(hooks);
     for (const client of ['claude', 'codex', 'agy']) {
       const invoke = (p: object, env?: Record<string, string>) =>
         reason(guard(client, { session_id: `budget-${client}`, ...p }, env));

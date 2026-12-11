@@ -89,10 +89,11 @@ test('内联脚本计入排查，执行造成的写入在下一次调用判定',
 
 test('混合调用越过排查预算且去重，耗尽后拒绝纯排查', () => {
   const { call, state } = fixture();
-  for (let i = 0; i < 12; i++) expect(call('git status')).toBeUndefined();
+  const limit: number = requireHook('../tiers.json').policy.commander_gate.investigate_calls;
+  for (let i = 0; i < limit; i++) expect(call('git status')).toBeUndefined();
   expect(call('git status && superagent land r', 'land')).toBeUndefined();
   expect(call('git status && bun test | tail -1', 'test')).toBeUndefined();
   expect(call('git status && bun test | tail -1', 'test')).toBeUndefined();
-  expect(state().investigate_calls).toBe(14);
+  expect(state().investigate_calls).toBe(limit + 2);
   expect(call('git status')).toContain('排查预算');
 });
