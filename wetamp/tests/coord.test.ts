@@ -36,7 +36,7 @@ import {
 import { ownerLost } from '../src/archon';
 import * as native from '../src/archon';
 import * as landing from '../src/land';
-import { main, scopeOverlaps, waitRun, type Ledger } from '../src/cli';
+import { broadcastCommand, main, parseArgs, scopeOverlaps, waitRun, type Ledger } from '../src/cli';
 import { loadPlan } from '../src/plan';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 
@@ -50,6 +50,7 @@ const hooks = req('../hooks/coord.cjs') as {
   repoScope: typeof repoScope;
   isRunOwnershipEvidence: (run: RunRef, status?: string) => boolean;
   unread: (sa: string, who: Identity, seen: string[]) => Message[];
+  notifications: (messages: unknown[]) => string | null;
 };
 const a: Identity = {
   client: 'codex',
@@ -986,6 +987,25 @@ test('hook legacy fallback, repository backlog after takeover, and released tomb
   c.release(s.scope, b);
   expect(c.owner(runScope).owner).toBeNull();
   expect(hooks.unread(s.sa, a, []).filter(m => !m.type)).toHaveLength(0);
+});
+test('global broadcasts persist, project into unread notifications, and clear or expire', () => {
+  const s = setup(),
+    archon = join(s.root, 'archon');
+  mkdirSync(archon);
+  process.env.SUPERAGENT_HOME = s.sa;
+  process.env.ARCHON_HOME = archon;
+  broadcastCommand(parseArgs(['broadcast', 'service outage', '--ttl', '120']));
+  const record = JSON.parse(readFileSync(join(s.sa, 'broadcasts.jsonl'), 'utf8'));
+  expect(hooks.unread(s.sa, a, []) as unknown[]).toContainEqual({
+    type: 'broadcast',
+    id: record.id,
+    message: 'service outage',
+  });
+  expect(
+    hooks.notifications([{ type: 'broadcast', id: record.id, message: 'service outage' }])
+  ).toBe(`【全局广播 ${record.id}】service outage`);
+  broadcastCommand(parseArgs(['broadcast', '--clear', record.id]));
+  expect(hooks.unread(s.sa, a, [])).toHaveLength(0);
 });
 test('no or expiry settles one owner generation; a new owner asks once; stale yes is fenced', () => {
   const s = setup();

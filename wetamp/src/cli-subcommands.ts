@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { basename, join } from 'node:path';
 import { parseArgs as parse } from 'node:util';
@@ -145,6 +146,9 @@ export const OPTIONS = {
   priority: { type: 'string' },
   effect: { type: 'string', multiple: true },
   improve: { type: 'string', multiple: true },
+  ttl: { type: 'string' },
+  list: { type: 'boolean' },
+  clear: { type: 'boolean' },
 } as const;
 
 type OptionName = keyof typeof OPTIONS;
@@ -239,6 +243,12 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
     command: 'handoff',
     audience: 'agent',
     flags: ['to', 'kind', 'title', 'body-file', 'evidence', 'severity'],
+  },
+  {
+    command: 'broadcast',
+    audience: 'agent',
+    positionals: '[message] [id]',
+    flags: ['ttl', 'list', 'clear'],
   },
   {
     command: 'inbox',
@@ -394,6 +404,77 @@ export function parseArgs(argv: string[]): Args {
   const { values, positionals } = parse({ args: argv, options: OPTIONS, allowPositionals: true });
   if (positionals[0] === 'quick') quickSize(values.size);
   return { _: positionals, flags: values };
+}
+
+interface Broadcast {
+  id: string;
+  message: string;
+  created_at: string;
+  expires_at: string;
+  cleared_at?: string;
+}
+
+export function broadcastCommand(a: Args): number {
+  const file = join(home().sa, 'broadcasts.jsonl');
+  const records = (): Broadcast[] => {
+    try {
+      return readFileSync(file, 'utf8')
+        .split('\n')
+        .flatMap(line => {
+          try {
+            const value = JSON.parse(line) as Partial<Broadcast>;
+            return typeof value.id === 'string' && typeof value.message === 'string'
+              ? [value as Broadcast]
+              : [];
+          } catch {
+            return [];
+          }
+        });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  };
+  const active = (value: Broadcast, now = Date.now()) =>
+    !value.cleared_at && Date.parse(value.expires_at) > now;
+  if (a.flags.list) {
+    print(records().filter(value => active(value)));
+    return 0;
+  }
+  if (a.flags.clear) {
+    const id = a._[1],
+      now = Date.now(),
+      current = records();
+    let count = 0;
+    const next = current.map(value => {
+      if (active(value, now) && (!id || value.id === id)) {
+        count++;
+        return { ...value, cleared_at: new Date(now).toISOString() };
+      }
+      return value;
+    });
+    writeFileSync(
+      file,
+      next.map(value => JSON.stringify(value)).join('\n') + (next.length ? '\n' : '')
+    );
+    print({ cleared: count, id: id || null });
+    return 0;
+  }
+  const message = a._[1]?.trim();
+  if (!message) throw new Error('broadcast <消息> | --list | --clear [id]');
+  const ttl = Number(a.flags.ttl ?? 120);
+  if (!Number.isFinite(ttl) || ttl <= 0)
+    throw new Error('broadcast --ttl must be a positive number');
+  const created = new Date(),
+    value: Broadcast = {
+      id: randomUUID(),
+      message,
+      created_at: created.toISOString(),
+      expires_at: new Date(created.getTime() + ttl * 60_000).toISOString(),
+    };
+  appendFileSync(file, `${JSON.stringify(value)}\n`);
+  print(value);
+  return 0;
 }
 
 export type NtfyTickRecord = TickRecord &

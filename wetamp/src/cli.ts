@@ -313,6 +313,7 @@ import {
   USAGE,
   allUsage,
   runSuperviseTickCli,
+  broadcastCommand,
 } from './cli-subcommands';
 
 export const CLI_GLOBAL_OPTIONS = [
@@ -334,6 +335,7 @@ export {
   USAGE,
   allUsage,
   runSuperviseTickCli,
+  broadcastCommand,
 } from './cli-subcommands';
 
 export const consoleLaunchdLabel = (): string =>
@@ -4150,6 +4152,8 @@ export function main(argv: string[]): number {
       return code;
     });
   switch (verb) {
+    case 'broadcast':
+      return broadcastCommand(a);
     case 'secret': {
       const options = { vault: a.flags.vault, dryRun: a.flags['dry-run'], prune: a.flags.prune };
       if (target === 'sync') {

@@ -9,7 +9,7 @@ const READ_TOOLS = [
   'mcp__codegraph__*', 'mcp__serena__*',
 ];
 const NEUTRAL = new Set(['cd', 'pwd', 'echo', 'true', 'false', 'which', 'date', 'printf', 'test', '[']);
-const RECOVERY = new Set(['run', 'quick', 'wait', 'inbox', 'ask', 'retro', 'land', 'decide', 'handoff']);
+const RECOVERY = new Set(['run', 'quick', 'wait', 'inbox', 'ask', 'retro', 'land', 'decide', 'handoff', 'broadcast']);
 const INLINE_FLAGS = new Map([
   ['node', /^(?:-[ep]|-pe|--eval|--print)$/],
   ['bun', /^(?:-[ep]|-pe|--eval|--print)$/],

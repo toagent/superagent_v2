@@ -46,6 +46,22 @@ function files(home, dir) {
     throw error;
   }
 }
+function activeBroadcasts(saHome, now = Date.now()) {
+  try {
+    return fs.readFileSync(path.join(saHome, 'broadcasts.jsonl'), 'utf8').split('\n').flatMap(line => {
+      try {
+        const value = JSON.parse(line);
+        return value && typeof value.id === 'string' && typeof value.message === 'string' &&
+          !value.cleared_at && Date.parse(value.expires_at) > now
+          ? [{ type: 'broadcast', id: value.id, message: value.message }]
+          : [];
+      } catch { return []; }
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    return [];
+  }
+}
 // Equivalent git-common-dir identity without spawning git from a hook (also follows linked worktrees).
 function repoScope(file) {
   let dir = resolvePath(path.resolve(file));
@@ -240,12 +256,16 @@ function unread(home, who, seen = [], archon, _notify, now = Date.now) {
       if (seen.includes(id)) return [];
       return [{ id, type: 'responsibility', item }];
     });
-  return inbox.concat(due);
+  const broadcasts = activeBroadcasts(home, now()).filter(message => !seen.includes(message.id));
+  return inbox.concat(due, broadcasts);
 }
 function notifications(messages) {
   const duties = messages.filter(m => m.type === 'responsibility'),
-    inbox = messages.filter(m => m.type !== 'responsibility'),
+    broadcasts = messages.filter(m => m.type === 'broadcast'),
+    inbox = messages.filter(m => m.type !== 'responsibility' && m.type !== 'broadcast'),
     parts = [];
+  if (broadcasts.length)
+    parts.push(broadcasts.map(m => `【全局广播 ${m.id}】${m.message}`).join('\n'));
   if (duties.length)
     parts.push(
       `需要处理 ${duties.length} 项：${duties.map(m => `${m.item.id} ${m.item.waiting_for} → ${m.item.next}`).join('；')}`
@@ -273,5 +293,6 @@ module.exports = {
   abandoned,
   isRunOwnershipEvidence,
   unread,
+  activeBroadcasts,
   notifications,
 };
