@@ -19,6 +19,8 @@ const fixture = (): string => {
     join(root, 'wetamp/tests/foo.test.ts'),
     "import { foo } from '../src/foo';\nvoid foo;\n"
   );
+  writeFileSync(join(root, 'wetamp/src/bar.ts'), 'export const bar = 1;\n');
+  writeFileSync(join(root, 'wetamp/tests/bar.test.ts'), 'export const barTest = true;\n');
   writeFileSync(join(root, 'wetamp/src/cli.ts'), 'export const cli = 1;\n');
   for (let i = 0; i < 16; i++)
     writeFileSync(join(root, `wetamp/tests/hub-${String(i)}.test.ts`), "import '../src/cli';\n");
@@ -81,6 +83,22 @@ test('direct unit test consumers report info instead of blocking until covered o
   const hinted = planPrecheck(subject, root);
   expect(hinted.blocking).toEqual([]);
   expect(hinted.info.join('\n')).not.toContain('wetamp/tests/foo.test.ts');
+});
+
+test('same-name tests missing from scope.write emit an informational warning', () => {
+  const root = fixture();
+  const result = planPrecheck(plan(root, ['wetamp/src/bar.ts'], []), root);
+  expect(result.blocking).toEqual([]);
+  expect(result.info.join('\n')).toContain('wetamp/tests/bar.test.ts');
+});
+
+test('same-name tests covered by scope.write do not emit a duplicate warning', () => {
+  const root = fixture();
+  const result = planPrecheck(
+    plan(root, ['wetamp/src/bar.ts', 'wetamp/tests/bar.test.ts'], []),
+    root
+  );
+  expect(result.info.filter(line => line.includes('wetamp/tests/bar.test.ts'))).toHaveLength(0);
 });
 
 test('size:L packages emit an informational split hint without blocking', () => {

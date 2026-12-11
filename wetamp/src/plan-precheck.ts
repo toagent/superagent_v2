@@ -39,6 +39,17 @@ const commandTests = (cmd: string): string[] =>
   });
 const moduleKey = (path: string): string =>
   path.replace(/\.(?:cjs|js|ts)$/, '').replace(/\/index$/, '');
+const sameNameTests = (source: string): string[] => {
+  const match = /^(.*\/)([^/]+)\.(cjs|js|ts)$/.exec(source);
+  if (!match) return [];
+  const [, dir, stem, extension] = match;
+  const candidates = [`${dir}${stem}.test.${extension}`, `${dir}${stem}.spec.${extension}`];
+  if (dir.includes('/src/')) {
+    const testDir = dir.replace('/src/', '/tests/');
+    candidates.push(`${testDir}${stem}.test.${extension}`, `${testDir}${stem}.spec.${extension}`);
+  }
+  return candidates;
+};
 const importedModules = (test: string, text: string): string[] => {
   const aliases = [
     ...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*createRequire\s*\(/g),
@@ -167,6 +178,7 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
   const blocking: string[] = [], info: string[] = [], tree = new Set((git(repo, 'ls-tree', '-r', '--name-only', plan.base_ref) ?? '').split(/\r?\n/).filter(Boolean));
   const tests = [...tree].filter(path => /^wetamp\/(?:scripts|tests)\/[^/]+\.test\.ts$/.test(path) && existsSync(join(repo, path)));
   const consumers = new Map<string, string[]>();
+  const reportedTests = new Set<string>();
   let knownDebts: Set<string> | null = null;
   if (plan.packages.some(pkg => pkg.closes_debt?.length)) {
     try {
@@ -218,9 +230,15 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
     for (const source of sources) {
       const callers = consumers.get(moduleKey(source)) ?? [];
       const missing = callers.filter(test => !covered(test, write) && !covered(test, pkg.scope.read_hint ?? []));
-      if (!missing.length) continue;
-      const message = `${prefix}${source} 的直接单元测试调用方：${missing.join(', ')}；加入 scope.write，或写入 scope.read_hint 说明无需修改`;
-      info.push(callers.length > 15 ? `${message}（枢纽模块，共 ${String(callers.length)} 个测试，仅提示）` : message);
+      if (missing.length) {
+        const message = `${prefix}${source} 的直接单元测试调用方：${missing.join(', ')}；加入 scope.write，或写入 scope.read_hint 说明无需修改`;
+        info.push(callers.length > 15 ? `${message}（枢纽模块，共 ${String(callers.length)} 个测试，仅提示）` : message);
+        for (const test of missing) reportedTests.add(test);
+      }
+      for (const test of sameNameTests(source)) {
+        if (tree.has(test) && !covered(test, write) && !covered(test, pkg.scope.read_hint ?? []) && !reportedTests.has(test))
+          info.push(`${prefix}${source} 对应测试文件 ${test} 未加入 scope.write`);
+      }
     }
     for (const generator of generators) {
       const touched = generator.inputs.some(input => covered(input, write) ||
