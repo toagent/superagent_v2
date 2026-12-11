@@ -351,17 +351,14 @@ export function resolveRoute(
   if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
   const coding = role === 'code' || role === 'repair';
-  const claudeBudgetDegraded = mode === 'auto' && state.budget.degraded;
-  const claudeHealthDegraded = ['auto', 'strict'].includes(mode) && state.claude.state !== 'up';
-  const claudeDegraded = claudeBudgetDegraded || claudeHealthDegraded;
-  // Auto coder nodes keep the configured multi-provider pool so dispatch can
-  // fail over after a typed provider outage. Explicit single modes stay pinned.
-  if (console !== 'gemini' && claudeDegraded && !(coding && mode === 'auto' && !claudeBudgetDegraded)) mode = 'single:chatgpt';
+  const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
+    (['auto', 'strict'].includes(mode) && state.claude.state !== 'up');
+  if (console !== 'gemini' && claudeDegraded) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
   if (mode === 'single:chatgpt') console = 'codex';
   const vendor = mode === 'single:claude' ? 'claude'
     : mode === 'single:chatgpt' || (role === 'review' && claudeDegraded) ? 'codex' : null;
-  const coderProvider = neonCoder ? 'agy' : mode === 'auto' ? undefined : mode === 'single:claude' ? 'claude' : 'codex';
+  const coderProvider = neonCoder ? 'agy' : mode === 'single:claude' ? 'claude' : 'codex';
   // single:chatgpt keeps reviews on Codex; only single:claude opens the configured review pool.
   const reviewIgnoresVendor = role === 'review' && mode === 'single:claude';
   const models =
@@ -371,7 +368,7 @@ export function resolveRoute(
   const effort = effortFor(t, role === 'command' ? 'code' : role, risk, round);
   const candidates = [...new Set(models)]
     .map(model => ({ model, provider: providerOf(model), effort }))
-    .filter(a => !coding || coderProvider === undefined || a.provider === coderProvider)
+    .filter(a => !coding || a.provider === coderProvider)
     .filter(
       a => (role === 'command' || !vendor || reviewIgnoresVendor || a.provider === vendor) && (role !== 'review' || !authors.includes(a.model))
     );
@@ -400,7 +397,7 @@ const reviewerAlt = (pool: Alias[], reviewer: Alias): Alias =>
 
 /** 渲染全部别名；console=codex 的评审池用 -codex 后缀别名，run 时由 runAliases 钉成 @sa-reviewer。 */
 export function renderAliases(t: Tiers): Record<string, Alias> {
-  const coder = mk(t.routing.coder.models[0]);
+  const coder = { ...resolveRoute(t, 'codex').candidates[0], effort: 'high' };
   const out: Record<string, Alias> = { '@sa-coder': coder };
   for (const c of ['claude', 'codex'] as const) {
     const pool = t.routing.reviewer.by_console[c].map(mk);

@@ -711,7 +711,12 @@ test('BYPASS_CAPACITY generic Archon dispatch observes exhausted budgets', async
 
 test('runtime coder failover stays on Codex and retains native role config', async () => {
   const s = runtimeFixture();
-  s.tiers.routing.coder.models = pool.map(c => c.model);
+  s.tiers.routing.coder.models = [
+    'claude-opus-5',
+    pool[0].model,
+    'gemini-4-neon-high',
+    pool[1].model,
+  ];
   writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
   const calls: SendQueryOptions[] = [];
   const native = fake(options => {
@@ -731,13 +736,19 @@ test('runtime coder failover stays on Codex and retains native role config', asy
     )
   );
   expect(calls.map(call => call.model)).toEqual(['gpt-6.1-sol', 'gpt-6-sol']);
+  expect(readPolicyAttempts(s.artifacts).map(({ provider, status }) => [provider, status])).toEqual(
+    [
+      ['codex', 'failed'],
+      ['codex', 'completed'],
+    ]
+  );
   expect(calls.every(call => call.nodeConfig?.denied_tools === undefined)).toBe(true);
   expect(chunks.some(c => c.type === 'warning' && c.code === 'superagent.vendor_failover')).toBe(
     false
   );
 });
 
-test('runtime coder failover crosses to a healthy provider after a typed 503', async () => {
+test('dispatch follows an eligible cross-vendor pool after a typed 503', async () => {
   const s = setup({
     type: 'result',
     isError: true,

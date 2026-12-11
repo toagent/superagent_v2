@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import {
   assertSQLite,
   loadTiers,
+  providerOf,
+  renderAliases,
   resolveRoute,
   routeState,
   runAliases,
@@ -39,7 +41,7 @@ test('configured commander and coder routes follow their role pools', () => {
       expect(tiers.routing.gemini?.command).toEqual([...models]);
     }
     for (const [mode, models] of [
-      ['auto', tiers.routing.coder.models],
+      ['auto', tiers.routing.coder.models.filter(model => providerOf(model) === 'codex')],
       ['single:claude', ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
       ['single:gemini', ['gemini-4-neon-xhigh', 'gemini-4-neon-high']],
     ] as const)
@@ -106,7 +108,7 @@ describe('B1-POLICY frozen routing', () => {
     for (const mode of ['auto', 'strict'])
       for (const role of ['command', 'code', 'review'] as const) {
         const candidates = resolveRoute(tiers, 'claude', mode, role, 'G1', 1, [], unavailable).candidates;
-        expect(candidates.every(a => mode === 'auto' && role === 'code' ? tiers.routing.coder.models.includes(a.model) : a.provider === 'codex')).toBeTrue();
+        expect(candidates.every(a => a.provider === 'codex')).toBeTrue();
       }
     process.env.SUPERAGENT_HOME = dir;
     process.env.SUPERAGENT_RELAY_QUOTA = 'off';
@@ -144,21 +146,26 @@ describe('B1-POLICY frozen routing', () => {
   });
   test('auto and strict coder routes use only Codex and fail without Codex candidates', () => {
     const tiers = fixtureTiers();
-    for (const console of ['claude', 'codex'] as const)
+    const [first, second, claude] = tiers.routing.coder.models;
+    const gemini = 'gemini-4-neon-high';
+    tiers.routing.coder.models = [claude, second, gemini, first, second];
+    for (const console of ['claude', 'codex', 'gemini'] as const)
       for (const mode of ['auto', 'strict'])
         for (const role of ['code', 'repair'] as const)
-          expect(
-            resolveRoute(tiers, console, mode, role).candidates.every(a =>
-              mode === 'auto'
-                ? tiers.routing.coder.models.includes(a.model)
-                : a.provider === 'codex'
-            )
-          ).toBe(true);
-    const explicit = resolveRoute(tiers, 'codex', 'single:claude', 'repair').candidates;
-    expect(explicit.every(a => a.provider === 'claude')).toBe(true);
-    tiers.routing.coder.models = explicit.map(a => a.model);
-    for (const role of ['code', 'repair'] as const)
-      expect(() => resolveRoute(tiers, 'codex', 'strict', role)).toThrow(`no eligible ${role}`);
+          expect(resolveRoute(tiers, console, mode, role).candidates.map(a => a.model)).toEqual([
+            second,
+            first,
+          ]);
+    expect(renderAliases(tiers)['@sa-coder']).toEqual(runAliases('codex', tiers)['@sa-coder']);
+    expect(resolveRoute(tiers, 'codex', 'single:claude', 'repair').candidates[0].model).toBe(
+      claude
+    );
+    for (const models of [[claude, gemini], []]) {
+      tiers.routing.coder.models = models;
+      for (const mode of ['auto', 'strict'])
+        for (const role of ['code', 'repair'] as const)
+          expect(() => resolveRoute(tiers, 'codex', mode, role)).toThrow(`no eligible ${role}`);
+    }
   });
   test('single modes keep coder ownership while review follows the permitted pool', () => {
     const configured = loadTiers();
