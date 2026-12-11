@@ -172,20 +172,17 @@ const tally = (rows: Sample[], metric: (typeof metrics)[number]) => {
     }),
   };
 };
+const summarize = (rows: Sample[]) =>
+  Object.fromEntries(metrics.map(metric => [metric, tally(rows, metric)])) as Record<
+    (typeof metrics)[number],
+    ReturnType<typeof tally>
+  >;
 export function analyze(rows: Sample[], now: number) {
   const window = (day: number) => rows.filter(r => r.at >= now - DAY * day && r.at < now);
   const daily = window(1),
     weekly = window(7);
-  const last_24h = {
-    first: tally(daily, 'first'),
-    tokens: tally(daily, 'tokens'),
-    elapsed: tally(daily, 'elapsed'),
-  };
-  const last_7d = {
-    first: tally(weekly, 'first'),
-    tokens: tally(weekly, 'tokens'),
-    elapsed: tally(weekly, 'elapsed'),
-  };
+  const last_24h = summarize(daily),
+    last_7d = summarize(weekly);
   const deviation = Object.fromEntries(
     metrics.map(metric => {
       const days = Array.from({ length: 7 }, (_, i) =>
