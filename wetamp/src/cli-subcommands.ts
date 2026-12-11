@@ -7,7 +7,9 @@ import { openTerminalScreen } from './board/screen';
 import { confined } from './board/workflow';
 import type { Asks } from './cli';
 import { classifyRun, EXIT_USAGE, ledgers, loadAsks, print, saveAsk } from './cli-classify';
-import { home } from './config';
+import { home, WETAMP } from './config';
+import { INTAKE_USAGE } from './intake';
+import { ENGINE_ACTION_USAGE } from './engine';
 import { caller, coord, repoScope, same } from './coord';
 import { COORD_OPTIONS } from './coord/commands';
 import type { answerNtfyDecision } from './decisions';
@@ -34,6 +36,24 @@ import {
 import type { answerHeldOwnerAsk } from './reclaim';
 import { relayQuota } from './relay-quota';
 
+import { createLoader, type Snapshot } from './board/data';
+import type { TickMode } from './cli';
+import {
+  claudeCommanderFailover,
+  collectGenerals,
+  cockpit,
+  heartbeat,
+  shouldWriteHeartbeat,
+  presence,
+  syncDecisionChannel,
+  loadCurrentDecisions,
+  reclaimTick,
+  launchMaintenance,
+  refreshClaudeHealth,
+  syncOrcaDeliveries,
+  writeAtomic,
+  tickOutput,
+} from './cli';
 // The board and decision handlers consume CLI projections themselves. Load them on demand.
 const load = createRequire(import.meta.url);
 
@@ -126,6 +146,238 @@ export const OPTIONS = {
   effect: { type: 'string', multiple: true },
   improve: { type: 'string', multiple: true },
 } as const;
+
+type OptionName = keyof typeof OPTIONS;
+interface CommandUsage {
+  command: string;
+  audience: 'agent' | 'operator';
+  positionals?: string;
+  flags: readonly OptionName[];
+  operatorFlags?: readonly OptionName[];
+}
+
+export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
+  {
+    command: 'quick',
+    audience: 'agent',
+    flags: [
+      'goal',
+      'card',
+      'accept',
+      'accept-timeout',
+      'environment',
+      'console',
+      'scope',
+      'risk',
+      'size',
+      'bump',
+      'review-reason',
+      'no-cache',
+      'base',
+      'repo',
+      'request-ref',
+      'allow-overlap',
+    ],
+  },
+  {
+    command: 'run',
+    audience: 'agent',
+    positionals: '<plan.json>',
+    flags: ['allow-overlap', 'adopt', 'fresh'],
+    operatorFlags: ['fake', 'lint-override'],
+  },
+  { command: 'retro', audience: 'agent', positionals: '<run>', flags: ['effect', 'improve'] },
+  {
+    command: 'plan',
+    audience: 'agent',
+    positionals: 'check <file> | draft <brief> <output>',
+    flags: [],
+    operatorFlags: ['lint-override'],
+  },
+  {
+    command: 'debt',
+    audience: 'agent',
+    positionals: 'list|close <id>...',
+    flags: ['repo', 'open', 'reason', 'diagnose'],
+  },
+  { command: 'wait', audience: 'agent', positionals: '<run>...', flags: ['timeout'] },
+  { command: 'status', audience: 'agent', positionals: '<run>', flags: [] },
+  { command: 'brief', audience: 'agent', positionals: '<run>', flags: [] },
+  { command: 'work find', audience: 'agent', flags: ['terms-json', 'limit', 'json'] },
+  { command: 'work queue', audience: 'agent', flags: ['json'] },
+  { command: 'land', audience: 'agent', positionals: '<run>', flags: ['apply'] },
+  {
+    command: 'merge',
+    audience: 'agent',
+    positionals: '<task-worktree>',
+    flags: ['dry-run', 'message-file', 'accept', 'into'],
+  },
+  { command: 'resume', audience: 'agent', positionals: '<run>', flags: ['reconciled'] },
+  {
+    command: 'recover',
+    audience: 'agent',
+    positionals: '<run>',
+    flags: ['evidence', 'reconciled'],
+  },
+  { command: 'cancel', audience: 'agent', positionals: '<run>', flags: ['reason'] },
+  {
+    command: 'abandon',
+    audience: 'agent',
+    positionals: '<run>...',
+    flags: ['mine', 'status', 'before', 'reason'],
+  },
+  {
+    command: 'decide',
+    audience: 'agent',
+    positionals: '<run> approve|reject|retry',
+    flags: ['pkg', 'hint', 'all-held'],
+  },
+  { command: 'owner', audience: 'agent', positionals: '[path|run]', flags: [] },
+  { command: 'claim', audience: 'agent', positionals: '[path|run]', flags: ['takeover', 'reason'] },
+  { command: 'release', audience: 'agent', positionals: '[path|run]', flags: [] },
+  {
+    command: 'handoff',
+    audience: 'agent',
+    flags: ['to', 'kind', 'title', 'body-file', 'evidence', 'severity'],
+  },
+  {
+    command: 'inbox',
+    audience: 'agent',
+    positionals: '[accepted|rejected|done]',
+    flags: ['all', 'ack', 'note', 'wait', 'timeout'],
+  },
+  {
+    command: 'ask',
+    audience: 'agent',
+    positionals: '[status <id>|answer <id> <option>]',
+    flags: [
+      'source',
+      'spec',
+      'title',
+      'body',
+      'option',
+      'risk',
+      'expires-at',
+      'default-on-expiry',
+      'callback',
+      'recommend',
+      'why',
+    ],
+  },
+  { command: 'notify', audience: 'agent', flags: ['id', 'title', 'body', 'priority'] },
+  {
+    command: 'job exec',
+    audience: 'agent',
+    flags: [
+      'title',
+      'request-ref',
+      'card',
+      'prompt-file',
+      'output',
+      'log',
+      'role',
+      'mode',
+      'risk',
+      'round',
+      'author-model',
+      'review-reason',
+      'worktree',
+      'base',
+    ],
+  },
+  { command: 'jobs', audience: 'agent', flags: ['all'] },
+  { command: 'models', audience: 'agent', flags: ['mode'] },
+  {
+    command: 'report',
+    audience: 'agent',
+    flags: ['full', 'since'],
+    operatorFlags: ['by-engine', 'baseline-days', 'review-whitelist'],
+  },
+  { command: 'quota', audience: 'agent', flags: [] },
+  { command: 'health', audience: 'agent', flags: ['cwd', 'verbose', 'days'] },
+  {
+    command: 'secret',
+    audience: 'operator',
+    positionals: 'set|list|rm <NAME>|sync|init-op',
+    flags: ['vault', 'dry-run', 'prune', 'host'],
+  },
+  {
+    command: 'rollover',
+    audience: 'agent',
+    positionals: '<start|accept|wait|cancel|status|context> [token]',
+    flags: ['reason', 'user', 'timeout'],
+  },
+  {
+    command: 'intake',
+    audience: 'agent',
+    positionals: INTAKE_USAGE.slice('intake '.length),
+    flags: ['repo'],
+  },
+  { command: 'reclaim', audience: 'operator', flags: ['json'] },
+  { command: 'reauthorize', audience: 'operator', positionals: '<run>', flags: [] },
+  { command: 'ntfy', audience: 'operator', positionals: 'pause|resume|status', flags: [] },
+  {
+    command: 'memory',
+    audience: 'operator',
+    positionals: 'propose|publish|import <file>',
+    flags: [],
+  },
+  { command: 'usage', audience: 'operator', flags: ['since', 'repo', 'refresh'] },
+  {
+    command: 'console',
+    audience: 'operator',
+    positionals: 'start|stop|status|url',
+    flags: ['open'],
+  },
+  { command: 'gc', audience: 'operator', flags: ['dry-run'] },
+  { command: 'scratch-clean', audience: 'operator', flags: ['session', 'dry-run'] },
+  { command: 'supervise-tick', audience: 'operator', flags: ['schedule', 'runs', 'no-global'] },
+  { command: 'maintenance-tick', audience: 'operator', flags: [] },
+  { command: 'nightly-evolve', audience: 'operator', flags: [] },
+  {
+    command: 'engine',
+    audience: 'operator',
+    positionals: ENGINE_ACTION_USAGE,
+    flags: ['bootstrap-evidence', 'base', 'console', 'scenario', 'matrix', 'parallel'],
+  },
+  { command: 'heartbeat', audience: 'operator', flags: ['watch', 'cwd', 'all'] },
+  {
+    command: 'board',
+    audience: 'operator',
+    positionals: '[run]',
+    flags: ['once', 'interval', 'limit'],
+  },
+  { command: 'job clean', audience: 'operator', positionals: '<id>', flags: [] },
+  { command: 'export', audience: 'operator', flags: [] },
+];
+
+const optionUsage = (name: OptionName): string => {
+  const option = OPTIONS[name];
+  const metavar = 'metavar' in option ? option.metavar : 'v';
+  const value = option.type === 'string' ? ` <${metavar}>${'multiple' in option ? '...' : ''}` : '';
+  return ` [--${name}${value}]`;
+};
+const loadExport = createRequire(import.meta.url);
+const usageLine = (entry: CommandUsage, all: boolean): string => {
+  if (entry.command === 'export') {
+    const { EXPORT_USAGE } = loadExport('./export') as typeof import('./export');
+    return `  ${EXPORT_USAGE.replace(/^usage: superagent /, '')}`;
+  }
+  const flags = all ? [...entry.flags, ...(entry.operatorFlags ?? [])] : entry.flags;
+  return `  ${entry.command}${entry.positionals ? ` ${entry.positionals}` : ''}${flags.map(optionUsage).join('')}`;
+};
+const renderUsage = (all: boolean): string =>
+  [
+    'usage: superagent <command> [options]',
+    ...CLI_COMMAND_USAGE.filter(command => all || command.audience === 'agent').map(command =>
+      usageLine(command, all)
+    ),
+    '  JSON；exit: 0完成 1失败 2取消 3待决 4运行 5漂移 64用法 75暂拒',
+    '  运维：superagent --help --all',
+    `  文档：${join(WETAMP, 'docs/agent.md')}`,
+  ].join('\n');
+export const USAGE = renderUsage(false);
+export const allUsage = (): string => renderUsage(true);
 
 export interface Args {
   _: string[];
@@ -680,4 +932,179 @@ export async function mergeCli(argv: string[]): Promise<number> {
   });
   print(result.value);
   return result.exit;
+}
+
+export async function runSuperviseTickCli(
+  refresh = async (): Promise<unknown> => (await import('./web/server')).refreshConsole(),
+  sync = async (snapshot: Snapshot): Promise<unknown> =>
+    (await import('./orca')).syncOrca(snapshot),
+  mode: TickMode = {},
+  load?: () => Promise<Snapshot>,
+  reclaimTask = reclaimTick,
+  startMaintenance: () => unknown = import.meta.main ? launchMaintenance : () => undefined,
+  syncDecisions?: () => ReturnType<typeof syncDecisionChannel>,
+  publishDecisions = publishPendingNtfy,
+  refreshHealth = refreshClaudeHealth,
+  runActions = tickOutput
+): Promise<number> {
+  let tickLoader: ReturnType<typeof createLoader> | undefined;
+  const loadTick = (limit: number) => (tickLoader ??= createLoader())(limit);
+  load ??= () => loadTick(20);
+  syncDecisions ??= () => syncDecisionChannel({}, () => loadCurrentDecisions(loadTick));
+  const errors: string[] = [];
+  const stages = {} as Omit<NtfyTickRecord, 'at'>;
+  const result = async (
+    stage: keyof typeof stages,
+    run: () => unknown,
+    errorLabel: string = stage
+  ): Promise<unknown> => {
+    const started = Date.now();
+    try {
+      const value = await run();
+      stages[stage] = {
+        ok: true,
+        duration_ms: Date.now() - started,
+        ...(value && typeof value === 'object' && 'skipped' in value
+          ? { skipped: String(value.skipped) }
+          : {}),
+      };
+      return value;
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      stages[stage] = { ok: false, duration_ms: Date.now() - started, error };
+      errors.push(`${errorLabel} failed: ${error}`);
+      return undefined;
+    }
+  };
+  if (!mode.noGlobal) await result('reclaim', reclaimTask);
+  else stages.reclaim = { ok: true, duration_ms: 0, skipped: 'no-global' };
+  await result(
+    'console',
+    () => (mode.noGlobal ? { skipped: 'no-global' } : refresh()),
+    'console refresh'
+  );
+  let output: Record<string, unknown> = {};
+  await result('ntfy_sync', async () => {
+    if (mode.noGlobal) return { skipped: 'no-global' };
+    const synced = await syncDecisions();
+    if (synced.failed) throw new Error(`ntfy callback failures: ${String(synced.failed)}`);
+    return synced;
+  });
+  const exit =
+    ((await result('actions', () => runActions(mode, value => (output = value)))) as
+      | number
+      | undefined) ?? 1;
+  await result(
+    'failover',
+    () => {
+      if (mode.noGlobal) return { skipped: 'no-global' };
+      refreshHealth();
+      return claudeCommanderFailover();
+    },
+    'commander failover'
+  );
+  let snapshot: Snapshot | undefined;
+  if (!mode.noGlobal)
+    snapshot = (await result('collect', async () => {
+      const value = await load();
+      value.general = collectGenerals(value);
+      return value;
+    })) as Snapshot | undefined;
+  else stages.collect = { ok: true, duration_ms: 0, skipped: 'no-global' };
+  if (snapshot)
+    await result('publish', () => {
+      const path = join(home().sa, 'heartbeat.json'),
+        now = Date.now();
+      const next = Object.assign(
+        heartbeat(snapshot, cockpit(snapshot, now), now, who => presence(who, home().sa)),
+        {
+          held_runs: snapshot.rows
+            .filter(row => row.state.startsWith('held:'))
+            .map(row => row.run_id),
+        }
+      );
+      let previous: Heartbeat | undefined;
+      try {
+        previous = readJson(path) as Heartbeat | undefined;
+      } catch {
+        /* corrupt cache is replaced */
+      }
+      const changed = shouldWriteHeartbeat(previous, next, now);
+      if (changed) writeAtomic(path, JSON.stringify(next, null, 2) + '\n');
+      return changed ? undefined : { skipped: 'unchanged' };
+    });
+  else
+    stages.publish = {
+      ok: true,
+      duration_ms: 0,
+      skipped: mode.noGlobal ? 'no-global' : 'collect-failed',
+    };
+  await result('ntfy_publish', () =>
+    mode.noGlobal ? { skipped: 'no-global' } : publishDecisions()
+  );
+  if (exit)
+    stages.actions = {
+      ok: false,
+      duration_ms: stages.actions?.duration_ms ?? 0,
+      error: 'tick actions failed',
+    };
+  await result(
+    'orca',
+    async () => {
+      if (mode.noGlobal) return { skipped: 'no-global' };
+      const synced = snapshot ? await sync(snapshot) : { skipped: 'collect-failed' };
+      if (synced && typeof synced === 'object' && 'error' in synced)
+        throw new Error(String(synced.error));
+      return synced;
+    },
+    'orca sync'
+  );
+  await result('orca_delivery', () =>
+    mode.noGlobal ? { skipped: 'no-global' } : syncOrcaDeliveries()
+  );
+  const details = ['actions', 'gc', 'scratch'].flatMap(key =>
+    Array.isArray(output[key])
+      ? (output[key] as Record<string, unknown>[]).filter(item => item.action !== 'none')
+      : []
+  );
+  const global = output.global as { gc_ms?: unknown } | undefined;
+  const unavailable = output.unavailable as { count?: number } | undefined;
+  const gcMs =
+    typeof output.gc_ms === 'number'
+      ? output.gc_ms
+      : typeof global?.gc_ms === 'number'
+        ? global.gc_ms
+        : undefined;
+  if (!mode.noGlobal)
+    writeAtomic(
+      join(home().sa, 'tick.json'),
+      JSON.stringify({ at: new Date().toISOString(), ...stages }, null, 2) + '\n'
+    );
+  if (!mode.noGlobal)
+    try {
+      startMaintenance();
+    } catch (e) {
+      const record = {
+        at: new Date().toISOString(),
+        maintenance: {
+          ok: false,
+          duration_ms: 0,
+          error: e instanceof Error ? e.message : String(e),
+        },
+      };
+      writeAtomic(join(home().sa, 'maintenance.json'), JSON.stringify(record, null, 2) + '\n');
+    }
+  console.log(
+    JSON.stringify({
+      heartbeat: new Date().toISOString(),
+      action_count: details.length,
+      error_count: details.filter(item => item.ok === false).length + errors.length,
+      ...(gcMs === undefined ? {} : { gc_ms: gcMs }),
+      ...(Array.isArray(output.groups) ? { groups: output.groups } : {}),
+      ...(typeof unavailable?.count === 'number' && unavailable.count > 0 ? { unavailable } : {}),
+      ...(details.length ? { details } : {}),
+      ...(errors.length ? { errors } : {}),
+    })
+  );
+  return exit;
 }
