@@ -941,7 +941,9 @@ export async function runSuperviseTickCli(
   mode: TickMode = {},
   load?: () => Promise<Snapshot>,
   reclaimTask = reclaimTick,
-  startMaintenance: () => unknown = import.meta.main ? launchMaintenance : () => undefined,
+  startMaintenance: () => unknown = Bun.main === join(import.meta.dir, 'cli.ts')
+    ? launchMaintenance
+    : () => undefined,
   syncDecisions?: () => ReturnType<typeof syncDecisionChannel>,
   publishDecisions = publishPendingNtfy,
   refreshHealth = refreshClaudeHealth,

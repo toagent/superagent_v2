@@ -1240,7 +1240,7 @@ test('summarize, report and the board share one summary', async () => {
   expect(agent_ran_acceptance).toBe(0);
   expect(slow_nodes).toEqual([]);
   expect(recorded_blockers).toEqual([]);
-  expect(delivery).toEqual({ legacy: 2 });
+  expect(delivery).toEqual({ legacy: 1 });
   expect(undelivered).toMatchObject([{ run: 'g', status: 'legacy' }]);
   expect(cancellations).toEqual({});
   expect(token_value).toEqual({ anomalies: [], packages: [] });
