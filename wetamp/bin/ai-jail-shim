@@ -24,6 +24,17 @@ if [[ "$name" == agy && -n "${AGY_LLM_GATEWAY_URL:-}" &&
   export AGY_LLM_GATEWAY_API_KEY="$ANTIGRAVITY_API_KEY"
 fi
 
+if [[ "$name" == agy && -z "${AGY_LLM_GATEWAY_URL:-}" &&
+      -z "${HTTPS_PROXY:-}" && -z "${https_proxy:-}" ]]; then
+  if ! /usr/bin/nc -z -G 1 127.0.0.1 7890 >/dev/null 2>&1; then
+    echo "ai-jail-shim: agy 官方登录需要本机代理，127.0.0.1:7890 无法连接，请启动 FlClash 后重试。" >&2
+    exit 1
+  fi
+  export HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890
+  export ALL_PROXY=socks5://127.0.0.1:7890
+  export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY"
+fi
+
 args=("$@")
 if [ "$name" = codex ]; then
   rewritten=()

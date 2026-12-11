@@ -197,7 +197,9 @@ describe('ai-jail', () => {
     mkdirSync(bin, { recursive: true });
     const security = join(bin, 'security');
     const env = { HOME: home, PATH: `${jail}/bin:${bin}:/usr/bin:/bin`, SECURITY_BIN: security };
-    const run = (client: string) => Bun.spawnSync([client], { env }).exitCode;
+    const existing = 'http://existing.example.invalid';
+    const run = (client: string) =>
+      Bun.spawnSync([client], { env: { ...env, HTTPS_PROXY: existing } }).exitCode;
     expect(run(shim)).toBe(127);
     const executable = (path: string, body: string) =>
       writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -232,6 +234,7 @@ describe('ai-jail', () => {
       const result = Bun.spawnSync([join(jail, 'bin', client)], {
         env: {
           ...env,
+          HTTPS_PROXY: existing,
           AGY_LLM_GATEWAY_URL: gatewayUrl,
           ...(key === undefined ? {} : { AGY_LLM_GATEWAY_API_KEY: key }),
           EXPECTED_GATEWAY_KEY: expected,
@@ -241,6 +244,41 @@ describe('ai-jail', () => {
       });
       expect(result.stdout.toString(), client).toBe(expected ? 'set' : 'empty');
       expect(result.exitCode, client).toBe(0);
+    }
+
+    // Only the fixture copy resolves nc via PATH, keeping the test independent of host Clash.
+    const installedShim = join(jail, 'ai-jail-shim');
+    writeFileSync(installedShim, readFileSync(installedShim, 'utf8').replace('/usr/bin/nc', 'nc'));
+    const marker = join(home, 'nc-args');
+    executable(join(bin, 'nc'), 'printf "%s" "$*" > "$PROBE"; exit "$NC_STATUS"');
+    executable(
+      join(bin, 'agy'),
+      'printf "%s|" "$HTTP_PROXY" "$HTTPS_PROXY" "$ALL_PROXY" "$http_proxy" "$https_proxy" "$all_proxy" "$NO_PROXY"'
+    );
+    const bypass = 'example.invalid';
+    const http = 'http://127.0.0.1:7890',
+      socks = 'socks5://127.0.0.1:7890';
+    const localProxy = [http, http, socks, http, http, socks, bypass, ''].join('|');
+    const emptyProxy = `||||||${bypass}|`;
+    const proxyEnv = { ...env, NO_PROXY: bypass, PROBE: marker };
+    const proxyCases = [
+      [{}, '1', ''],
+      [{ HTTPS_PROXY: '', https_proxy: '', AGY_LLM_GATEWAY_URL: '' }, '0', localProxy],
+      [{ HTTPS_PROXY: existing }, undefined, `|${existing}|||||${bypass}|`],
+      [{ https_proxy: existing }, undefined, `||||${existing}||${bypass}|`],
+      [{ AGY_LLM_GATEWAY_URL: url }, undefined, emptyProxy],
+    ] as const;
+    for (const [overrides, status, expected] of proxyCases) {
+      writeFileSync(marker, '');
+      const result = Bun.spawnSync([shim], {
+        env: { ...proxyEnv, NC_STATUS: status ?? '1', ...overrides },
+      });
+      expect(result.exitCode).toBe(status === '1' ? 1 : 0);
+      expect(result.stdout.toString()).toBe(expected);
+      expect(readFileSync(marker, 'utf8')).toBe(
+        status === undefined ? '' : '-z -G 1 127.0.0.1 7890'
+      );
+      if (status === '1') expect(result.stderr.toString()).toMatch(/官方登录.*7890.*FlClash.*重试/);
     }
   });
 
