@@ -266,6 +266,10 @@ describe('ai-jail', () => {
       [{ HTTPS_PROXY: '', https_proxy: '', AGY_LLM_GATEWAY_URL: '' }, '0', localProxy],
       [{ HTTPS_PROXY: existing }, undefined, `|${existing}|||||${bypass}|`],
       [{ https_proxy: existing }, undefined, `||||${existing}||${bypass}|`],
+      [{ HTTP_PROXY: existing }, undefined, `${existing}||||||${bypass}|`],
+      [{ http_proxy: existing }, undefined, `|||${existing}|||${bypass}|`],
+      [{ ALL_PROXY: socks }, undefined, `||${socks}||||${bypass}|`],
+      [{ all_proxy: socks }, undefined, `|||||${socks}|${bypass}|`],
       [{ AGY_LLM_GATEWAY_URL: url }, undefined, emptyProxy],
     ] as const;
     for (const [overrides, status, expected] of proxyCases) {

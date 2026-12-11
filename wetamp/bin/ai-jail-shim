@@ -25,7 +25,9 @@ if [[ "$name" == agy && -n "${AGY_LLM_GATEWAY_URL:-}" &&
 fi
 
 if [[ "$name" == agy && -z "${AGY_LLM_GATEWAY_URL:-}" &&
-      -z "${HTTPS_PROXY:-}" && -z "${https_proxy:-}" ]]; then
+      -z "${HTTPS_PROXY:-}" && -z "${https_proxy:-}" &&
+      -z "${HTTP_PROXY:-}" && -z "${http_proxy:-}" &&
+      -z "${ALL_PROXY:-}" && -z "${all_proxy:-}" ]]; then
   if ! /usr/bin/nc -z -G 1 127.0.0.1 7890 >/dev/null 2>&1; then
     echo "ai-jail-shim: agy 官方登录需要本机代理，127.0.0.1:7890 无法连接，请启动 FlClash 后重试。" >&2
     exit 1
