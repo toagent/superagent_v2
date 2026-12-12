@@ -16,6 +16,8 @@ import {
   wrapPolicyProvider,
 } from '../src/policy-executor';
 import { loadTiers, snapshotPolicy, type Alias } from '../src/config';
+import { recordAgyOutcome } from '../src/claude-health';
+import { loadModelRouting } from '../src/model-routing';
 import { executionTable } from '../src/execution';
 import type { Plan } from '../src/plan';
 import { executePolicy as dispatchPolicy } from '@archon/workflows/policy-dispatch';
@@ -746,6 +748,116 @@ test('runtime coder failover stays on Codex and retains native role config', asy
   expect(chunks.some(c => c.type === 'warning' && c.code === 'superagent.vendor_failover')).toBe(
     false
   );
+});
+
+test('frozen auto coder chain dispatches once per eligible model and excludes the actual author', async () => {
+  const neon = 'gemini-4-neon-high',
+    claude = pool[2].model,
+    actual = 'claude-opus-5-5';
+  const unavailable = (kind: 'transient' | 'quota_exhausted'): ResultChunk => ({
+    type: 'result',
+    isError: true,
+    failure: { class: kind, evidence: 'fixture' },
+  });
+  for (const mode of ['first-ok', 'neon-ok', 'neon-fails', 'neon-down', 'claude-budget'] as const) {
+    const s = runtimeFixture();
+    const fallback = mode === 'claude-budget' ? [claude, neon] : [neon, claude];
+    s.tiers.routing.coder.models = [pool[0].model, ...fallback, pool[1].model];
+    s.tiers.routing.reviewer.by_risk = { G1: [actual, 'claude-sonnet-5'] };
+    const calls: (string | undefined)[] = [];
+    await inRuntime(s.root, async () => {
+      const override = join(s.root, 'model-routing.json');
+      writeFileSync(override, JSON.stringify({ coder: s.tiers.routing.coder }));
+      const { tiers } = loadModelRouting('auto', s.tiers);
+      writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(tiers)));
+      writeFileSync(override, '{}');
+      if (mode === 'claude-budget')
+        writeFileSync(
+          join(s.root, 'relay-quota.json'),
+          JSON.stringify({
+            at: Date.now(),
+            claude_daily_usd: tiers.routing.budget.claude_daily_usd,
+          })
+        );
+      if (mode === 'neon-down')
+        recordAgyOutcome({
+          provider: 'agy',
+          source: 'dispatch',
+          ok: false,
+          class: 'quota_exhausted',
+        });
+      const coder = wrapPolicyProvider(
+        fake(({ model }) => {
+          calls.push(model);
+          return mode === 'first-ok' ? success : unavailable('transient');
+        }),
+        'codex',
+        candidate =>
+          fake((options, resume) => {
+            calls.push(options.model);
+            expect(resume).toBeUndefined();
+            if (candidate.provider === 'agy')
+              return mode === 'neon-ok' || mode === 'claude-budget'
+                ? success
+                : unavailable('quota_exhausted');
+            expect(options.nodeConfig?.maxBudgetUsd).toBe(s.tiers.policy.coder_budget_usd.claude);
+            return { ...success, resolvedModel: { id: actual } };
+          }).sendQuery
+      );
+      const dispatch = (provider: IAgentProvider, nodeId: string, model: string, resume?: string) =>
+        collect(
+          provider.sendQuery('p', s.root, resume, {
+            model,
+            env: { SA_POLICY_PATH: s.policyPath },
+            nodeConfig: { nodeId },
+          })
+        );
+      const node = mode === 'claude-budget' ? 'repair-core' : 'code-core';
+      const result = await dispatch(coder, node, pool[0].model, 'original');
+      expect(result.at(-2)).toMatchObject({ type: 'result', text: 'done' });
+      expect(calls).toEqual([
+        pool[0].model,
+        ...(mode === 'neon-ok' || mode === 'neon-fails' || mode === 'claude-budget' ? [neon] : []),
+        ...(mode === 'neon-fails' || mode === 'neon-down' ? [claude] : []),
+      ]);
+      if (mode === 'neon-fails') {
+        writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), JSON.stringify({ risk: 'G1' }));
+        const reviewer = wrapPolicyProvider(
+          fake(options => {
+            calls.push(options.model);
+            return success;
+          }),
+          'claude'
+        );
+        await dispatch(reviewer, 'review-m1-r1', actual);
+        expect(calls.at(-1)).toBe('claude-sonnet-5');
+      }
+    });
+  }
+});
+
+test('ordered dispatch stops after a tool call even if the vendor returns a retryable result', async () => {
+  const s = setup({
+    type: 'result',
+    isError: true,
+    failure: { class: 'transient', evidence: 'typed' },
+  });
+  const chunks = await collect(
+    executePolicy(
+      {
+        ...s.execution,
+        preserveCandidateOrder: true,
+        async *sendQuery(...args) {
+          yield { type: 'tool_call', toolCallId: 'one', name: 'run' };
+          yield* s.execution.sendQuery(...args);
+        },
+      },
+      'p',
+      '/scratch'
+    )
+  );
+  expect(s.calls).toEqual([pool[0].model]);
+  expect(chunks.at(-2)).toMatchObject({ type: 'result', failure: { class: 'transient' } });
 });
 
 test('dispatch follows an eligible cross-vendor pool after a typed 503', async () => {

@@ -184,6 +184,8 @@ export interface Tiers {
     budget: { claude_daily_usd: number; claude_medium_usd: number; codex_warning_usd: number };
     commander: { by_console: ConsolePools };
     coder: { models: string[] };
+    /** True only when the user routing file explicitly supplied coder. */
+    coder_auto_fallback?: true;
     reviewer: {
       by_console: ConsolePools;
       by_risk?: Partial<Record<Pkg['risk'], string[]>>;
@@ -322,6 +324,7 @@ export function validateTiers(t: Tiers): Tiers {
 export interface Route {
   candidates: Alias[];
   effort: string;
+  preserveCandidateOrder?: true;
 }
 export interface RouteState {
   budget: ReturnType<typeof readBudgetState>;
@@ -371,7 +374,8 @@ export function resolveRoute(
   const coding = role === 'code' || role === 'repair';
   const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
     (['auto', 'strict'].includes(mode) && state.claude.state !== 'up');
-  if (console !== 'gemini' && claudeDegraded) mode = 'single:chatgpt';
+  const orderedCoderFallback = coding && mode === 'auto' && t.routing.coder_auto_fallback === true;
+  if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
   if (mode === 'single:chatgpt') console = 'codex';
   const vendor = mode === 'single:claude' ? 'claude'
@@ -386,13 +390,13 @@ export function resolveRoute(
   const effort = effortFor(t, role === 'command' ? 'code' : role, risk, round);
   const candidates = [...new Set(models)]
     .map(model => ({ model, provider: providerOf(model), effort }))
-    .filter(a => !coding || a.provider === coderProvider)
+    .filter(a => !coding || orderedCoderFallback || a.provider === coderProvider)
     .filter(
       a => (role === 'command' || !vendor || reviewIgnoresVendor || a.provider === vendor) && (role !== 'review' || !authors.includes(a.model))
     );
   if (!candidates.length && !allowEmpty)
     throw new Error(`mode ${mode}: no eligible ${role} model for ${risk} R${String(round)}`);
-  return { candidates, effort };
+  return orderedCoderFallback ? { candidates, effort, preserveCandidateOrder: true } : { candidates, effort };
 }
 
 /** JSON key order never changes the policy's content identity. */

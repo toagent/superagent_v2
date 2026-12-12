@@ -61,6 +61,23 @@ test('models init writes valid defaults once at 0600', () => {
   expect(readFileSync(path, 'utf8')).toBe(before);
 });
 
+test('default models lists the user chain in order and rejects a non-Codex first model', () => {
+  const home = tmp(),
+    path = join(home, 'model-routing.json');
+  const models = () => JSON.parse(cli(home, 'models', '--json').stdout.toString());
+  expect(models().codex.general).toEqual(
+    resolveRoute(loadTiers(), 'codex').candidates.map(a => a.model)
+  );
+  const chain = ['gpt-6.2-sol', 'gemini-4-neon-high', 'claude-opus-5-5'];
+  writeFileSync(path, JSON.stringify({ coder: { models: chain } }));
+  expect(models().codex.general).toEqual(chain);
+  writeFileSync(path, JSON.stringify({ coder: { models: [...chain].reverse() } }));
+  const rejected = cli(home, 'models', '--json');
+  expect(rejected.exitCode).not.toBe(0);
+  expect(rejected.stderr.toString()).toContain('single:gemini');
+  expect(rejected.stderr.toString()).toContain('single:claude');
+});
+
 test('bad routing rejects plan draft before a provider is invoked', () => {
   const home = tmp(),
     path = join(home, 'model-routing.json'),

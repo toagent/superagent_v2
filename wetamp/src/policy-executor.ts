@@ -198,7 +198,7 @@ function runtimeExecution(
     route.risk = effectiveRisk(route.risk, evidence);
   }
   const state = routeState(tiers, plan.mode),
-    candidates = executionRoute(
+    { candidates, preserveCandidateOrder } = executionRoute(
       tiers,
       plan.console ?? 'claude',
       plan.mode,
@@ -206,10 +206,15 @@ function runtimeExecution(
       authors,
       state,
       gemini
-    ).candidates;
-  let claudeAvailable = plan.mode === 'single:claude' || state.claude.state === 'up';
+    );
+  let claudeAvailable =
+    plan.mode === 'single:claude' ||
+    (state.claude.state === 'up' && (!preserveCandidateOrder || !state.budget.degraded));
   const tracksAgy = candidates.some(candidate => candidate.provider === 'agy');
-  let agyAvailable = !tracksAgy || isAgyAvailable(readAgyHealth());
+  let agyAvailable =
+    !tracksAgy ||
+    ((!preserveCandidateOrder || options.execContext?.kind !== 'container') &&
+      isAgyAvailable(readAgyHealth()));
   const nativeProvider = gemini ? (candidates[0]?.provider ?? 'codex') : provider;
   const gitStatus = (dir: string): string | undefined => {
     const check = Bun.spawnSync(['git', '-C', dir, 'status', '--porcelain'], {
@@ -275,6 +280,7 @@ function runtimeExecution(
     events: () => events,
     requestedModel: options.model,
     requiresExactSession: options.nodeConfig?.requiresExactSession,
+    preserveCandidateOrder,
     provider: nativeProvider,
     sendQuery:
       gemini && candidates[0]
@@ -350,6 +356,9 @@ function runtimeExecution(
           sandbox: undefined,
           mcp: undefined,
           ...executionNode(route, candidate),
+          ...(preserveCandidateOrder && candidate.provider === 'claude'
+            ? { maxBudgetUsd: policy.coder_budget_usd.claude }
+            : {}),
           ...(gemini ? { allowed_tools: [] } : {}),
         },
       };

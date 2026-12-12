@@ -1296,7 +1296,7 @@ function startRun(planPath: string, a: Args): number {
       );
       if (!a.flags.fresh && !adoptId) rulesChecked.plan_lint.rejected = true;
     }
-    const { tiers } = loadModelRouting();
+    const { tiers } = loadModelRouting(plan.mode ?? 'auto');
     const health = refreshClaudeHealth(undefined, undefined, tiers).health,
       admissionHealth = claudeAdmission(plan.mode, health);
     if (!admissionHealth.ok) {
@@ -4287,10 +4287,10 @@ export function main(argv: string[]): number {
         else console.log(path);
         return 0;
       }
-      const { tiers, overrides } = loadModelRouting();
+      const mode = a.flags.mode ?? 'auto';
+      const { tiers, overrides } = loadModelRouting(mode);
       refreshBudgetQuota();
-      const mode = a.flags.mode ?? 'auto',
-        health = refreshClaudeHealth(undefined, undefined, tiers).health,
+      const health = refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
         neon_health = readAgyHealth();
       // prettier-ignore
@@ -4320,7 +4320,9 @@ export function main(argv: string[]): number {
             console.log(
               `${c} ${r} [${sources[r as keyof typeof sources]}]: ${candidates.join(', ')}`
             );
-        if (routeNotice(state)) console.log(routeNotice(state));
+        if (tiers.routing.coder_auto_fallback && (state.budget.degraded || health.state !== 'up'))
+          console.log('Claude 预算或健康状态触发降级，派发将跳过链中的 Claude 候选');
+        else if (routeNotice(state)) console.log(routeNotice(state));
         if (neon_health.state === 'down')
           console.log(
             isAgyAvailable(neon_health)

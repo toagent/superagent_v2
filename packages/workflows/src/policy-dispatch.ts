@@ -53,6 +53,7 @@ export interface DispatchExecution<Candidate extends DispatchCandidate> {
   now?: () => number;
   requestedModel?: string;
   requiresExactSession?: boolean;
+  preserveCandidateOrder?: boolean;
 }
 
 /** One execution boundary consumes only typed failure classes; provider prose never selects a route. */
@@ -94,11 +95,13 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
           (a.cooldown_until ?? 0) > now()
       )
     );
-  const orderedCandidates = [...execution.candidates].sort(
-    (a, b) =>
-      Number(a.provider !== execution.provider) - Number(b.provider !== execution.provider) ||
-      cooling(a) - cooling(b)
-  );
+  const orderedCandidates = execution.preserveCandidateOrder
+    ? execution.candidates
+    : [...execution.candidates].sort(
+        (a, b) =>
+          Number(a.provider !== execution.provider) - Number(b.provider !== execution.provider) ||
+          cooling(a) - cooling(b)
+      );
   const candidates = execution.requiresExactSession
     ? orderedCandidates.filter(
         candidate =>
@@ -131,7 +134,9 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       execution.sendQueryFor &&
       !reassignmentBlocked &&
       ((priorFailure !== undefined && vendorFailed) || nativeUnavailable);
-    if (candidate.provider !== execution.provider && !canReassign) break;
+    if (execution.preserveCandidateOrder) {
+      if (candidate.provider !== previousProvider && !canReassign) continue;
+    } else if (candidate.provider !== execution.provider && !canReassign) break;
     const reassignment =
       candidate.provider !== previousProvider
         ? {
@@ -173,7 +178,8 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       writePolicyAttempts(execution.artifacts, attempts);
     };
     let result: ResultChunk | undefined,
-      settled = false;
+      settled = false,
+      toolObserved = false;
     const turnUsage: TokenUsage[] = [];
     const recordUsage = (): Pick<PolicyAttempt, 'provider' | 'model' | 'tokens'> | undefined => {
       const tokens = mergeTokenUsage(turnUsage);
@@ -204,7 +210,10 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
             usage.push(chunk.tokens);
           }
         } else if (chunk.type === 'settled') settled = true;
-        else yield chunk;
+        else {
+          toolObserved ||= chunk.type === 'tool_call' || chunk.type === 'tool_call_update';
+          yield chunk;
+        }
       }
     } catch (error) {
       attempt.status = 'failed';
@@ -237,6 +246,8 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     const failure = result?.failure;
     const failureClass = failure?.class;
     const failedByVendor = vendorFailure(failureClass);
+    if (execution.preserveCandidateOrder && failedByVendor && !toolObserved)
+      attempt.failed_before_tools = true;
     reassignmentBlocked ||= failureClass === 'auth' || failureClass === 'misconfigured';
     const cooldown =
       failureClass && Object.hasOwn(MODEL_FAILURE_COOLDOWN_MS, failureClass)
@@ -267,6 +278,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       return;
     }
     if (
+      (execution.preserveCandidateOrder && (toolObserved || attempt.status === 'completed')) ||
       (!failedByVendor && stillAvailable && cooldown === undefined) ||
       options.abortSignal?.aborted
     ) {

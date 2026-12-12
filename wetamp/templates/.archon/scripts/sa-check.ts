@@ -3060,14 +3060,16 @@ export function readAuthorEvidence(
     seen.add(run.id);
     const receipts = attempts.filter(a => owns(a.node));
     authors.push(
-      ...receipts.flatMap(a =>
-        a.provider === 'codex' && a.rerouted_models !== undefined
-          ? [...new Set([a.resolved ?? a.model, a.model, ...a.rerouted_models])].map(model => ({
-              model,
-              strength: 'pinned' as const,
-            }))
-          : [attemptIdentity([a], a.node, undefined, true)]
-      )
+      ...receipts
+        .filter(a => !a.failed_before_tools || a.resolved)
+        .flatMap(a =>
+          a.provider === 'codex' && a.rerouted_models !== undefined
+            ? [...new Set([a.resolved ?? a.model, a.model, ...a.rerouted_models])].map(model => ({
+                model,
+                strength: 'pinned' as const,
+              }))
+            : [attemptIdentity([a], a.node, undefined, true)]
+        )
     );
     const nodes = new Set(
       run.events

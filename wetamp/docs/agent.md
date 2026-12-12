@@ -126,8 +126,7 @@ Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制�
 | `codex`  | `gpt-6-astra` → `gpt-6.2-sol`                                         | ChatGPT 池 | ChatGPT 池，排除作者模型                                        |
 | `gemini` | `gemini-4-carbon-high` → `gemini-4-neon-xhigh` → `gemini-4-neon-high` | ChatGPT 池 | `claude-opus-5-5` → `gpt-5.6-sol` → `gpt-6-astra`，排除作者模型 |
 
-Claude 和 Codex 控制台沿用预算降级规则。Neon 将军仅在显式设置 `single:gemini` 时启用，
-并须关闭 `gemini_review`。
+Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设为 `single:gemini` 并关闭 `gemini_review`。
 
 `agy` 发起的 `job exec` 自动选模使用 Gemini 控制台。军师走 Gemini 评审池。将军默认走 Codex 池，可用 `--mode single:gemini` 显式选择 Neon。
 
@@ -144,7 +143,8 @@ Claude 和 Codex 控制台沿用预算降级规则。Neon 将军仅在显式设�
 { "coder": { "models": ["gpt-6.2-sol", "gpt-6.1-sol", "claude-opus-5-5", "gemini-4-neon-xhigh"] } }
 ```
 
-保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。
+保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
+`auto` 模式的 `run` 与 `quick` 按列表顺序跨厂商兜底，首位必须是 Codex。未覆盖 `coder` 时将军仍只使用 Codex 池。
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
 

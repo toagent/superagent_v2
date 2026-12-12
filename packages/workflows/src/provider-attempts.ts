@@ -18,6 +18,7 @@ export interface PolicyAttempt {
   status: 'started' | 'completed' | 'failed';
   tokens?: TokenUsage;
   failure?: ProviderFailureClass;
+  failed_before_tools?: true; // Ordered dispatch saw a retryable failure before any tool event.
   cooldown_until?: number;
   reassignment?: {
     node: string;
@@ -60,7 +61,9 @@ function validAttempt(value: unknown): boolean {
     (value.rerouted_models !== undefined &&
       (!Array.isArray(value.rerouted_models) ||
         !value.rerouted_models.every(m => typeof m === 'string' && m.length > 0))) ||
-    (value.cooldown_until !== undefined && !amount(value.cooldown_until))
+    (value.cooldown_until !== undefined && !amount(value.cooldown_until)) ||
+    (value.failed_before_tools !== undefined &&
+      (value.failed_before_tools !== true || value.status !== 'failed'))
   )
     return false;
   const reassignment = value.reassignment;

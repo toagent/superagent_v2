@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { loadTiers, validateTiers, WETAMP, type Tiers } from './config';
+import { loadTiers, providerOf, validateTiers, WETAMP, type Tiers } from './config';
 
 type RoutingOverride = Partial<
   Pick<Tiers['routing'], 'commander' | 'coder' | 'reviewer' | 'gemini'>
@@ -18,7 +18,7 @@ let validate: Validator | undefined;
 export const modelRoutingPath = (): string =>
   join(process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'), 'model-routing.json');
 
-export function loadModelRouting(base = loadTiers()) {
+export function loadModelRouting(mode?: string, base = loadTiers()) {
   const path = modelRoutingPath();
   let raw: string;
   try {
@@ -53,7 +53,18 @@ export function loadModelRouting(base = loadTiers()) {
           )
           .join('；')
       );
-    const tiers = validateTiers({ ...base, routing: { ...base.routing, ...overrides } });
+    const tiers = validateTiers({
+      ...base,
+      routing: {
+        ...base.routing,
+        ...overrides,
+        ...(mode === 'auto' && overrides.coder ? { coder_auto_fallback: true } : {}),
+      },
+    });
+    if (tiers.routing.coder_auto_fallback && providerOf(tiers.routing.coder.models[0]) !== 'codex')
+      throw new Error(
+        'auto 模式下 coder.models 首位须为 Codex 模型。请调整顺序，或使用 single:gemini / single:claude'
+      );
     return { tiers, overrides };
   } catch (error) {
     throw new Error(`${path}: ${(error as Error).message}`);
