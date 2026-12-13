@@ -442,16 +442,11 @@ export function agyLaunch(
   const home = (env.HOME === '' ? undefined : env.HOME) ?? homedir();
   const hooksPath = config.hooksPath ?? join(home, '.gemini/config/hooks.json');
   const executable = Bun.which(config.executable ?? 'agy', { PATH: env.PATH ?? '', cwd });
-  const key = env.AGY_LLM_GATEWAY_API_KEY?.trim()
-    ? env.AGY_LLM_GATEWAY_API_KEY
-    : env.ANTIGRAVITY_API_KEY;
   if (!executable) return { problem: '找不到 agy 可执行文件' } as const;
-  if (!env.AGY_LLM_GATEWAY_URL?.trim()) return { problem: 'agy 缺少 AGY_LLM_GATEWAY_URL' } as const;
-  if (!key?.trim())
-    return { problem: 'agy 缺少 AGY_LLM_GATEWAY_API_KEY 或 ANTIGRAVITY_API_KEY' } as const;
   if (!isAbsolute(hooksPath) || !hasManagedHook(hooksPath, env, home))
     return { problem: 'agy hooks.json 缺少匹配且启用的 superagent PreToolUse 命令' } as const;
-  return { executable, env: { ...env, AGY_LLM_GATEWAY_API_KEY: key } } as const;
+  // 登录方式属于用户的 agy 配置，引擎原样透传环境。
+  return { executable, env } as const;
 }
 
 export function agyArgs(model: string, extra: string[] = []): string[] {
@@ -481,20 +476,10 @@ export function createAgyProvider(
       const env = buildProviderSubprocessEnv(options);
       const launch = agyLaunch(cwd, env, config);
       const model = options?.model;
-      const catalog = env.AGY_LLM_GATEWAY_MODELS?.trim();
-      const models = catalog
-        ? catalog
-            .split(',')
-            .map(id => id.trim())
-            .filter(Boolean)
-        : undefined;
       const problem =
         launch.problem ??
         (resume !== undefined || options?.execContext?.kind === 'container'
           ? 'agy 仅支持主机上的新会话'
-          : undefined) ??
-        (model?.trim() && models && !models.includes(model)
-          ? `agy 模型 ${model} 不在 AGY_LLM_GATEWAY_MODELS 目录中`
           : undefined);
       if (!launch.executable || problem || !model?.trim()) {
         yield failure('misconfigured', problem ?? 'agy 缺少模型标识');

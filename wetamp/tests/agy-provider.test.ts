@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { getRegistration } from '@archon/providers';
 import { executePolicy } from '@archon/workflows/policy-dispatch';
 import { providerChunkSchema } from '../../packages/provider-contract/src';
-import { agyArgs, createAgyProvider } from '../src/agy-provider';
+import { agyArgs, agyLaunch, createAgyProvider } from '../src/agy-provider';
 import { readAgyHealth, readClaudeHealth } from '../src/claude-health';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import { executionTable } from '../src/execution';
@@ -51,9 +51,7 @@ function fixture() {
     ...hookFixtureEnv(home),
     XDG_STATE_HOME: home,
     PATH: `${home}:${process.env.PATH ?? ''}`,
-    AGY_LLM_GATEWAY_URL: 'https://example.invalid',
     AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
-    AGY_LLM_GATEWAY_MODELS: '',
     FIXTURE_STREAM: output,
     FIXTURE_RUN: 'node-env',
     FIXTURE_EXIT: '0',
@@ -98,7 +96,7 @@ test('回放事件，校验工作目录、环境、原始模型标识和结构�
   const chunks = await collect(
     provider.sendQuery('检查', f.cwd, undefined, {
       model,
-      env: { ...f.env, AGY_LLM_GATEWAY_MODELS: ` , ${model} , gemini-4-neon-high, ` },
+      env: f.env,
       outputFormat: { type: 'json_schema', schema },
     })
   );
@@ -390,28 +388,26 @@ test('逐次校验受管 PreToolUse，拒绝时未启动进程', async () => {
   }
 });
 
-test('agy 启动前区分缺少网关地址或凭据', async () => {
+test('agyLaunch 不过问登录方式，原样透传环境且不做模型目录预检', async () => {
   const f = fixture();
-  const provider = createAgyProvider({ executable: f.executable });
-  for (const [overrides, evidence] of [
-    [{ AGY_LLM_GATEWAY_URL: '' }, '缺少 AGY_LLM_GATEWAY_URL'],
-    [{ AGY_LLM_GATEWAY_API_KEY: '', ANTIGRAVITY_API_KEY: '' }, '缺少 AGY_LLM_GATEWAY_API_KEY'],
-  ] as const) {
+  const bare = Object.fromEntries(Object.entries(f.env).filter(([k]) => !k.startsWith('AGY_')));
+  const gateway = {
+    ...f.env,
+    AGY_ROUTE: 'toagent',
+    AGY_LLM_GATEWAY_URL: '',
+    AGY_LLM_GATEWAY_API_KEY: '',
+    AGY_LLM_GATEWAY_MODELS: 'other',
+    AGY_CLI_MODEL_API_MAX_RETRIES: '3',
+  };
+  for (const env of [bare, gateway]) {
+    expect(agyLaunch(f.cwd, env, { executable: f.executable }).env).toEqual(env);
     const chunks = await collect(
-      provider.sendQuery('检查', f.cwd, undefined, {
+      createAgyProvider({ executable: f.executable }).sendQuery('检查', f.cwd, undefined, {
         model,
-        env: { ...f.env, ...overrides },
+        env,
       })
     );
-    expect(chunks).toEqual([
-      {
-        type: 'result',
-        isError: true,
-        failure: { class: 'misconfigured', evidence: expect.stringContaining(evidence) },
-      },
-      { type: 'settled' },
-    ]);
-    expect(existsSync(join(f.home, 'args'))).toBeFalse();
+    expect(chunks.at(-2)).not.toHaveProperty('isError');
   }
 });
 
@@ -551,7 +547,6 @@ test('取消终止进程组内的子进程，预取消不启动', async () => {
 });
 
 test.each([
-  ['目录排除选中模型时不启动且不熔断', 'catalog'],
   ['未配置目录且 CLI 未建会话时不熔断', 'no-session'],
   ['显式 Neon 账号耗尽后熔断，冷却后恢复，工作树变更时禁止重放', 'outage'],
 ])('%s', async (_name, scenario) => {
@@ -585,8 +580,7 @@ test.each([
     'repo',
   ]);
   const prevArchon = process.env.ARCHON_HOME,
-    prevSa = process.env.SUPERAGENT_HOME,
-    prevModels = process.env.AGY_LLM_GATEWAY_MODELS;
+    prevSa = process.env.SUPERAGENT_HOME;
   process.env.ARCHON_HOME = f.home;
   process.env.SUPERAGENT_HOME = f.home;
   try {
@@ -615,10 +609,6 @@ test.each([
       const healthPath = join(f.home, 'agy-health.json');
       const health = JSON.stringify({ state: 'up', probe_failures: 0, unserved_failures: 9 });
       writeFileSync(healthPath, health);
-      const env: Record<string, string> = { ...f.env };
-      delete process.env.AGY_LLM_GATEWAY_MODELS;
-      if (scenario === 'catalog') env.AGY_LLM_GATEWAY_MODELS = ' , gemini-4-carbon-high, ';
-      else delete env.AGY_LLM_GATEWAY_MODELS;
       const rejection = JSON.stringify({
         event: 'result',
         result: {
@@ -628,10 +618,10 @@ test.each([
           usage: { input_tokens: 0, output_tokens: 0 },
         },
       });
-      const chunks = await runNode(rejection, '1', env);
+      const chunks = await runNode(rejection, '1');
       expect(chunks.at(-2)).toMatchObject({ failure: { class: 'misconfigured' } });
       expect(chunks.at(-1)).toEqual({ type: 'settled' });
-      expect(existsSync(join(f.home, 'args'))).toBe(scenario === 'no-session');
+      expect(existsSync(join(f.home, 'args'))).toBeTrue();
       expect(readFileSync(healthPath, 'utf8')).toBe(health);
       return;
     }
@@ -720,8 +710,6 @@ test.each([
     else process.env.ARCHON_HOME = prevArchon;
     if (prevSa === undefined) delete process.env.SUPERAGENT_HOME;
     else process.env.SUPERAGENT_HOME = prevSa;
-    if (prevModels === undefined) delete process.env.AGY_LLM_GATEWAY_MODELS;
-    else process.env.AGY_LLM_GATEWAY_MODELS = prevModels;
   }
 });
 

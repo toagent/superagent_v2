@@ -1042,9 +1042,9 @@ else if (process.argv[1].endsWith('/claude')) {
       selected.push([readJobs().jobs.find(j => j.title === title)?.model, stderr.includes('Neon 不可用')]);
     }
     expect(selected).toEqual(cases.map(([, , model, skipped]) => [model, skipped]));
-    const neon = run(promptArgs('single-neon', 'general', prompt, '--mode', 'single:gemini'), '', root, { AGY_LLM_GATEWAY_URL: '' });
+    const neon = run(promptArgs('single-neon', 'general', prompt, '--mode', 'single:gemini'), '', root, { ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_LLM_GATEWAY_URL: '' });
     expect(await neon.exited).not.toBe(0);
-    expect(await new Response(neon.stderr as ReadableStream).text()).toContain('Neon 不可用');
+    expect(await new Response(neon.stderr as ReadableStream).text()).toContain('Neon 不可用：agy hooks.json');
     expect(readJobs().jobs).toHaveLength(cases.length);
   });
   // prettier-ignore
@@ -1070,8 +1070,8 @@ if (fixture) process.exit(3);
     writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat > /dev/null\n', { mode: 0o755 });
     const env = {
       BUN_OPTIONS: `--preload=${preload}`, PATH: `${root}:${process.env.PATH!}`,
-      ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_LLM_GATEWAY_URL: 'https://example.invalid',
-      AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
+      ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_ROUTE: 'toagent', AGY_LLM_GATEWAY_URL: '',
+      AGY_LLM_GATEWAY_API_KEY: '', ANTIGRAVITY_API_KEY: '',
     };
     const p = run([...promptArgs('neon', 'general', prompt, '--mode', 'single:gemini'), '--card', prompt], '', root, env);
     const [stderr, exit] = await Promise.all([new Response(p.stderr as ReadableStream).text(), p.exited]);
