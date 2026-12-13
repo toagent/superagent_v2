@@ -144,7 +144,7 @@ Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设
 ```
 
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
-`auto` 模式的 `run` 与 `quick` 按列表顺序跨厂商兜底，首个未下线候选须为 Codex；Codex 已下线时由首个未下线候选首发（Neon 走 agy 拓扑，Claude 沿用 Claude 预算）。未覆盖 `coder` 时将军仍只使用 Codex 池。
+`auto` 模式的 `run`、`quick` 与带 `--role` 的 `job exec` 按列表顺序跨厂商兜底（`job exec` 仍只执行一次），首个未下线候选须为 Codex；Codex 已下线时由首个未下线候选首发（Neon 走 agy 拓扑，Claude 沿用 Claude 预算）。未覆盖 `coder` 时将军仍只使用 Codex 池，Codex 已下线时按内置默认池顺序改用其余厂商。
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
 
@@ -153,7 +153,7 @@ Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设
 下次派发起元帅、军师、将军都剔除该厂商模型（`gemini` 覆盖 Neon）；在途任务的下一个节点也实时读取，
 跳过已下线厂商并发 `vendor_skipped` 后改派，已产生工具副作用的节点仍停下不重放。下线 Claude 在路由上等同熔断，但不触发接手问询、不被探测清除。
 剔除后无候选时拒绝派发，报错列出已下线厂商，不回退到已下线厂商。`superagent models` 标明已下线厂商。
-agy 启动前提缺失（可执行文件、网关变量、受管 hook）时派发直接跳过 Neon 候选，不加冷却；`superagent models` 显示具体问题。
+agy 启动前提缺失（可执行文件、受管 hook）时派发直接跳过 Neon 候选，不加冷却；`superagent models` 显示具体问题。
 记忆反思同样遵守该文件与 `offline`；Codex 已下线时 Claude 熔断接手不拉起 Codex 元帅，`rollover start` 拒绝沿用已下线厂商。
 
 ## 单次使用 Gemini Neon

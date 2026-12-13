@@ -148,12 +148,10 @@ test('models offline/online take several vendors independently and models shows 
           {
             budget: json.budget,
             claude: json.route_state.claude,
-            offline: [],
+            offline: ['codex'],
           },
           true
-        )
-          .candidates.filter(a => a.provider !== 'codex')
-          .map(a => a.model)
+        ).candidates.map(a => a.model)
       );
   expect(cli(home, 'models', 'online', 'codex').exitCode).toBe(0);
   expect(offline()).toBeUndefined();
@@ -191,6 +189,22 @@ test('offline vendors are removed from every console without changing unset rout
   ).toThrow('已下线：codex');
   expect(() => resolveRoute(t, 'claude', 'auto', 'review', 'G1', 1, [], state)).toThrow(
     '已下线：codex、claude'
+  );
+});
+
+test('default coder pool falls back in pool order only when Codex is offline', () => {
+  const t = loadTiers(),
+    healthy = {
+      budget: { degraded: false, notice: '' },
+      claude: { state: 'up' as const, probe_failures: 0 },
+    };
+  const code = (offline: 'codex'[]) =>
+    resolveRoute(t, 'codex', 'auto', 'code', 'G1', 1, [], { ...healthy, offline }).candidates.map(
+      a => a.model
+    );
+  expect(code([])).toEqual([...new Set(t.routing.coder.models)].filter(m => m.startsWith('gpt-')));
+  expect(code(['codex'])).toEqual(
+    [...new Set(t.routing.coder.models)].filter(m => !m.startsWith('gpt-'))
   );
 });
 

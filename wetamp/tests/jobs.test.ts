@@ -555,6 +555,21 @@ process.exit(await jobCli(['job', 'exec', '--title', 'empty-role', '--', 'bun', 
     expect(readJobs().jobs).toHaveLength(2);
   });
   // prettier-ignore
+  test('auto role jobs follow the user coder chain and skip offline vendors', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md'), { coder, gemini } = loadTiers().routing;
+    const chain = [coder.models[0], gemini!.code![0], 'claude-opus-5-5'];
+    mkdirSync(process.env.SUPERAGENT_HOME!, { recursive: true });
+    writeFileSync(prompt, 'fixture prompt');
+    writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+    for (const offline of [[], ['codex']]) {
+      writeFileSync(join(process.env.SUPERAGENT_HOME!, 'model-routing.json'), JSON.stringify({ coder: { models: chain }, offline }));
+      const p = run(promptArgs(`chain-${offline.length}`, 'general', prompt), '', root, { ...hookFixtureEnv(root), PATH: `${root}:${process.env.PATH!}`, XDG_STATE_HOME: root });
+      const [exit, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+      if (offline.length) expect(stderr).toContain('Neon 不可用');
+      else expect([exit, readJobs().jobs.find(j => j.title === 'chain-0')?.model], stderr).toEqual([0, chain[0]]);
+    }
+  });
+  // prettier-ignore
   test('review jobs require a reason and reject duplicate card rounds', async () => {
     const card = join(tmp(), 'review.md');
     writeFileSync(card, 'review target');

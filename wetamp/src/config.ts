@@ -396,7 +396,8 @@ export function resolveRoute(
   // 下线 Claude 在路由上等同熔断，但不写健康文件，故不触发接手问询、也不被探测清除。
   const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
     (['auto', 'strict'].includes(mode) && (state.claude.state !== 'up' || offline.includes('claude')));
-  const orderedCoderFallback = coding && mode === 'auto' && t.routing.coder_auto_fallback === true;
+  // Codex 下线时内置默认池也按池内顺序跨厂商，与用户手改 coder 的语义一致。
+  const orderedCoderFallback = coding && mode === 'auto' && (t.routing.coder_auto_fallback === true || offline.includes('codex'));
   if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
   if (mode === 'single:chatgpt') console = 'codex';

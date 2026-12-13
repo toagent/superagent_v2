@@ -664,7 +664,7 @@ export async function jobCli(
   refreshBudgetQuota();
   let execution: Job['execution'];
   if (jobRole) {
-    const { tiers } = loadModelRouting();
+    const { tiers } = loadModelRouting(a.flags.mode ?? 'auto');
     const health = refreshClaudeHealth(undefined, undefined, tiers).health, admission = claudeAdmission(a.flags.mode, health);
     if (!admission.ok) throw new Error(`${admission.reason}: ${admission.detail}${
       !automatic && kindOf(cmd[0]) === 'claude' ? '; remove -- <cmd> and use --prompt-file for automatic routing' : ''}`);
