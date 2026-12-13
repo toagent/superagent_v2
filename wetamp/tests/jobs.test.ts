@@ -1042,9 +1042,9 @@ else if (process.argv[1].endsWith('/claude')) {
       selected.push([readJobs().jobs.find(j => j.title === title)?.model, stderr.includes('Neon 不可用')]);
     }
     expect(selected).toEqual(cases.map(([, , model, skipped]) => [model, skipped]));
-    const neon = run(promptArgs('single-neon', 'general', prompt, '--mode', 'single:gemini'), '', root, { AGY_LLM_GATEWAY_URL: '' });
+    const neon = run(promptArgs('single-neon', 'general', prompt, '--mode', 'single:gemini'), '', root, { ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_LLM_GATEWAY_URL: '' });
     expect(await neon.exited).not.toBe(0);
-    expect(await new Response(neon.stderr as ReadableStream).text()).toContain('Neon 不可用');
+    expect(await new Response(neon.stderr as ReadableStream).text()).toContain('Neon 不可用：agy hooks.json');
     expect(readJobs().jobs).toHaveLength(cases.length);
   });
   // prettier-ignore
@@ -1060,6 +1060,7 @@ else if (process.argv[1].endsWith('/claude')) {
     writeFileSync(join(root, 'agy'), `#!/usr/bin/env bun
 const args = process.argv.slice(2);
 await Bun.write('args.json', JSON.stringify(args));
+await Bun.write('gateway.json', JSON.stringify(Object.keys(process.env).filter(k => k.startsWith('AGY_LLM_GATEWAY_'))));
 await Bun.write('stdin.txt', await Bun.stdin.text());
 const path = ${JSON.stringify(join(WETAMP, 'tests/fixtures/agy'))};
 const fixture = process.env.FIXTURE_AGY_RESULT;
@@ -1070,7 +1071,7 @@ if (fixture) process.exit(3);
     writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat > /dev/null\n', { mode: 0o755 });
     const env = {
       BUN_OPTIONS: `--preload=${preload}`, PATH: `${root}:${process.env.PATH!}`,
-      ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_LLM_GATEWAY_URL: 'https://example.invalid',
+      ...hookFixtureEnv(root), XDG_STATE_HOME: root, AGY_ROUTE: '', AGY_LLM_GATEWAY_URL: 'https://example.invalid',
       AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
     };
     const p = run([...promptArgs('neon', 'general', prompt, '--mode', 'single:gemini'), '--card', prompt], '', root, env);
@@ -1082,6 +1083,7 @@ if (fixture) process.exit(3);
       '--model', model, '--dangerously-skip-permissions',
     ]);
     expect(JSON.parse(readFileSync(join(root, 'stdin.txt'), 'utf8')).message.content).toContain('fixture prompt');
+    expect(JSON.parse(readFileSync(join(root, 'gateway.json'), 'utf8'))).toEqual([]);
     expect(only()).toMatchObject({ kind: 'agy', model, execution: { provider: 'agy' },
       session_id: 'fixture-session', agy_input_sha256: new Bun.CryptoHasher('sha256').update('fixture prompt').digest('hex'),
       receipt: { tokens: { input: 18531, output: 589 } } });

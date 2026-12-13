@@ -156,7 +156,7 @@ superagent plan draft task.md plan.json > plan.receipt.json && superagent plan c
 
 任务书须含仓库绝对路径、基线与可发给网关的材料。检查计划后执行 `superagent run plan.json`。
 已有 plan 可加 `"gemini_review": true` 来启用正式评审。将军沿用原路由。
-进程继承 `AGY_LLM_GATEWAY_URL` 和已注入的 `AGY_LLM_GATEWAY_API_KEY` 或 `ANTIGRAVITY_API_KEY`。
+经网关的军师与起草进程继承 `AGY_LLM_GATEWAY_URL` 和已注入的 `AGY_LLM_GATEWAY_API_KEY` 或 `ANTIGRAVITY_API_KEY`。
 军师只接收冻结任务材料、diff 和验收日志，检测到受限材料即失败。网关不可用或候选耗尽时切换至
 该角色现有合格候选。元帅回执写 stdout，军师回执写入 run 的 `policy-attempts.json`。
 
@@ -164,8 +164,9 @@ superagent plan draft task.md plan.json > plan.receipt.json && superagent plan c
 
 在 plan 顶层设置 `"mode": "single:gemini"`。用 `superagent models --mode single:gemini`
 查看候选，通过 `superagent run plan.json` 派发。启动需要 PATH 上的 `agy`、已安装且匹配的
-引擎受管的 `PreToolUse` hook、`AGY_LLM_GATEWAY_URL` 及已注入的 `AGY_LLM_GATEWAY_API_KEY`
-或 `ANTIGRAVITY_API_KEY`。任一前提缺失时节点报错。
+引擎受管的 `PreToolUse` hook。默认走 agy 官方登录，启动时去掉 `AGY_LLM_GATEWAY_*` 与
+`AGY_CLI_MODEL_API_MAX_RETRIES`；仅当 `AGY_ROUTE` 设为 `official` 以外的值时走网关，此时还需
+`AGY_LLM_GATEWAY_URL` 及已注入的 `AGY_LLM_GATEWAY_API_KEY` 或 `ANTIGRAVITY_API_KEY`。任一前提缺失时节点报错。
 
 `agy` 每次开启新会话，修复通过任务卡和已有工作交接。护栏会拒绝结果无法遮蔽的工具。
 此模式须关闭 `gemini_review`，正式评审沿用现有独立评审路由。

@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { getRegistration } from '@archon/providers';
 import { executePolicy } from '@archon/workflows/policy-dispatch';
 import { providerChunkSchema } from '../../packages/provider-contract/src';
-import { agyArgs, createAgyProvider } from '../src/agy-provider';
+import { agyArgs, agyLaunch, createAgyProvider } from '../src/agy-provider';
 import { readAgyHealth, readClaudeHealth } from '../src/claude-health';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import { executionTable } from '../src/execution';
@@ -50,6 +50,7 @@ function fixture() {
   const env = {
     ...hookFixtureEnv(home),
     XDG_STATE_HOME: home,
+    AGY_ROUTE: 'toagent',
     AGY_LLM_GATEWAY_URL: 'https://example.invalid',
     AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
     AGY_LLM_GATEWAY_MODELS: '',
@@ -412,6 +413,33 @@ test('agy 启动前区分缺少网关地址或凭据', async () => {
     ]);
     expect(existsSync(join(f.home, 'args'))).toBeFalse();
   }
+});
+
+test('未设 AGY_ROUTE 或为 official 时走官方登录，去掉网关变量且不做目录预检', async () => {
+  const f = fixture();
+  const gateway = (env: NodeJS.ProcessEnv) =>
+    Object.keys(env).filter(
+      k => k.startsWith('AGY_LLM_GATEWAY_') || k === 'AGY_CLI_MODEL_API_MAX_RETRIES'
+    );
+  const { AGY_ROUTE: route, ...rest } = f.env;
+  const exported = { ...rest, AGY_LLM_GATEWAY_MODELS: 'other', AGY_CLI_MODEL_API_MAX_RETRIES: '3' };
+  const bare = Object.fromEntries(
+    Object.entries(exported).filter(([k]) => !gateway({ [k]: '' }).length)
+  );
+  expect(route).toBe('toagent');
+  for (const env of [bare, exported, { ...exported, AGY_ROUTE: 'official' }]) {
+    const launch = agyLaunch(f.cwd, env, { executable: f.executable });
+    expect(launch.problem).toBeUndefined();
+    expect(gateway(launch.env ?? {})).toEqual([]);
+  }
+  const chunks = await collect(
+    createAgyProvider({ executable: f.executable }).sendQuery('检查', f.cwd, undefined, {
+      model,
+      env: exported,
+    })
+  );
+  expect(chunks.at(-2)).toMatchObject({ type: 'result' });
+  expect(chunks.at(-2)).not.toHaveProperty('isError');
 });
 
 test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修复', async () => {
