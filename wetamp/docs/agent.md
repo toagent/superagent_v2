@@ -144,9 +144,14 @@ Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设
 ```
 
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
-`auto` 模式的 `run` 与 `quick` 按列表顺序跨厂商兜底，首位必须是 Codex。未覆盖 `coder` 时将军仍只使用 Codex 池。
+`auto` 模式的 `run` 与 `quick` 按列表顺序跨厂商兜底，首个未下线候选须为 Codex（Codex 已下线时为 Claude）。未覆盖 `coder` 时将军仍只使用 Codex 池。
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
+
+故障时用 `superagent models offline <codex|claude|gemini>` 下线整个厂商，恢复后用 `online` 上架。
+命令幂等，只增删顶层 `offline` 键，其他内容与权限不变。该键不进运行快照，下次派发起元帅、军师、将军
+都剔除该厂商模型（`gemini` 覆盖 Neon）；下线 Claude 在路由上等同熔断，但不触发接手问询、不被探测清除。
+剔除后无候选时拒绝派发，报错列出已下线厂商，不回退到已下线厂商。`superagent models` 标明已下线厂商。
 
 ## 单次使用 Gemini Neon
 

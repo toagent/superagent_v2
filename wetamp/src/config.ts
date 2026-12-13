@@ -11,6 +11,7 @@ import {
   writeFileSync,
   copyFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { Pkg } from './plan';
@@ -329,6 +330,24 @@ export interface Route {
 export interface RouteState {
   budget: ReturnType<typeof readBudgetState>;
   claude: ClaudeHealth;
+  offline?: readonly Console[];
+}
+export const modelRoutingPath = (): string =>
+  join(process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'), 'model-routing.json');
+export const vendorOf = (provider: DispatchProvider): Console =>
+  provider === 'agy' ? 'gemini' : provider;
+/** offline 只活在用户路由文件、不并入 Tiers.routing，故不进 policy 快照与哈希；每次派发实时读取。 */
+export function readOffline(path = modelRoutingPath()): Console[] {
+  let offline: unknown;
+  try {
+    offline = obj(JSON.parse(readFileSync(path, 'utf8'))).offline ?? [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error(`${path}: /: 无法读取路由文件 (${(error as Error).message})`);
+  }
+  if (!Array.isArray(offline) || !offline.every(v => CONSOLES.includes(v as Console)))
+    throw new Error(`${path}: /offline 须为 ${CONSOLES.join('、')} 组成的数组`);
+  return offline as Console[];
 }
 /** Only fresh, same-day local observations affect auto routing; never fetch during resolution. */
 // prettier-ignore
@@ -346,8 +365,9 @@ export const routeState = (
   t: Tiers,
   mode = 'auto',
   now = Date.now(),
-  claude = readClaudeHealth(now)
-): RouteState => ({ budget: readBudgetState(t, mode, now), claude });
+  claude = readClaudeHealth(now),
+  offline = readOffline()
+): RouteState => ({ budget: readBudgetState(t, mode, now), claude, offline });
 export const routeNotice = (s: RouteState, includeUnknownBudget = true): string =>
   [includeUnknownBudget || s.budget.degraded ? s.budget.notice : '', claudeHealthNotice(s.claude)]
     .filter(Boolean)
@@ -372,8 +392,10 @@ export function resolveRoute(
   if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
   const coding = role === 'code' || role === 'repair';
+  const offline = state.offline ?? [];
+  // 下线 Claude 在路由上等同熔断，但不写健康文件，故不触发接手问询、也不被探测清除。
   const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
-    (['auto', 'strict'].includes(mode) && state.claude.state !== 'up');
+    (['auto', 'strict'].includes(mode) && (state.claude.state !== 'up' || offline.includes('claude')));
   const orderedCoderFallback = coding && mode === 'auto' && t.routing.coder_auto_fallback === true;
   if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
@@ -393,9 +415,10 @@ export function resolveRoute(
     .filter(a => !coding || orderedCoderFallback || a.provider === coderProvider)
     .filter(
       a => (role === 'command' || !vendor || reviewIgnoresVendor || a.provider === vendor) && (role !== 'review' || !authors.includes(a.model))
-    );
+    )
+    .filter(a => !offline.includes(vendorOf(a.provider)));
   if (!candidates.length && !allowEmpty)
-    throw new Error(`mode ${mode}: no eligible ${role} model for ${risk} R${String(round)}`);
+    throw new Error(`mode ${mode}: no eligible ${role} model for ${risk} R${String(round)}${offline.length ? `（已下线：${offline.join('、')}）` : ''}`);
   return orderedCoderFallback ? { candidates, effort, preserveCandidateOrder: true } : { candidates, effort };
 }
 

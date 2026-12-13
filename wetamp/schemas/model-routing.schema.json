@@ -37,6 +37,11 @@
         "review": { "$ref": "#/$defs/models" },
         "code": { "$ref": "#/$defs/models" }
       }
+    },
+    "offline": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["claude", "codex", "gemini"] }
     }
   },
   "$defs": {

@@ -19,7 +19,12 @@ import {
 } from './ntfy';
 import { runAttention } from '../../packages/workflows/src/schemas/workflow-run';
 // superagent 兼容 CLI：plan.json 协议 → archon workflow 动词。输出 JSON；退出码见 EXIT。
-import { frozenModelRouting, initModelRouting, loadModelRouting } from './model-routing';
+import {
+  frozenModelRouting,
+  initModelRouting,
+  loadModelRouting,
+  setVendorOffline,
+} from './model-routing';
 import { installMode } from './install-mode';
 import {
   PROBE_SCENARIOS,
@@ -4287,6 +4292,12 @@ export function main(argv: string[]): number {
         else console.log(path);
         return 0;
       }
+      if (target === 'offline' || target === 'online') {
+        const offline = setVendorOffline(a._[2], target === 'offline');
+        if (a.flags.json) print({ offline });
+        else console.log(`已下线厂商：${offline.join('、') || '无'}`);
+        return 0;
+      }
       const mode = a.flags.mode ?? 'auto';
       const { tiers, overrides } = loadModelRouting(mode);
       refreshBudgetQuota();
@@ -4295,7 +4306,7 @@ export function main(argv: string[]): number {
         neon_health = readAgyHealth();
       // prettier-ignore
       const models = Object.fromEntries(CONSOLES.filter(c => tiers.routing.commander.by_console[c]).map(c => [c,
-        Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state).candidates.map(a => a.model)]))]));
+        Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state, Boolean(state.offline?.length)).candidates.map(a => a.model)]))]));
       const sources = {
         commander: overrides.commander ? 'user' : 'engine',
         general: (
@@ -4323,6 +4334,7 @@ export function main(argv: string[]): number {
         if (tiers.routing.coder_auto_fallback && (state.budget.degraded || health.state !== 'up'))
           console.log('Claude 预算或健康状态触发降级，派发将跳过链中的 Claude 候选');
         else if (routeNotice(state)) console.log(routeNotice(state));
+        if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
         if (neon_health.state === 'down')
           console.log(
             isAgyAvailable(neon_health)

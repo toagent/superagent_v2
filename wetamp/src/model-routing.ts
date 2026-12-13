@@ -1,12 +1,23 @@
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { loadTiers, providerOf, validateTiers, WETAMP, type Tiers } from './config';
+import {
+  CONSOLES,
+  loadTiers,
+  modelRoutingPath,
+  providerOf,
+  readOffline,
+  validateTiers,
+  vendorOf,
+  WETAMP,
+  type Console,
+  type Tiers,
+} from './config';
 
+export { modelRoutingPath };
 type RoutingOverride = Partial<
   Pick<Tiers['routing'], 'commander' | 'coder' | 'reviewer' | 'gemini'>
->;
+> & { offline?: Console[] };
 interface Validator {
   (value: unknown): value is RoutingOverride;
   errors?:
@@ -14,9 +25,6 @@ interface Validator {
     | null;
 }
 let validate: Validator | undefined;
-
-export const modelRoutingPath = (): string =>
-  join(process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'), 'model-routing.json');
 
 export function loadModelRouting(mode?: string, base = loadTiers()) {
   const path = modelRoutingPath();
@@ -53,17 +61,21 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
           )
           .join('；')
       );
+    const { offline = [], ...routing } = overrides;
     const tiers = validateTiers({
       ...base,
       routing: {
         ...base.routing,
-        ...overrides,
+        ...routing,
         ...(mode === 'auto' && overrides.coder ? { coder_auto_fallback: true } : {}),
       },
     });
-    if (tiers.routing.coder_auto_fallback && providerOf(tiers.routing.coder.models[0]) !== 'codex')
+    // 首个未下线的候选决定首发厂商：Codex 下线时允许 Claude 首发。
+    const first = tiers.routing.coder.models.find(m => !offline.includes(vendorOf(providerOf(m))));
+    const lead = offline.includes('codex') ? 'claude' : 'codex';
+    if (tiers.routing.coder_auto_fallback && first && providerOf(first) !== lead)
       throw new Error(
-        'auto 模式下 coder.models 首位须为 Codex 模型。请调整顺序，或使用 single:gemini / single:claude'
+        `auto 模式下 coder.models 首个未下线候选须为 ${lead === 'codex' ? 'Codex' : 'Claude'} 模型。请调整顺序，或使用 single:gemini / single:claude`
       );
     return { tiers, overrides };
   } catch (error) {
@@ -105,4 +117,24 @@ export function initModelRouting(): string {
     throw error;
   }
   return path;
+}
+
+/** 幂等增删 offline；只改该键，已有文件的其他键与权限不变，online 清空时删键。 */
+export function setVendorOffline(vendor: string | undefined, offline: boolean): Console[] {
+  if (!CONSOLES.includes(vendor as Console))
+    throw new Error(`usage: superagent models offline|online <${CONSOLES.join('|')}>`);
+  const path = modelRoutingPath();
+  const current = readOffline(path);
+  const next = offline
+    ? [...new Set([...current, vendor as Console])]
+    : current.filter(v => v !== vendor);
+  if (next.length === current.length) return current;
+  const routing = lstatSync(path, { throwIfNoEntry: false })
+    ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>)
+    : {};
+  if (next.length) routing.offline = next;
+  else delete routing.offline;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(routing, null, 2) + '\n', { mode: 0o600 });
+  return next;
 }

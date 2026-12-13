@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadTiers, resolveRoute, WETAMP } from '../src/config';
+import { readClaudeHealth, recordClaudeOutcome } from '../src/claude-health';
+import { CONSOLES, loadTiers, readOffline, resolveRoute, routeState, WETAMP } from '../src/config';
 import { tmp } from './helpers';
 
 const cli = (home: string, ...args: string[]) =>
@@ -95,5 +96,72 @@ test('bad routing rejects plan draft before a provider is invoked', () => {
     expect(rejected.exitCode).not.toBe(0);
     expect(rejected.stderr.toString()).toContain(path);
     expect(rejected.stderr.toString()).toContain(field);
+  }
+});
+
+test('models offline/online is idempotent, keeps other keys and mode, and rejects bad values', () => {
+  const home = tmp(),
+    path = join(home, 'model-routing.json');
+  const schema = JSON.parse(
+    readFileSync(join(WETAMP, 'schemas/model-routing.schema.json'), 'utf8')
+  );
+  expect(schema.properties.offline.items.enum).toEqual([...CONSOLES].sort());
+  const coder = { models: ['gpt-6.2-sol'] };
+  writeFileSync(path, JSON.stringify({ coder }));
+  chmodSync(path, 0o640);
+  for (const _ of [1, 2]) expect(cli(home, 'models', 'offline', 'codex').exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ coder, offline: ['codex'] });
+  expect(statSync(path).mode & 0o777).toBe(0o640);
+  const json = JSON.parse(cli(home, 'models', '--json').stdout.toString());
+  expect(json.route_state.offline).toEqual(['codex']);
+  expect(json.codex.commander).toEqual([]);
+  for (const _ of [1, 2]) expect(cli(home, 'models', 'online', 'codex').exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ coder });
+  writeFileSync(path, JSON.stringify({ offline: ['openai'] }));
+  const rejected = cli(home, 'models', '--json');
+  expect(rejected.exitCode).not.toBe(0);
+  expect(rejected.stderr.toString()).toContain('/offline/0');
+});
+
+test('offline vendors are removed from every console without changing unset routing', () => {
+  const t = loadTiers(),
+    healthy = {
+      budget: { degraded: false, notice: '' },
+      claude: { state: 'up' as const, probe_failures: 0 },
+    };
+  for (const c of CONSOLES)
+    for (const role of ['code', 'review', 'command'] as const) {
+      const route = (offline?: ('codex' | 'claude')[]) =>
+        resolveRoute(t, c, 'auto', role, 'G1', 1, [], { ...healthy, offline }, true).candidates;
+      expect(route([])).toEqual(route());
+      expect(route(['codex']).filter(a => a.provider === 'codex')).toEqual([]);
+    }
+  const state = { ...healthy, offline: ['codex', 'claude'] as const };
+  expect(() =>
+    resolveRoute(t, 'codex', 'auto', 'command', 'G1', 1, [], { ...healthy, offline: ['codex'] })
+  ).toThrow('已下线：codex');
+  expect(() => resolveRoute(t, 'claude', 'auto', 'review', 'G1', 1, [], state)).toThrow(
+    '已下线：codex、claude'
+  );
+});
+
+test('offline claude routes like a breaker without touching or being cleared by health', () => {
+  const previous = process.env.SUPERAGENT_HOME;
+  process.env.SUPERAGENT_HOME = tmp();
+  try {
+    expect(cli(process.env.SUPERAGENT_HOME, 'models', 'offline', 'claude').exitCode).toBe(0);
+    recordClaudeOutcome({ provider: 'claude', ok: true, source: 'probe' });
+    expect(readClaudeHealth(Date.now()).state).toBe('up');
+    expect(readOffline()).toEqual(['claude']);
+    const state = routeState(loadTiers());
+    for (const role of ['code', 'review', 'command'] as const)
+      expect(
+        resolveRoute(loadTiers(), 'claude', 'auto', role, 'G1', 1, [], state).candidates.map(
+          a => a.provider
+        )
+      ).not.toContain('claude');
+  } finally {
+    if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = previous;
   }
 });
