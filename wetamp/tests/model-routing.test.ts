@@ -123,6 +123,55 @@ test('models offline/online is idempotent, keeps other keys and mode, and reject
   expect(rejected.stderr.toString()).toContain('/offline/0');
 });
 
+test('models offline/online take several vendors independently and models shows agy launch problems', () => {
+  const home = tmp(),
+    path = join(home, 'model-routing.json');
+  const offline = () => JSON.parse(readFileSync(path, 'utf8')).offline;
+  expect(cli(home, 'models', 'offline', 'codex', 'openai').exitCode).not.toBe(0);
+  expect(() => readFileSync(path)).toThrow();
+  expect(cli(home, 'models', 'offline', 'codex', 'gemini').exitCode).toBe(0);
+  expect(offline()).toEqual(['codex', 'gemini']);
+  expect(cli(home, 'models', 'online', 'gemini').exitCode).toBe(0);
+  expect(offline()).toEqual(['codex']);
+  const json = JSON.parse(cli(home, 'models', '--json').stdout.toString());
+  for (const c of CONSOLES)
+    for (const r of ['general', 'strategist'])
+      expect(json[c]?.[r] ?? []).toEqual(
+        resolveRoute(
+          loadTiers(),
+          c,
+          'auto',
+          r === 'general' ? 'code' : 'review',
+          'G1',
+          1,
+          [],
+          {
+            budget: json.budget,
+            claude: json.route_state.claude,
+            offline: [],
+          },
+          true
+        )
+          .candidates.filter(a => a.provider !== 'codex')
+          .map(a => a.model)
+      );
+  expect(cli(home, 'models', 'online', 'codex').exitCode).toBe(0);
+  expect(offline()).toBeUndefined();
+  const text = Bun.spawnSync([process.execPath, join(WETAMP, 'src/cli.ts'), 'models'], {
+    cwd: home,
+    env: {
+      ...process.env,
+      SUPERAGENT_HOME: home,
+      ARCHON_HOME: home,
+      SUPERAGENT_RELAY_QUOTA: 'off',
+      AGY_LLM_GATEWAY_URL: '',
+    },
+  });
+  expect(text.stdout.toString()).toMatch(
+    /Neon 不可派发：(找不到 agy 可执行文件|agy 缺少 AGY_LLM_GATEWAY_URL)/
+  );
+});
+
 test('offline vendors are removed from every console without changing unset routing', () => {
   const t = loadTiers(),
     healthy = {

@@ -124,14 +124,14 @@ export function initModelRouting(): string {
 }
 
 /** 幂等增删 offline；只改该键，已有文件的其他键与权限不变，online 清空时删键。 */
-export function setVendorOffline(vendor: string | undefined, offline: boolean): Console[] {
-  if (!CONSOLES.includes(vendor as Console))
-    throw new Error(`usage: superagent models offline|online <${CONSOLES.join('|')}>`);
+export function setVendorOffline(vendors: string[], offline: boolean): Console[] {
+  if (!vendors.length || !vendors.every(v => CONSOLES.includes(v as Console)))
+    throw new Error(`usage: superagent models offline|online <${CONSOLES.join('|')}>...`);
   const path = modelRoutingPath();
   const current = readOffline(path);
   const next = offline
-    ? [...new Set([...current, vendor as Console])]
-    : current.filter(v => v !== vendor);
+    ? [...new Set([...current, ...(vendors as Console[])])]
+    : current.filter(v => !vendors.includes(v));
   if (next.length === current.length) return current;
   const routing = lstatSync(path, { throwIfNoEntry: false })
     ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>)

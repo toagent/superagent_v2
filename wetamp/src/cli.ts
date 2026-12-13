@@ -181,6 +181,7 @@ import {
   readClaudeHealth,
   refreshClaudeHealth,
 } from './claude-health';
+import { agyLaunch } from './agy-provider';
 import { launchAgent, orcaBin, syncOrcaDeliveries, type AgentLaunch } from './orca';
 import { mergeLock } from './merge';
 import { engineHash, generate, newRunId, type Continuation } from './generate';
@@ -4296,7 +4297,7 @@ export function main(argv: string[]): number {
         return 0;
       }
       if (target === 'offline' || target === 'online') {
-        const offline = setVendorOffline(a._[2], target === 'offline');
+        const offline = setVendorOffline(a._.slice(2), target === 'offline');
         if (a.flags.json) print({ offline });
         else console.log(`已下线厂商：${offline.join('、') || '无'}`);
         return 0;
@@ -4306,7 +4307,8 @@ export function main(argv: string[]): number {
       refreshBudgetQuota();
       const health = refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
-        neon_health = readAgyHealth();
+        neon_health = readAgyHealth(),
+        neon_problem = agyLaunch(process.cwd(), process.env).problem;
       // prettier-ignore
       const models = Object.fromEntries(CONSOLES.filter(c => tiers.routing.commander.by_console[c]).map(c => [c,
         Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state, Boolean(state.offline?.length)).candidates.map(a => a.model)]))]));
@@ -4326,7 +4328,7 @@ export function main(argv: string[]): number {
           ...models,
           sources: Object.fromEntries(Object.keys(models).map(c => [c, sources])),
           budget: state.budget,
-          route_state: { ...state, agy: neon_health },
+          route_state: { ...state, agy: { ...neon_health, launch_problem: neon_problem } },
         });
       else {
         for (const [c, roles] of Object.entries(models))
@@ -4338,7 +4340,8 @@ export function main(argv: string[]): number {
           console.log('Claude 预算或健康状态触发降级，派发将跳过链中的 Claude 候选');
         else if (routeNotice(state)) console.log(routeNotice(state));
         if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
-        if (neon_health.state === 'down')
+        if (neon_problem) console.log(`Neon 不可派发：${neon_problem}`);
+        else if (neon_health.state === 'down')
           console.log(
             isAgyAvailable(neon_health)
               ? 'Neon 冷却结束，下次派发尝试恢复'

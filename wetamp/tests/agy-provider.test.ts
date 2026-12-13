@@ -50,6 +50,7 @@ function fixture() {
   const env = {
     ...hookFixtureEnv(home),
     XDG_STATE_HOME: home,
+    PATH: `${home}:${process.env.PATH ?? ''}`,
     AGY_LLM_GATEWAY_URL: 'https://example.invalid',
     AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
     AGY_LLM_GATEWAY_MODELS: '',
@@ -459,8 +460,11 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
         })
       );
     writeFileSync(f.hooksPath, '{}');
-    expect((await invoke('code')).at(-2)).toMatchObject({
-      failure: { class: 'misconfigured', evidence: expect.stringContaining('PreToolUse') },
+    // 启动前提缺失只跳过 agy：不启动进程、不留尝试与冷却。
+    const skipped = await invoke('code');
+    expect(skipped).toContainEqual(expect.objectContaining({ code: 'superagent.vendor_skipped' }));
+    expect(skipped.at(-2)).toMatchObject({
+      failure: { class: 'misconfigured', evidence: expect.stringContaining('no eligible agy') },
     });
     expect(existsSync(join(f.home, 'args'))).toBeFalse();
     const installedRoot = join(f.home, 'installed engine');
@@ -488,9 +492,7 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
       message: { role: 'user', content: `${pack}.no-skills.md` },
     });
     const attempts = readPolicyAttempts(artifacts);
-    const candidates = tiers.routing.gemini?.code ?? tiers.routing.coder.models;
     expect(attempts.map(a => [a.node, a.provider, a.status])).toEqual([
-      ...candidates.map(() => [`code-${plan.packages[0].id}`, 'agy', 'failed']),
       [`repair-${plan.packages[0].id}`, 'agy', 'completed'],
     ]);
     const authors = readAuthorEvidence(
@@ -503,10 +505,7 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
         throw new Error('unexpected ancestry');
       }
     );
-    expect(authors.map(a => [a.model, a.strength])).toEqual([
-      ...candidates.map(candidate => [candidate, 'pinned']),
-      ['gemini-4-neon-xhigh', 'provider'],
-    ]);
+    expect(authors.map(a => [a.model, a.strength])).toEqual([['gemini-4-neon-xhigh', 'provider']]);
   } finally {
     if (previousHome === undefined) delete process.env.ARCHON_HOME;
     else process.env.ARCHON_HOME = previousHome;

@@ -8,6 +8,7 @@ import type {
   ResultChunk,
   SendQueryOptions,
 } from '../../packages/providers/src/types';
+import { buildProviderSubprocessEnv } from '../../packages/provider-contract/src';
 import { isEffortRung } from '../../packages/provider-contract/src/effort';
 import {
   getRegistration,
@@ -16,7 +17,7 @@ import {
   registerProvider,
 } from '@archon/providers';
 import { registerBuiltinProviders } from '@archon/providers/in-process';
-import { isGeminiModel, routeState, type Alias, type Tiers } from './config';
+import { isGeminiModel, routeState, vendorOf, type Alias, type Tiers } from './config';
 import {
   claudeOutcomeTrips,
   isAgyAvailable,
@@ -44,7 +45,7 @@ import { geminiCapabilities, reviewWithGemini, type GeminiReview } from './gemin
 import { settledRoleResult } from './gemini-role';
 import { validateStructuredOutput } from '@archon/workflows/structured-output';
 import { reviewerOutputFormat } from './contract';
-import { agyCapabilities, createAgyProvider } from './agy-provider';
+import { agyCapabilities, agyLaunch, createAgyProvider } from './agy-provider';
 
 const { loadPolicy } = createRequire(import.meta.url)('../bin/policy-snapshot.cjs') as {
   loadPolicy: (path: string) => ReturnType<typeof import('./config').snapshotPolicy>;
@@ -195,7 +196,8 @@ function runtimeExecution(
     route.risk = effectiveRisk(route.risk, evidence);
   }
   const state = routeState(tiers, plan.mode),
-    { candidates, preserveCandidateOrder } = executionRoute(
+    offline = state.offline ?? [],
+    live = executionRoute(
       tiers,
       plan.console ?? 'claude',
       plan.mode,
@@ -203,7 +205,24 @@ function runtimeExecution(
       authors,
       state,
       gemini
-    );
+    ),
+    { preserveCandidateOrder } = live;
+  // 在途节点每次派发实时读 offline：已下线厂商仍列为候选，由 available() 跳过并发 vendor_skipped，
+  // 这样原生厂商下线时也能改派；冻结路由只决定顺序，不复活已下线厂商。
+  const candidates = [
+    ...(offline.length && !gemini
+      ? executionRoute(
+          tiers,
+          plan.console ?? 'claude',
+          plan.mode,
+          route,
+          authors,
+          { ...state, offline: [] },
+          true
+        ).candidates.filter(a => offline.includes(vendorOf(a.provider)))
+      : []),
+    ...live.candidates,
+  ];
   // Neon 首发看路由候选而非模式：下线 Codex 后有序将军链也会以 agy 起步。
   if (
     provider === 'agy' &&
@@ -214,12 +233,14 @@ function runtimeExecution(
   let claudeAvailable =
     plan.mode === 'single:claude' ||
     (state.claude.state === 'up' && (!preserveCandidateOrder || !state.budget.degraded));
-  const tracksAgy = candidates.some(candidate => candidate.provider === 'agy');
+  const tracksAgy = live.candidates.some(candidate => candidate.provider === 'agy');
+  // 启动前提缺失（网关变量、hook、可执行文件）只跳过 agy，不归为 misconfigured 挡住后续候选，也不加冷却。
   let agyAvailable =
     !tracksAgy ||
     ((!preserveCandidateOrder || options.execContext?.kind !== 'container') &&
-      isAgyAvailable(readAgyHealth()));
-  const nativeProvider = gemini ? (candidates[0]?.provider ?? 'codex') : provider;
+      isAgyAvailable(readAgyHealth()) &&
+      !agyLaunch(cwd, buildProviderSubprocessEnv(options)).problem);
+  const nativeProvider = gemini ? (live.candidates[0]?.provider ?? 'codex') : provider;
   const gitStatus = (dir: string): string | undefined => {
     const check = Bun.spawnSync(['git', '-C', dir, 'status', '--porcelain'], {
       stdout: 'pipe',
@@ -295,13 +316,15 @@ function runtimeExecution(
     sendQueryFor: nativeSend,
     gemini: review,
     ...(tracksAgy ||
+    candidates.length !== live.candidates.length ||
     state.claude.state !== 'up' ||
     candidates.some(candidate => candidate.provider === 'claude')
       ? {
           available: (candidate: Alias) =>
-            candidate.provider === 'agy'
+            !offline.includes(vendorOf(candidate.provider)) &&
+            (candidate.provider === 'agy'
               ? agyAvailable
-              : candidate.provider !== 'claude' || claudeAvailable,
+              : candidate.provider !== 'claude' || claudeAvailable),
         }
       : {}),
     onSettled: (attempt, failure) => {

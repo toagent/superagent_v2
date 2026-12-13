@@ -26,6 +26,7 @@ import {
   readPolicyAttempts,
   writePolicyAttempts,
 } from '../templates/.archon/scripts/policy-attempts';
+import { agyGuardCommand } from '../src/install-hooks';
 import { fixtureTiers, tmp } from './helpers';
 
 const pool: Alias[] = [
@@ -264,6 +265,26 @@ function runtimeFixture() {
   ]);
   db.close();
   return { root, artifacts, tiers, policyPath, plan };
+}
+/** 让 agyLaunch 的启动前提齐全：PATH 上有 agy、受管 hook 与网关变量，不依赖本机安装。 */
+function agyReady(root: string): Record<string, string> {
+  const bin = join(root, 'bin'),
+    hooks = join(root, '.gemini/config');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(bin, 'agy'), '#!/bin/sh\n', { mode: 0o700 });
+  const hook = { type: 'command', command: agyGuardCommand() };
+  writeFileSync(
+    join(hooks, 'hooks.json'),
+    JSON.stringify({ superagent: { PreToolUse: [{ matcher: '*', hooks: [hook] }] } })
+  );
+  return {
+    HOME: root,
+    XDG_STATE_HOME: root,
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    AGY_LLM_GATEWAY_URL: 'https://example.invalid',
+    AGY_LLM_GATEWAY_API_KEY: 'fixture-gateway-key',
+  };
 }
 async function inRuntime<T>(root: string, run: () => Promise<T>): Promise<T> {
   const before = [process.env.ARCHON_HOME, process.env.SUPERAGENT_HOME];
@@ -808,7 +829,7 @@ test('frozen auto coder chain dispatches once per eligible model and excludes th
         collect(
           provider.sendQuery('p', s.root, resume, {
             model,
-            env: { SA_POLICY_PATH: s.policyPath },
+            env: { ...agyReady(s.root), SA_POLICY_PATH: s.policyPath },
             nodeConfig: { nodeId },
           })
         );
@@ -834,6 +855,50 @@ test('frozen auto coder chain dispatches once per eligible model and excludes th
       }
     });
   }
+});
+
+test('in-flight offline and missing agy launch prerequisites skip to the next candidate without cooldown', async () => {
+  const s = runtimeFixture(),
+    neon = 'gemini-4-neon-high',
+    claude = pool[2].model;
+  s.tiers.routing.coder.models = [pool[0].model, neon, claude];
+  const calls: (string | undefined)[] = [];
+  await inRuntime(s.root, async () => {
+    const override = join(s.root, 'model-routing.json');
+    writeFileSync(override, JSON.stringify({ coder: s.tiers.routing.coder }));
+    writeFileSync(
+      s.policyPath,
+      JSON.stringify(snapshotPolicy(loadModelRouting('auto', s.tiers).tiers))
+    );
+    writeFileSync(override, JSON.stringify({ offline: ['codex'] }));
+    const send = () =>
+      fake(({ model }) => {
+        calls.push(model);
+        return success;
+      });
+    const chunks = await collect(
+      wrapPolicyProvider(send(), 'codex', () => send().sendQuery).sendQuery(
+        'p',
+        s.root,
+        undefined,
+        {
+          model: pool[0].model,
+          env: { ...agyReady(s.root), SA_POLICY_PATH: s.policyPath, AGY_LLM_GATEWAY_URL: '' },
+          nodeConfig: { nodeId: 'code-core' },
+        }
+      )
+    );
+    expect(calls).toEqual([claude]);
+    const skipped = chunks.flatMap(c =>
+      c.type === 'warning' && c.code === 'superagent.vendor_skipped'
+        ? [(JSON.parse(c.message) as { model: string }).model]
+        : []
+    );
+    expect(skipped).toEqual([pool[0].model, neon]);
+    expect(readPolicyAttempts(s.artifacts).map(a => [a.model, a.cooldown_until])).toEqual([
+      [claude, undefined],
+    ]);
+  });
 });
 
 test('ordered dispatch stops after a tool call even if the vendor returns a retryable result', async () => {
