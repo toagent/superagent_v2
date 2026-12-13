@@ -883,7 +883,11 @@ test('in-flight offline and missing agy launch prerequisites skip to the next ca
         undefined,
         {
           model: pool[0].model,
-          env: { ...agyReady(s.root), SA_POLICY_PATH: s.policyPath, AGY_LLM_GATEWAY_URL: '' },
+          env: {
+            ...agyReady(s.root),
+            SA_POLICY_PATH: s.policyPath,
+            HOME: join(s.root, 'no-hooks'),
+          },
           nodeConfig: { nodeId: 'code-core' },
         }
       )

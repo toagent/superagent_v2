@@ -164,11 +164,11 @@ test('models offline/online take several vendors independently and models shows 
       SUPERAGENT_HOME: home,
       ARCHON_HOME: home,
       SUPERAGENT_RELAY_QUOTA: 'off',
-      AGY_LLM_GATEWAY_URL: '',
+      HOME: home,
     },
   });
   expect(text.stdout.toString()).toMatch(
-    /Neon 不可派发：(找不到 agy 可执行文件|agy 缺少 AGY_LLM_GATEWAY_URL)/
+    /Neon 不可派发：(找不到 agy 可执行文件|agy hooks\.json 缺少)/
   );
 });
 
