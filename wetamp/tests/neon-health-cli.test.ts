@@ -35,6 +35,7 @@ test('models 显示 Neon 冷却原因，models 与 health 输出同一份 JSON �
       }
     ).stdout.toString();
   expect(run('models')).toMatch(/Neon 冷却至 .*，跳过 Neon 候选/);
+  expect(run('models')).toContain('Neon 不可派发：找不到 agy 可执行文件');
   expect(JSON.parse(run('models', '--json')).route_state.agy).toEqual(neon);
   for (const flags of [[], ['--json']])
     expect(JSON.parse(run('health', ...flags)).neon_health).toEqual(neon);

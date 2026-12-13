@@ -4328,7 +4328,8 @@ export function main(argv: string[]): number {
           ...models,
           sources: Object.fromEntries(Object.keys(models).map(c => [c, sources])),
           budget: state.budget,
-          route_state: { ...state, agy: { ...neon_health, launch_problem: neon_problem } },
+          route_state: { ...state, agy: neon_health },
+          neon_launch_problem: neon_problem,
         });
       else {
         for (const [c, roles] of Object.entries(models))
@@ -4341,13 +4342,14 @@ export function main(argv: string[]): number {
         else if (routeNotice(state)) console.log(routeNotice(state));
         if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
         if (neon_problem) console.log(`Neon 不可派发：${neon_problem}`);
-        else if (neon_health.state === 'down')
+        if (neon_health.state === 'down')
           console.log(
             isAgyAvailable(neon_health)
               ? 'Neon 冷却结束，下次派发尝试恢复'
               : `Neon 冷却至 ${localHealthTime(neon_health.next_probe_at)}，跳过 Neon 候选`
           );
-        else console.log(neon_health.state === 'up' ? 'Neon 可派发' : 'Neon 健康状态未知');
+        else if (!neon_problem)
+          console.log(neon_health.state === 'up' ? 'Neon 可派发' : 'Neon 健康状态未知');
       }
       return 0;
     }
