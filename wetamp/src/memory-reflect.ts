@@ -6,7 +6,8 @@ import { archonJson, waitNotification } from './archon';
 import { caller, coord, repoScope, same } from './coord';
 import { reasonOf } from './reasons';
 import { redact } from './redact';
-import { home, loadTiers, runAliases, WETAMP, writeAtomic } from './config';
+import { home, routeState, runAliases, WETAMP, writeAtomic } from './config';
+import { loadModelRouting } from './model-routing';
 import { artifactsOf } from './ledger';
 import { normalizeTokens, type ReportTokens } from './usage';
 import {
@@ -227,9 +228,14 @@ const usageOf = (events: Event[]): number | null => {
   });
   return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
 };
+// 反思与派发同源：读用户路由文件并剔除已下线厂商，不走 tiers 基线。
+const reflectAliases = () => {
+  const { tiers } = loadModelRouting('auto');
+  return runAliases('codex', tiers, 'auto', routeState(tiers));
+};
 const configPath = (dir: string): string => {
   const path = join(dir, 'run-config.yaml');
-  writeAtomic(path, JSON.stringify({ aliases: runAliases('codex', loadTiers()) }));
+  writeAtomic(path, JSON.stringify({ aliases: reflectAliases() }));
   return path;
 };
 const reflectWorkspace = (): string => {
@@ -318,7 +324,7 @@ export function nightlyReflection(
       alias =
         source === 'local'
           ? { provider: 'pi', model: 'splash/qwen3.8-27b' }
-          : runAliases('codex')['@sa-reviewer'];
+          : reflectAliases()['@sa-reviewer'];
     evidence = { model: alias.model, tokens: null };
     writeAtomic(config, JSON.stringify({ aliases: { '@sa-coder': alias } }));
     const c = coord(),

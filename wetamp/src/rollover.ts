@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
-import { formatEngineTime, writeAtomic } from './config';
+import { formatEngineTime, readOffline, writeAtomic } from './config';
 // prettier-ignore
 import { Coordination, caller, repoScope, runScope, same, type Identity, type RunRef } from './coord';
 import { launchAgent, orcaBin, readAgentEntries, type AgentLaunch, type OrcaDeps } from './orca';
@@ -234,6 +234,9 @@ export class Rollover {
       if (pending.launch.outcome === null) throw new Error(`rollover: launch 未完成且无 operation id；请先 rollover cancel ${pending.token}`);
       return this.result(pending);
     }
+    const vendor = from.client === 'agy' ? 'gemini' : from.client;
+    if (readOffline().some(v => v === vendor))
+      throw new Error(`rollover: ${vendor} 已下线，拒绝沿用前任厂商拉起接手会话；请用其他厂商新开元帅会话`);
     this.checkAgySupervision(from);
     const transcript = this.transcript(from),
       usage = context.recentUsage(transcript.path, from.client),

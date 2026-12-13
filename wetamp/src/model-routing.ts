@@ -70,12 +70,16 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
         ...(mode === 'auto' && overrides.coder ? { coder_auto_fallback: true } : {}),
       },
     });
-    // 首个未下线的候选决定首发厂商：Codex 下线时允许 Claude 首发。
+    // 首个未下线的候选决定首发厂商：Codex 下线时 Neon 或 Claude 均可首发。
     const first = tiers.routing.coder.models.find(m => !offline.includes(vendorOf(providerOf(m))));
-    const lead = offline.includes('codex') ? 'claude' : 'codex';
-    if (tiers.routing.coder_auto_fallback && first && providerOf(first) !== lead)
+    if (
+      tiers.routing.coder_auto_fallback &&
+      !offline.includes('codex') &&
+      first &&
+      providerOf(first) !== 'codex'
+    )
       throw new Error(
-        `auto 模式下 coder.models 首个未下线候选须为 ${lead === 'codex' ? 'Codex' : 'Claude'} 模型。请调整顺序，或使用 single:gemini / single:claude`
+        'auto 模式下 coder.models 首个未下线候选须为 Codex 模型。请调整顺序，或使用 single:gemini / single:claude'
       );
     return { tiers, overrides };
   } catch (error) {

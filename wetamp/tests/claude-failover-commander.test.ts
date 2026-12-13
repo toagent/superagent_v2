@@ -199,3 +199,17 @@ test('ntfy rejects an answer from an older failover episode', async () => {
   const store = new DecisionStore();
   await expect(answerNtfyDecision(stale.id, 'yes', store)).rejects.toThrow('决定已变化');
 });
+
+test('offline Codex skips the failover ask and never launches a Codex commander', async () => {
+  const f = fixture('yes');
+  writeFileSync(
+    join(process.env.SUPERAGENT_HOME!, 'model-routing.json'),
+    JSON.stringify({ offline: ['codex'] })
+  );
+  expect(await execute(f)).toEqual({
+    skipped: 'codex_offline',
+    reason: 'Codex 已下线，不拉起 Codex 元帅接手',
+  });
+  expect(f.launches).toHaveLength(0);
+  expect(existsSync(join(process.env.SUPERAGENT_HOME!, 'asks.json'))).toBeFalse();
+});

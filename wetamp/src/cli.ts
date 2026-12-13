@@ -166,6 +166,7 @@ import {
   consoleForClient,
   formatEngineTime,
   home,
+  readOffline,
   resolveRoute,
   routeNotice,
   routeState,
@@ -4022,6 +4023,8 @@ export async function claudeCommanderFailover(
     if (!key) return { skipped: 'claude_up' };
     const owned = runs();
     if (!owned.length) return { skipped: 'no_claude_commander_runs' };
+    if (readOffline().includes('codex'))
+      return { skipped: 'codex_offline', reason: 'Codex 已下线，不拉起 Codex 元帅接手' };
     const projects = [...new Set(owned.map(run => basename(run.repo)))],
       ids = owned.map(run => run.run_id).join('、'),
       since = localHealthTime(key.slice(FAILOVER_PREFIX.length)),

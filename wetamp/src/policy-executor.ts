@@ -16,7 +16,7 @@ import {
   registerProvider,
 } from '@archon/providers';
 import { registerBuiltinProviders } from '@archon/providers/in-process';
-import { isGeminiModel, routeState, usesNeonCoder, type Alias, type Tiers } from './config';
+import { isGeminiModel, routeState, type Alias, type Tiers } from './config';
 import {
   claudeOutcomeTrips,
   isAgyAvailable,
@@ -96,7 +96,6 @@ function runtimeExecution(
   const node = options.nodeConfig?.nodeId;
   if (!node) throw new Error('policy: node id missing');
   const gemini = provider === 'gemini';
-  const neon = usesNeonCoder(plan.mode);
   let contract = executionContract(node);
   const tiers: Tiers = { tiers: {}, policy, routing: policy.routing };
   const table = readExecutionTable(join(dir, 'execution.json'), plan, tiers);
@@ -143,8 +142,6 @@ function runtimeExecution(
     }
     resync = contract !== node;
     route = executionForNode(table, contract, tiers);
-    if (provider === 'agy' && (!neon || (route.role !== 'code' && route.role !== 'repair')))
-      throw new Error('policy: agy requires a Neon coder or repair node');
     if (
       gemini &&
       (!plan.gemini_review || route.role !== 'review' || options.nodeConfig?.requiresExactSession)
@@ -207,6 +204,13 @@ function runtimeExecution(
       state,
       gemini
     );
+  // Neon 首发看路由候选而非模式：下线 Codex 后有序将军链也会以 agy 起步。
+  if (
+    provider === 'agy' &&
+    (!candidates.some(a => a.provider === 'agy') ||
+      (route.role !== 'code' && route.role !== 'repair'))
+  )
+    throw new Error('policy: agy requires a Neon coder or repair node');
   let claudeAvailable =
     plan.mode === 'single:claude' ||
     (state.claude.state === 'up' && (!preserveCandidateOrder || !state.budget.degraded));
@@ -266,7 +270,7 @@ function runtimeExecution(
   };
   // prettier-ignore
   const review = gemini ? {
-    models: policy.routing.gemini?.review ?? [],
+    models: state.offline?.includes('gemini') ? [] : (policy.routing.gemini?.review ?? []),
     network: route.caps.every(c => c.network) && policy.sandbox.network,
     authors, contract,
   } : undefined;

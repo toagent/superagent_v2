@@ -475,10 +475,14 @@ const obj = (v: unknown): Obj =>
 export function runAliases(c: Console, t = loadTiers(), mode = 'auto', state = HEALTHY_ROUTE) {
   const route = (role: Parameters<typeof resolveRoute>[3], authors: string[] = []) =>
     resolveRoute(t, c, mode, role, 'G1', 1, authors, state).candidates;
-  // Explicit Neon nodes use @sa-agy-coder; keep @sa-coder pinned for the run config.
-  const coder = usesNeonCoder(mode)
-    ? resolveRoute(t, c, 'single:chatgpt').candidates[0]
-    : route('code')[0];
+  // Neon 首发节点用 @sa-agy-coder；@sa-coder 钉非 agy 模型（链上后继，single:gemini 仍为 Codex）。
+  const lead = route('code');
+  const coder =
+    lead[0].provider !== 'agy'
+      ? lead[0]
+      : usesNeonCoder(mode)
+        ? resolveRoute(t, c, 'single:chatgpt').candidates[0]
+        : (lead.find(a => a.provider !== 'agy') ?? lead[0]);
   const reviewers = route('review', [coder.model]);
   const reviewer = reviewers[0];
   return {

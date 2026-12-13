@@ -13,7 +13,16 @@ import {
   renderBrief,
   selectPrinciples,
 } from '../src/generate';
-import { CONSOLES, install, loadTiers, resolveRoute, snapshotPolicy, WETAMP } from '../src/config';
+import {
+  CONSOLES,
+  install,
+  loadTiers,
+  resolveRoute,
+  runAliases,
+  snapshotPolicy,
+  WETAMP,
+  type Console,
+} from '../src/config';
 import * as coord from '../src/coord';
 import * as archon from '../src/archon';
 import { lastJson } from '../src/archon';
@@ -3078,3 +3087,58 @@ test('gate rejects oversized resolved env before spawn without interpreting revi
   Object.assign(node.with, { C2: 'y'.repeat(70000) });
   expect(() => inputEnvVars(node, ctx)).toThrow('env budget');
 });
+
+test('offline Codex lets the ordered coder chain lead on Neon or Claude; offline Gemini rejects gemini_review', async () => {
+  const tiers = structuredClone(loadTiers());
+  tiers.routing.coder = { models: ['gpt-6.2-sol', 'gemini-4-neon-high', 'claude-opus-5-5'] };
+  tiers.routing.coder_auto_fallback = true;
+  const state = (...offline: Console[]) => ({
+    budget: { degraded: false, notice: '' },
+    claude: { state: 'up' as const, probe_failures: 0 },
+    offline,
+  });
+  const plan: Plan = { ...structuredClone(fixture), repo: gitRepo(tmp()), mode: 'auto' };
+  const code = (s: ReturnType<typeof state>) =>
+    nodesOf(
+      buildWorkflow(
+        plan,
+        milestones(plan),
+        'off',
+        '/GEN',
+        false,
+        NOW,
+        tiers,
+        undefined,
+        undefined,
+        undefined,
+        s
+      )
+    ).find(n => n.id === 'code-core')!;
+  expect(code(state('codex'))).toMatchObject({ model: '@sa-agy-coder', context: 'fresh' });
+  expect(code(state('codex', 'gemini'))).toMatchObject({
+    model: '@sa-coder',
+    maxBudgetUsd: tiers.policy.coder_budget_usd.claude,
+  });
+  expect(runAliases('claude', tiers, 'auto', state('codex', 'gemini'))['@sa-coder'].model).toBe(
+    'claude-opus-5-5'
+  );
+  installPolicyExecutor();
+  const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
+  const validation = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
+  try {
+    const gen = (p: Plan, run: string, s: ReturnType<typeof state>) =>
+      generate(p, run, false, undefined, undefined, undefined, undefined, s, tiers);
+    const { layer } = await loadWorkflowRunConfigFile(gen(plan, 'off-neon', state('codex')).config);
+    expect(layer.aliases?.['@sa-agy-coder']).toEqual({
+      provider: 'agy',
+      model: 'gemini-4-neon-high',
+    });
+    expect(layer.aliases?.['@sa-coder']).toMatchObject({ model: 'claude-opus-5-5' });
+    expect(() => gen({ ...plan, gemini_review: true }, 'off-gemini', state('gemini'))).toThrow(
+      '已下线：gemini'
+    );
+  } finally {
+    validation.mockRestore();
+    engine.mockRestore();
+  }
+}, 60_000);

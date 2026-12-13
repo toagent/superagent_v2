@@ -561,3 +561,19 @@ test('unavailable run repositories are excluded at start and skipped at accept',
   });
   expect(s.c.owner(runScope(kept)).owner?.session_id).toBe('new');
 });
+
+test('start rejects an offline vendor before recording, handoff, or launch', async () => {
+  const s = fixture(),
+    previous = process.env.SUPERAGENT_HOME;
+  process.env.SUPERAGENT_HOME = s.sa;
+  try {
+    writeFileSync(join(s.sa, 'model-routing.json'), JSON.stringify({ offline: ['codex'] }));
+    await expect(s.r.start(undefined, '请换会话')).rejects.toThrow('rollover: codex 已下线');
+    expect(s.taskCalls).toEqual([]);
+    expect(s.launchCalls).toHaveLength(0);
+    expect(existsSync(join(s.sa, 'coord/rollovers'))).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = previous;
+  }
+});

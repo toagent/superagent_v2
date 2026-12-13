@@ -584,3 +584,35 @@ test('local model enters 7-day cooldown after 3 zero-yield days and resumes on p
   evolve(sa, at(25), () => rows(25), true, reflect);
   expect(called).toEqual(['remote', 'remote', 'remote', 'local', 'remote', 'local']);
 });
+
+test('remote reflection alias honors the user routing file and offline vendors', () => {
+  const sa = home();
+  writeFileSync(
+    join(sa, 'model-routing.json'),
+    JSON.stringify({
+      offline: ['codex'],
+      coder: { models: ['gpt-6.2-sol', 'claude-opus-5-5'] },
+      reviewer: {
+        by_console: {
+          claude: ['claude-opus-5-5'],
+          codex: ['gpt-5.6-sol', 'claude-fable-5-2'],
+          gemini: ['claude-opus-5-5'],
+        },
+      },
+    })
+  );
+  const result = nightlyReflection(
+    'input',
+    () => {
+      throw Error('offline');
+    },
+    'remote',
+    () => {}
+  );
+  expect(result.evidence?.model).toBe('claude-fable-5-2');
+  const config = readFileSync(
+    join(sa, 'memory/reflect-workspace/nightly-remote-config.yaml'),
+    'utf8'
+  );
+  expect(JSON.parse(config).aliases['@sa-coder'].model).toBe('claude-fable-5-2');
+});

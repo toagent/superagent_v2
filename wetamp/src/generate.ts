@@ -43,7 +43,6 @@ import {
   runAliases,
   resolveRoute,
   routeState,
-  usesNeonCoder,
   type RouteState,
   snapshotPolicy,
   type Tiers,
@@ -1887,12 +1886,15 @@ export function generate(
   writeFileSync(join(dir, '.gitignore'), 'hints/\nattempts/\n.archon.*\n');
   const config = join(dir, 'run-config.yaml');
   const aliases = runAliases(plan.console ?? 'claude', tiers, plan.mode, state);
-  const neonCoder = usesNeonCoder(plan.mode)
-    ? resolveRoute(tiers, plan.console ?? 'claude', plan.mode, 'code', 'G1', 1, [], state)
-        .candidates[0]
-    : undefined;
-  const gemini = plan.gemini_review ? tiers.routing.gemini?.review[0] : undefined;
-  if (plan.gemini_review && !gemini) throw new Error('Gemini review routing is unavailable');
+  const lead = resolveRoute(tiers, plan.console ?? 'claude', plan.mode, 'code', 'G1', 1, [], state)
+    .candidates[0];
+  const neonCoder = lead.provider === 'agy' ? lead : undefined;
+  const geminiOffline = state.offline?.includes('gemini');
+  const gemini = plan.gemini_review && !geminiOffline ? tiers.routing.gemini?.review[0] : undefined;
+  if (plan.gemini_review && !gemini)
+    throw new Error(
+      `Gemini review routing is unavailable${geminiOffline ? '（已下线：gemini）' : ''}`
+    );
   const reviewer = (risk: Pkg['risk']) =>
     resolveRoute(
       tiers,
