@@ -555,18 +555,22 @@ process.exit(await jobCli(['job', 'exec', '--title', 'empty-role', '--', 'bun', 
     expect(readJobs().jobs).toHaveLength(2);
   });
   // prettier-ignore
-  test('auto role jobs follow the user coder chain and skip offline vendors', async () => {
-    const root = tmp(), prompt = join(root, 'prompt.md'), { coder, gemini } = loadTiers().routing;
-    const chain = [coder.models[0], gemini!.code![0], 'claude-opus-5-5'];
+  test('auto role jobs use configured share and exclude offline vendors', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md');
+    const models = ['gpt-shared', 'claude-shared'];
     mkdirSync(process.env.SUPERAGENT_HOME!, { recursive: true });
     writeFileSync(prompt, 'fixture prompt');
     writeFileSync(join(root, 'codex'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
-    for (const offline of [[], ['codex']]) {
-      writeFileSync(join(process.env.SUPERAGENT_HOME!, 'model-routing.json'), JSON.stringify({ coder: { models: chain }, offline }));
-      const p = run(promptArgs(`chain-${offline.length}`, 'general', prompt), '', root, { ...hookFixtureEnv(root), PATH: `${root}:${process.env.PATH!}`, XDG_STATE_HOME: root });
+    writeFileSync(join(root, 'claude'), '#!/bin/sh\ncat >/dev/null\necho \'{"type":"result","is_error":false,"result":"ok"}\'\n', { mode: 0o755 });
+    for (const offline of [[], ['claude']]) {
+      const title = offline.length ? 'offline' : 'shared';
+      writeFileSync(join(process.env.SUPERAGENT_HOME!, 'model-routing.json'), JSON.stringify({
+        coder: { models, share: { claude: offline.length ? 99 : 100, codex: offline.length } }, offline,
+      }));
+      const p = run(promptArgs(title, 'general', prompt), '', root, { PATH: `${root}:${process.env.PATH!}` });
       const [exit, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
-      if (offline.length) expect(stderr).toContain('Neon 不可用');
-      else expect([exit, readJobs().jobs.find(j => j.title === 'chain-0')?.model], stderr).toEqual([0, chain[0]]);
+      expect(exit, stderr).toBe(0);
+      expect(readJobs().jobs.find(j => j.title === title)?.model).toBe(models[1 - offline.length]);
     }
   });
   // prettier-ignore

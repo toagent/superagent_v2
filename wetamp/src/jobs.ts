@@ -20,6 +20,7 @@ import {
   claudeAdmission,
   recordAgyOutcome,
   recordClaudeOutcome,
+  readClaudeHealth,
   refreshClaudeHealth,
 } from './claude-health';
 import {
@@ -246,12 +247,12 @@ export function cleanJob(id: string): void {
 async function exec(
   cmd: string[],
   f: { title: string; card?: string; input?: string; output?: string; log?: string; role: Tier | null; execution?: Job['execution']; automatic?: boolean; worktree?: string; base?: string; request_ref?: string; review_reason?: string; review_round?: number },
-  probe: () => MemoryReading
+  probe: () => MemoryReading,
+  id: string
 ): Promise<number> {
   mkdirSync(dir(), { recursive: true });
   const launched = launcher(home().sa);
   const requestRef = f.request_ref ?? process.env.SA_JOB_REQUEST_REF?.trim();
-  const id = newRunId();
   const outputPath = f.output ? resolve(f.output) : undefined;
   const lastPath = outputPath ? lastOutputPath(outputPath) : undefined;
   let before: string | null = null;
@@ -661,11 +662,15 @@ export async function jobCli(
     j.card === resolve(card) && (j.review_round ?? j.execution?.round ?? 1) === reviewRound &&
     (j.review_reason !== undefined || j.execution?.role === 'review') && ['queued', 'running', 'done'].includes(j.state)))
     throw new Error('job: this --card and --round already has a review');
-  refreshBudgetQuota();
+  const id = newRunId();
+  if (!jobRole) refreshBudgetQuota();
   let execution: Job['execution'];
   if (jobRole) {
     const { tiers } = loadModelRouting(a.flags.mode ?? 'auto');
-    const health = refreshClaudeHealth(undefined, undefined, tiers).health, admission = claudeAdmission(a.flags.mode, health);
+    const shared = jobRole === 'general' && automatic && tiers.routing.coder_auto_fallback;
+    if (!shared) refreshBudgetQuota();
+    const health = shared ? readClaudeHealth(Date.now()) : refreshClaudeHealth(undefined, undefined, tiers).health;
+    const admission = claudeAdmission(a.flags.mode, health);
     if (!admission.ok) throw new Error(`${admission.reason}: ${admission.detail}${
       !automatic && kindOf(cmd[0]) === 'claude' ? '; remove -- <cmd> and use --prompt-file for automatic routing' : ''}`);
     const state = routeState(tiers, a.flags.mode, Date.now(), health);
@@ -676,7 +681,8 @@ export async function jobCli(
     if (jobRole === 'strategist' && (risk === 'G2' || a.flags.mode === 'strict') && !authors.length)
       throw new Error('job: independent review requires --author-model');
     const descriptor = describeExecution(tiers, ROUTE_ROLE[jobRole], risk, Number(a.flags.round ?? 1));
-    const candidates = executionRoute(tiers, c, a.flags.mode, descriptor, authors, state).candidates;
+    const route = executionRoute(tiers, c, a.flags.mode, descriptor, authors, state, false, shared ? id : undefined);
+    const { candidates } = route;
     if (!automatic && explicitProvider === 'claude' && health.state !== 'up')
       throw new Error(`claude_unavailable: ${routeNotice(state)}; remove -- <cmd> and use --prompt-file for automatic routing`);
     const model = automatic ? null : explicitProvider === 'agy' ? agyModel : modelOf(cmd.slice(1));
@@ -696,8 +702,8 @@ export async function jobCli(
       role: descriptor.role, risk: descriptor.risk, round: descriptor.round,
       model: routed.model, provider, policy: executionLaunch(descriptor, routed),
     };
-    if (automatic) console.error(`job: selected ${provider}/${routed.model}; first routed candidate${routeNotice(state) ? `; ${routeNotice(state)}` : ''}`);
+    if (automatic) console.error(`job: selected ${provider}/${routed.model}; first routed candidate${route.distribution ? ` ${JSON.stringify(route.distribution)}` : ''}${routeNotice(state) ? `; ${routeNotice(state)}` : ''}`);
   }
 
-  return exec(cmd, { title, card, input, output, log, role: roleOf(jobRole), execution, automatic, worktree: a.flags.worktree, base: a.flags.base, request_ref: a.flags['request-ref'], review_reason: reviewReason, review_round: authors.length ? reviewRound : undefined }, probe);
+  return exec(cmd, { title, card, input, output, log, role: roleOf(jobRole), execution, automatic, worktree: a.flags.worktree, base: a.flags.base, request_ref: a.flags['request-ref'], review_reason: reviewReason, review_round: authors.length ? reviewRound : undefined }, probe, id);
 }

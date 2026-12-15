@@ -2,7 +2,15 @@ import { expect, test } from 'bun:test';
 import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readClaudeHealth, recordClaudeOutcome } from '../src/claude-health';
-import { CONSOLES, loadTiers, readOffline, resolveRoute, routeState, WETAMP } from '../src/config';
+import {
+  coderDistribution,
+  CONSOLES,
+  loadTiers,
+  readOffline,
+  resolveRoute,
+  routeState,
+  WETAMP,
+} from '../src/config';
 import { tmp } from './helpers';
 
 const cli = (home: string, ...args: string[]) =>
@@ -62,21 +70,93 @@ test('models init writes valid defaults once at 0600', () => {
   expect(readFileSync(path, 'utf8')).toBe(before);
 });
 
-test('default models lists the user chain in order and rejects a non-Codex first model', () => {
-  const home = tmp(),
-    path = join(home, 'model-routing.json');
-  const models = () => JSON.parse(cli(home, 'models', '--json').stdout.toString());
-  expect(models().codex.general).toEqual(
-    resolveRoute(loadTiers(), 'codex').candidates.map(a => a.model)
-  );
-  const chain = ['gpt-6.2-sol', 'gemini-4-neon-high', 'claude-opus-5-5'];
-  writeFileSync(path, JSON.stringify({ coder: { models: chain } }));
-  expect(models().codex.general).toEqual(chain);
-  writeFileSync(path, JSON.stringify({ coder: { models: [...chain].reverse() } }));
-  const rejected = cli(home, 'models', '--json');
-  expect(rejected.exitCode).not.toBe(0);
-  expect(rejected.stderr.toString()).toContain('single:gemini');
-  expect(rejected.stderr.toString()).toContain('single:claude');
+// prettier-ignore
+test('models share writes only the proportion and reports it on the next invocation', () => {
+  const home = tmp(), path = join(home, 'model-routing.json');
+  const models = ['claude-local', 'gpt-local', 'gemini-local'];
+  const initial = { coder: { models }, offline: ['gemini'] };
+  writeFileSync(path, JSON.stringify(initial), { mode: 0o600 });
+  const share = (...args: string[]) => cli(home, 'models', 'share', ...args).exitCode;
+  for (const args of [['codex=101'], ['openai=50'], ['codex=-1'], ['codex=50', 'codex=30'],
+    ['codex=50', 'gemini=30', 'claude=19']])
+    expect(share(...args)).toBe(64);
+  expect(share('codex=50')).toBe(0);
+  const before = readFileSync(path, 'utf8');
+  const weights = { codex: 50, gemini: 25, claude: 25 };
+  expect(share('codex=50')).toBe(0);
+  expect(readFileSync(path, 'utf8')).toBe(before);
+  expect(JSON.parse(before)).toEqual({ ...initial, coder: { models, share: weights } });
+  const report = cli(home, 'models', '--json');
+  expect(JSON.parse(report.stdout.toString()).coder_share).toMatchObject({
+    source: 'user', share: weights, unavailable: { gemini: '已下线' },
+  });
+  expect(share('codex=50', 'gemini=30')).toBe(0);
+  expect(JSON.parse(readFileSync(path, 'utf8')).coder.share.claude).toBe(20);
+  expect(share('equal')).toBe(0);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(initial);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+});
+
+const coderFixture = () => {
+  const tiers = loadTiers();
+  tiers.routing.coder = { models: ['gpt-first', 'claude-local', 'gpt-next', 'gemini-local'] };
+  tiers.routing.coder_auto_fallback = true;
+  const healthy = { state: 'up' as const, probe_failures: 0 };
+  const state = {
+    budget: { degraded: false, notice: '' },
+    claude: healthy,
+    agy: healthy,
+    executable: () => true,
+  };
+  return { tiers, state };
+};
+
+// prettier-ignore
+test('weighted routes distribute, retain order and stay stable across rounds', () => {
+  const { tiers, state } = coderFixture();
+  for (const share of [undefined, { codex: 50, claude: 25, gemini: 25 }]) {
+    tiers.routing.coder.share = share;
+    const counts = { codex: 0, claude: 0, agy: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const seed = JSON.stringify([i % 100, i]);
+      const code = resolveRoute(tiers, 'codex', 'auto', 'code', 'G1', 1, [], state, false, seed);
+      const repair = resolveRoute(tiers, 'codex', 'auto', 'repair', 'G2', 2, [], state, false, seed);
+      const provider = code.candidates[0].provider;
+      counts[provider]++;
+      const models = code.candidates.map(a => a.model);
+      expect(repair.candidates.map(a => a.model)).toEqual(models);
+      if (provider === 'codex') expect(models).toEqual(['gpt-first', 'gpt-next', 'claude-local', 'gemini-local']);
+    }
+    for (const [provider, count] of Object.entries(counts)) {
+      const expected = share ? (provider === 'codex' ? 0.5 : 0.25) : 1 / 3;
+      expect(Math.abs(count / 3000 - expected)).toBeLessThan(0.03);
+    }
+  }
+});
+
+// prettier-ignore
+test('share excludes unready vendors, retains zero-weight backups and preserves fixed routes', () => {
+  const { tiers, state } = coderFixture();
+  const route = (s: typeof state, mode = 'auto') =>
+    resolveRoute(tiers, 'codex', mode, 'code', 'G1', 1, [], s, false, 'package');
+  const cooling = { ...state.agy, state: 'down' as const, next_probe_at: '2999-01-01' };
+  for (const [signal, vendor] of [
+    [{ claude: { ...state.claude, state: 'unknown' as const } }, 'claude'],
+    [{ budget: { degraded: true, notice: '' } }, 'claude'],
+    [{ offline: ['codex'] }, 'codex'], [{ agy: cooling }, 'gemini'],
+    [{ executable: () => false }, 'codex'],
+  ] as const) expect(coderDistribution(tiers, { ...state, ...signal }).unavailable).toHaveProperty(vendor);
+  expect(() => route({ ...state, executable: () => false })).toThrow(/claude.*codex.*gemini/);
+  tiers.routing.coder.share = { codex: 0, claude: 100, gemini: 0 };
+  expect(route(state).candidates.map(a => a.model)).toEqual(['claude-local', 'gpt-first', 'gpt-next', 'gemini-local']);
+  for (const mode of ['strict', 'single:claude', 'single:gemini', 'single:chatgpt']) {
+    const actual = route(state, mode);
+    delete tiers.routing.coder_auto_fallback;
+    expect(route(state, mode)).toEqual(actual);
+    tiers.routing.coder_auto_fallback = true;
+  }
+  delete tiers.routing.coder_auto_fallback;
+  expect(route(state).candidates.map(a => a.model)).toEqual(['gpt-first', 'gpt-next']);
 });
 
 test('bad routing rejects plan draft before a provider is invoked', () => {

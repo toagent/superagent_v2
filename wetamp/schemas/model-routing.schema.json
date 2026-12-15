@@ -13,7 +13,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["models"],
-      "properties": { "models": { "$ref": "#/$defs/models" } }
+      "properties": {
+        "models": { "$ref": "#/$defs/models" },
+        "share": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(claude|codex|gemini)$": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        }
+      }
     },
     "reviewer": {
       "type": "object",

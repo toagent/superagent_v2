@@ -70,11 +70,17 @@ function dispatchGroups(ledger: Ledger): string[] {
     const path = confined({ ...ledger, gen_dir }, join(gen_dir, 'run-config.yaml'));
     if (path) {
       const config = Bun.YAML.parse(readFileSync(path, 'utf8')) as
-        | { aliases?: { '@sa-coder'?: { model?: string } } }
+        | { aliases?: Partial<Record<string, { model?: string }>> }
         | null
         | undefined;
-      const model = config?.aliases?.['@sa-coder']?.model;
-      if (model) groups.push(`model:${model}`);
+      const aliases = config?.aliases ?? {};
+      const coders = Object.entries(aliases).filter(([alias]) => alias.startsWith('@sa-coder-'));
+      for (const model of new Set(
+        (coders.length ? coders.map(([, alias]) => alias) : [aliases['@sa-coder']]).map(
+          alias => alias?.model
+        )
+      ))
+        if (model) groups.push(`model:${model}`);
     }
   } catch {
     // Older or collected run snapshots have no pinned model evidence.

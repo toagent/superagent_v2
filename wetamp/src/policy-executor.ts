@@ -17,7 +17,7 @@ import {
   registerProvider,
 } from '@archon/providers';
 import { registerBuiltinProviders } from '@archon/providers/in-process';
-import { isGeminiModel, routeState, vendorOf, type Alias, type Tiers } from './config';
+import { isGeminiModel, routeState, vendorOf, type Alias, type Route, type Tiers } from './config';
 import {
   claudeOutcomeTrips,
   isAgyAvailable,
@@ -61,15 +61,26 @@ interface Execution extends Omit<DispatchExecution<Alias>, 'usage'> {
   events(): Events;
   role?: string;
   gemini?: GeminiReview;
+  coderShare?: {
+    model: string;
+    provider: Alias['provider'];
+    distribution: NonNullable<Route['distribution']>;
+  };
 }
 /** Delivery policy supplies limits and evidence; Archon owns every dispatch and receipt. */
-export function executePolicy(
+export async function* executePolicy(
   execution: Execution,
   prompt: string,
   cwd: string,
   resume?: string
 ): AsyncGenerator<MessageChunk> {
-  return dispatchPolicy(
+  if (execution.coderShare)
+    yield {
+      type: 'warning',
+      code: 'superagent.coder_share',
+      message: JSON.stringify({ node: execution.node, ...execution.coderShare }),
+    };
+  yield* dispatchPolicy(
     {
       ...execution,
       budget: execution.budget,
@@ -210,7 +221,7 @@ function runtimeExecution(
   // 在途节点每次派发实时读 offline：已下线厂商仍列为候选，由 available() 跳过并发 vendor_skipped，
   // 这样原生厂商下线时也能改派；冻结路由只决定顺序，不复活已下线厂商。
   const candidates = [
-    ...(offline.length && !gemini
+    ...(offline.length && !gemini && !live.distribution
       ? executionRoute(
           tiers,
           plan.console ?? 'claude',
@@ -226,7 +237,7 @@ function runtimeExecution(
   // Neon 首发看路由候选而非模式：下线 Codex 后有序将军链也会以 agy 起步。
   if (
     provider === 'agy' &&
-    (!candidates.some(a => a.provider === 'agy') ||
+    ((!live.distribution && !candidates.some(a => a.provider === 'agy')) ||
       (route.role !== 'code' && route.role !== 'repair'))
   )
     throw new Error('policy: agy requires a Neon coder or repair node');
@@ -306,6 +317,13 @@ function runtimeExecution(
     requestedModel: options.model,
     requiresExactSession: options.nodeConfig?.requiresExactSession,
     preserveCandidateOrder,
+    ...(live.distribution && {
+      coderShare: {
+        model: live.candidates[0].model,
+        provider: live.candidates[0].provider,
+        distribution: live.distribution,
+      },
+    }),
     provider: nativeProvider,
     sendQuery:
       gemini && candidates[0]
@@ -315,13 +333,15 @@ function runtimeExecution(
           : sendQuery,
     sendQueryFor: nativeSend,
     gemini: review,
-    ...(tracksAgy ||
+    ...(live.distribution ||
+    tracksAgy ||
     candidates.length !== live.candidates.length ||
     state.claude.state !== 'up' ||
     candidates.some(candidate => candidate.provider === 'claude')
       ? {
           available: (candidate: Alias) =>
             !offline.includes(vendorOf(candidate.provider)) &&
+            !live.distribution?.unavailable[vendorOf(candidate.provider)] &&
             (candidate.provider === 'agy'
               ? agyAvailable
               : candidate.provider !== 'claude' || claudeAvailable),

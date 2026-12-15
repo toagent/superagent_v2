@@ -126,7 +126,7 @@ Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制�
 | `codex`  | `gpt-6-astra` → `gpt-6.2-sol`                                         | ChatGPT 池 | ChatGPT 池，排除作者模型                                        |
 | `gemini` | `gemini-4-carbon-high` → `gemini-4-neon-xhigh` → `gemini-4-neon-high` | ChatGPT 池 | `claude-opus-5-5` → `gpt-5.6-sol` → `gpt-6-astra`，排除作者模型 |
 
-Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设为 `single:gemini` 并关闭 `gemini_review`。
+Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设为 `single:gemini` 并关闭 `gemini_review`。
 
 `agy` 发起的 `job exec` 自动选模使用 Gemini 控制台。军师走 Gemini 评审池。将军默认走 Codex 池，可用 `--mode single:gemini` 显式选择 Neon。
 
@@ -135,8 +135,8 @@ Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设
 用 `superagent models init` 在 `$SUPERAGENT_HOME/model-routing.json`（默认
 `~/.superagent/model-routing.json`）写入在服引擎的默认路由。权限为 `0600`，文件已存在时拒绝覆盖。
 
-只允许 `commander.by_console`、`coder.models`、`reviewer.by_console`、
-`reviewer.by_risk` 和 `gemini`（`command`、`review`、可选 `code`）。每个出现的顶层键整体替换默认值。
+支持 `commander.by_console`、`coder.models`、`coder.share`、`reviewer.by_console`、
+`reviewer.by_risk` 、`gemini`（`command`、`review`、可选 `code`）和 `offline`。每个出现的顶层键整体替换默认值。
 例如只替换将军列表，按首选到最后兜底排列。保留需要使用的派发模式所对应的供应商候选。
 
 ```json
@@ -144,7 +144,9 @@ Claude 和 Codex 控制台沿用预算降级规则。需要 Neon 首发时，设
 ```
 
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
-`auto` 模式的 `run`、`quick` 与带 `--role` 的 `job exec` 按列表顺序跨厂商兜底（`job exec` 仍只执行一次），首个未下线候选须为 Codex；Codex 已下线时由首个未下线候选首发（Neon 走 agy 拓扑，Claude 沿用 Claude 预算）。未覆盖 `coder` 时将军仍只使用 Codex 池，Codex 已下线时按内置默认池顺序改用其余厂商。
+`auto` 模式的 `run`、`quick` 与自动 `job exec --role general` 按比例在可用厂商间抽取首发。默认将 `coder.models` 里的厂商平分，抽中厂商的模型按配置顺序排在候选前面。比例为 0 的厂商仍可后备，`job exec` 仍只执行一次。未覆盖 `coder` 时将军仍只使用 Codex 池，Codex 已下线时按内置默认池顺序改用其余厂商。
+
+`superagent models share codex=50` 将 Codex 设为 50%，其余两家各 25%。可同时指定多家，`superagent models share equal` 恢复默认平分。用 `superagent models` 查看比例及当前不可用原因。已启动的 run 沿用冻结比例，后续新 run 和作业读取当前配置。
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
 

@@ -21,6 +21,7 @@ export interface ExecutionDescriptor {
   packages: string[];
   scope: string[];
   caps: Caps[];
+  coder?: { seed: string; provider: Alias['provider']; model: string };
   profiles: Tiers['policy']['exec_profiles'];
 }
 
@@ -109,6 +110,36 @@ export function executionTable(plan: Plan, tiers: Tiers): Record<string, Executi
   return table;
 }
 
+export function bindCoderRoutes(
+  table: Record<string, ExecutionDescriptor>,
+  plan: Plan,
+  tiers: Tiers,
+  run: string,
+  state: RouteState,
+  prior?: Record<string, ExecutionDescriptor>
+): void {
+  if ((plan.mode ?? 'auto') !== 'auto' || !tiers.routing.coder_auto_fallback) return;
+  for (const descriptor of Object.values(table)) {
+    if (descriptor.role !== 'code' && descriptor.role !== 'repair') continue;
+    const pkg = descriptor.packages[0];
+    const key = `code-${pkg}`;
+    descriptor.coder = table[key].coder ?? prior?.[key]?.coder;
+    const seed = JSON.stringify([run, pkg]);
+    const { candidates } = executionRoute(
+      tiers,
+      plan.console ?? 'claude',
+      plan.mode,
+      descriptor,
+      [],
+      state,
+      false,
+      seed
+    );
+    const { provider, model } = candidates[0];
+    descriptor.coder = { seed, provider, model };
+  }
+}
+
 export function readExecutionTable(
   path: string,
   plan: Plan,
@@ -165,7 +196,8 @@ export function executionRoute(
   descriptor: ExecutionDescriptor,
   authors: string[] = [],
   state?: RouteState,
-  allowEmpty = false
+  allowEmpty = false,
+  seed = descriptor.coder?.seed
 ) {
   return resolveRoute(
     tiers,
@@ -176,7 +208,9 @@ export function executionRoute(
     descriptor.round,
     authors,
     state,
-    allowEmpty
+    allowEmpty,
+    seed,
+    descriptor.coder?.provider
   );
 }
 

@@ -23,6 +23,7 @@ import {
   frozenModelRouting,
   initModelRouting,
   loadModelRouting,
+  setCoderShare,
   setVendorOffline,
 } from './model-routing';
 import { installMode } from './install-mode';
@@ -163,6 +164,7 @@ import {
   WETAMP,
   aliasDrift,
   codexWorkerProblem,
+  coderDistribution,
   consoleForClient,
   formatEngineTime,
   home,
@@ -887,7 +889,8 @@ function recoverRun(
           l.delivery,
           runningEngineSnapshot(),
           undefined,
-          frozenModelRouting(join(l.gen_dir, 'policy.json'))
+          frozenModelRouting(join(l.gen_dir, 'policy.json')),
+          join(l.gen_dir, 'execution.json')
         );
         freezePlanRules(plan, gen.dir, l.gen_dir);
         adopted = {
@@ -1304,7 +1307,9 @@ function startRun(planPath: string, a: Args): number {
       if (!a.flags.fresh && !adoptId) rulesChecked.plan_lint.rejected = true;
     }
     const { tiers } = loadModelRouting(plan.mode ?? 'auto');
-    const health = refreshClaudeHealth(undefined, undefined, tiers).health,
+    const health = tiers.routing.coder_auto_fallback
+        ? readClaudeHealth(Date.now())
+        : refreshClaudeHealth(undefined, undefined, tiers).health,
       admissionHealth = claudeAdmission(plan.mode, health);
     if (!admissionHealth.ok) {
       print({ ...admissionHealth, status: 'rejected' });
@@ -4302,13 +4307,27 @@ export function main(argv: string[]): number {
         else console.log(`已下线厂商：${offline.join('、') || '无'}`);
         return 0;
       }
+      if (target === 'share') {
+        try {
+          const share = setCoderShare(a._.slice(2));
+          if (a.flags.json) print({ share: share ?? null });
+          else console.log(share ? JSON.stringify(share) : '将军分流恢复默认平分');
+          return 0;
+        } catch (error) {
+          console.error((error as Error).message);
+          return EXIT_USAGE;
+        }
+      }
       const mode = a.flags.mode ?? 'auto';
       const { tiers, overrides } = loadModelRouting(mode);
-      refreshBudgetQuota();
-      const health = refreshClaudeHealth(undefined, undefined, tiers).health,
+      if (!tiers.routing.coder_auto_fallback) refreshBudgetQuota();
+      const health = tiers.routing.coder_auto_fallback
+          ? readClaudeHealth(Date.now())
+          : refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
         neon_health = readAgyHealth(),
         neon_problem = agyLaunch(process.cwd(), process.env).problem;
+      const coderShare = coderDistribution(tiers, { ...state, agy: neon_health });
       // prettier-ignore
       const models = Object.fromEntries(CONSOLES.filter(c => tiers.routing.commander.by_console[c]).map(c => [c,
         Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state, Boolean(state.offline?.length)).candidates.map(a => a.model)]))]));
@@ -4330,6 +4349,7 @@ export function main(argv: string[]): number {
           budget: state.budget,
           route_state: { ...state, agy: neon_health },
           neon_launch_problem: neon_problem,
+          coder_share: coderShare,
         });
       else {
         for (const [c, roles] of Object.entries(models))
@@ -4337,9 +4357,15 @@ export function main(argv: string[]): number {
             console.log(
               `${c} ${r} [${sources[r as keyof typeof sources]}]: ${candidates.join(', ')}`
             );
-        if (tiers.routing.coder_auto_fallback && (state.budget.degraded || health.state !== 'up'))
-          console.log('Claude 预算或健康状态触发降级，派发将跳过链中的 Claude 候选');
-        else if (routeNotice(state)) console.log(routeNotice(state));
+        console.log(
+          `将军分流 [${coderShare.source === 'user' ? 'user' : '默认平分'}]：${CONSOLES.map(
+            v =>
+              `${v}=${String(Number(coderShare.share[v].toFixed(2)))}%${
+                coderShare.unavailable[v] ? `（${coderShare.unavailable[v]}）` : ''
+              }`
+          ).join('、')}`
+        );
+        if (routeNotice(state)) console.log(routeNotice(state));
         if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
         if (neon_problem) console.log(`Neon 不可派发：${neon_problem}`);
         if (neon_health.state === 'down')

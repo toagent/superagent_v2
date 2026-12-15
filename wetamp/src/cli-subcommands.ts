@@ -300,7 +300,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
   {
     command: 'models',
     audience: 'agent',
-    positionals: '[init|offline|online <vendor>]',
+    positionals: '[init|offline|online|share]',
     flags: ['mode'],
   },
   {

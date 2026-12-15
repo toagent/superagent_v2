@@ -1,4 +1,11 @@
-import { executionContract, executionTable, executionRoute, executionNode } from './execution';
+import {
+  bindCoderRoutes,
+  executionContract,
+  executionTable,
+  executionRoute,
+  executionNode,
+  readExecutionTable,
+} from './execution';
 import { assertBackgroundDispatchable, parseWorkflow } from '@archon/workflows/loader';
 import { assertComposedGateDriveable } from '@archon/workflows/utils/workflow-requirements';
 // plan → $SUPERAGENT_HOME/gen/<run>/：Archon 工作流源（git 仓库）+ 工作包 brief。
@@ -40,6 +47,7 @@ import {
   engineDateTime,
   home,
   loadTiers,
+  effortFor,
   runAliases,
   resolveRoute,
   routeState,
@@ -193,6 +201,9 @@ const acceptTimeout = (pkgs: Pkg[], plan: Plan): Node =>
     environmentChecks(plan)
   );
 
+const coderAlias = (model: string, tiers: Tiers) =>
+  `@sa-coder-${String(tiers.routing.coder.models.indexOf(model))}`;
+
 /**
  * 纯函数：plan + 里程碑 → 工作流对象（黄金测试比对此结果；now 固定以得到确定的 deadline_ms）。
  * 每个里程碑：start → 逐包 code/verify/[repair]/settle → 至多 policy 轮次的 diff → review → gate（后续各轮前有 when 守卫的
@@ -212,13 +223,16 @@ export function buildWorkflow(
   carried?: Continuation,
   delivery?: import('./land').DeliveryTarget,
   engineSnapshot?: string,
-  state: RouteState = routeState(tiers, plan.mode, now)
+  state: RouteState = routeState(tiers, plan.mode, now),
+  executions = executionTable(plan, tiers),
+  priorExecutions?: typeof executions
 ): Node {
   const engineWetamp = engineSnapshot ? join(engineSnapshot, 'wetamp') : WETAMP;
   // 只拒绝显式 deadline 已过的 plan；缺省没有交付期限。
   if (plan.deadline !== undefined && Date.parse(plan.deadline) <= now)
     throw new Error(`plan invalid: /deadline ${plan.deadline} already passed`);
   assertReviewRouting(plan);
+  if (!fake) bindCoderRoutes(executions, plan, tiers, run, state, priorExecutions);
   const aliases = runAliases(plan.console ?? 'claude', tiers, plan.mode, state);
   const reviewModel = (risk: Pkg['risk']) =>
     plan.gemini_review
@@ -227,7 +241,6 @@ export function buildWorkflow(
           retry: { on_error: 'transient' },
           model: tiers.routing.reviewer.by_risk?.[risk] ? `@sa-reviewer-${risk}` : '@sa-reviewer',
         };
-  const executions = executionTable(plan, tiers);
   const maxRounds = reviewRoundLimit(tiers.policy);
   const evidenceScopeBase = (path: string | undefined): string | undefined => {
     if (!path) return undefined;
@@ -268,17 +281,30 @@ export function buildWorkflow(
   const execution = (id: string): Node => {
     if (fake) return {};
     const descriptor = executions[id];
-    const candidate = executionRoute(
-      tiers,
-      plan.console ?? 'claude',
-      plan.mode,
-      descriptor,
-      descriptor.role === 'review' ? [aliases['@sa-coder'].model] : [],
-      state
-    ).candidates[0];
+    const candidate = descriptor.coder
+      ? {
+          ...descriptor.coder,
+          effort: effortFor(
+            tiers,
+            descriptor.role === 'repair' ? 'repair' : 'code',
+            descriptor.risk,
+            descriptor.round
+          ),
+        }
+      : executionRoute(
+          tiers,
+          plan.console ?? 'claude',
+          plan.mode,
+          descriptor,
+          descriptor.role === 'review' ? [aliases['@sa-coder'].model] : [],
+          state
+        ).candidates[0];
     return {
       ...executionNode(descriptor, candidate),
-      ...(candidate.provider === 'agy' ? { model: '@sa-agy-coder', context: 'fresh' } : {}),
+      ...(descriptor.coder || candidate.provider === 'agy'
+        ? { model: descriptor.coder ? coderAlias(candidate.model, tiers) : '@sa-agy-coder' }
+        : {}),
+      ...(candidate.provider === 'agy' ? { context: 'fresh' } : {}),
       ...(descriptor.role !== 'review' && candidate.provider === 'claude'
         ? { maxBudgetUsd: tiers.policy.coder_budget_usd.claude }
         : {}),
@@ -1747,7 +1773,8 @@ export function generate(
   delivery?: import('./land').DeliveryTarget,
   engineSnapshot?: string,
   routingState?: RouteState,
-  tiers = loadTiers()
+  tiers = loadTiers(),
+  priorExecutionPath?: string
 ): Gen {
   const engineWetamp = engineSnapshot ? join(engineSnapshot, 'wetamp') : WETAMP;
   const engine_commit = cleanEngine();
@@ -1776,6 +1803,8 @@ export function generate(
   }
   const workflow = `sa-${run}`;
   const ms = milestones(plan);
+  const executions = executionTable(plan, tiers);
+
   const definition = buildWorkflow(
     plan,
     ms,
@@ -1787,7 +1816,11 @@ export function generate(
     carried,
     delivery,
     engineSnapshot,
-    state
+    state,
+    executions,
+    priorExecutionPath && !fake && tiers.routing.coder_auto_fallback
+      ? readExecutionTable(priorExecutionPath, plan, tiers)
+      : undefined
   );
   assertGeneratedWorkflow(definition, !ms.some(m => m.human));
   const wfDir = join(dir, '.archon', 'workflows', workflow);
@@ -1847,10 +1880,7 @@ export function generate(
   writeFileSync(join(dir, '.archon', 'principles.md'), principles);
   if (!existsSync(join(dir, 'plan.json')))
     writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
-  writeFileSync(
-    join(dir, 'execution.json'),
-    JSON.stringify(executionTable(plan, tiers), null, 2) + '\n'
-  );
+  writeFileSync(join(dir, 'execution.json'), JSON.stringify(executions, null, 2) + '\n');
   writeFileSync(join(dir, 'policy.json'), JSON.stringify(policy, null, 2) + '\n');
   // sa-check 经它查本 run 的 spend/binding（F-14/F-16）；gen 目录可脱离 wetamp 安装位置被引用
   if (!fake && !existsSync(join(dir, 'archon')))
@@ -1920,6 +1950,13 @@ export function generate(
   const runConfig = {
     aliases: {
       ...aliases,
+      ...Object.fromEntries(
+        Object.values(executions).flatMap(({ coder }) =>
+          coder
+            ? [[coderAlias(coder.model, tiers), { provider: coder.provider, model: coder.model }]]
+            : []
+        )
+      ),
       ...(neonCoder
         ? { '@sa-agy-coder': { provider: neonCoder.provider, model: neonCoder.model } }
         : {}),

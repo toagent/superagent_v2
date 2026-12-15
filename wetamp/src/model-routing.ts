@@ -1,15 +1,15 @@
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   CONSOLES,
   loadTiers,
   modelRoutingPath,
-  providerOf,
   readOffline,
   validateTiers,
-  vendorOf,
   WETAMP,
+  writeAtomic,
+  type CoderShare,
   type Console,
   type Tiers,
 } from './config';
@@ -25,6 +25,9 @@ interface Validator {
     | null;
 }
 let validate: Validator | undefined;
+const { withLock } = createRequire(import.meta.url)('../hooks/hook-state.cjs') as {
+  withLock: <T>(file: string, update: () => T) => T;
+};
 
 export function loadModelRouting(mode?: string, base = loadTiers()) {
   const path = modelRoutingPath();
@@ -61,7 +64,9 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
           )
           .join('；')
       );
-    const { offline = [], ...routing } = overrides;
+    const routing = { ...overrides };
+    delete routing.offline;
+    if (routing.coder?.share) assertShareTotal(Object.values(routing.coder.share));
     const tiers = validateTiers({
       ...base,
       routing: {
@@ -70,17 +75,6 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
         ...(mode === 'auto' && overrides.coder ? { coder_auto_fallback: true } : {}),
       },
     });
-    // 首个未下线的候选决定首发厂商：Codex 下线时 Neon 或 Claude 均可首发。
-    const first = tiers.routing.coder.models.find(m => !offline.includes(vendorOf(providerOf(m))));
-    if (
-      tiers.routing.coder_auto_fallback &&
-      !offline.includes('codex') &&
-      first &&
-      providerOf(first) !== 'codex'
-    )
-      throw new Error(
-        'auto 模式下 coder.models 首个未下线候选须为 Codex 模型。请调整顺序，或使用 single:gemini / single:claude'
-      );
     return { tiers, overrides };
   } catch (error) {
     throw new Error(`${path}: ${(error as Error).message}`);
@@ -104,23 +98,24 @@ export function initModelRouting(): string {
     reviewer: { by_console, by_risk },
     gemini,
   } = loadTiers().routing;
-  mkdirSync(dirname(path), { recursive: true });
-  try {
-    writeFileSync(
-      path,
-      JSON.stringify({ commander, coder, reviewer: { by_console, by_risk }, gemini }, null, 2) +
-        '\n',
-      {
-        flag: 'wx',
-        mode: 0o600,
-      }
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-      throw new Error(`模型路由文件已存在：${path}`);
-    throw error;
-  }
-  return path;
+  return withLock(path, () => {
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({ commander, coder, reviewer: { by_console, by_risk }, gemini }, null, 2) +
+          '\n',
+        {
+          flag: 'wx',
+          mode: 0o600,
+        }
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+        throw new Error(`模型路由文件已存在：${path}`);
+      throw error;
+    }
+    return path;
+  });
 }
 
 /** 幂等增删 offline；只改该键，已有文件的其他键与权限不变，online 清空时删键。 */
@@ -128,17 +123,68 @@ export function setVendorOffline(vendors: string[], offline: boolean): Console[]
   if (!vendors.length || !vendors.every(v => CONSOLES.includes(v as Console)))
     throw new Error(`usage: superagent models offline|online <${CONSOLES.join('|')}>...`);
   const path = modelRoutingPath();
-  const current = readOffline(path);
-  const next = offline
-    ? [...new Set([...current, ...(vendors as Console[])])]
-    : current.filter(v => !vendors.includes(v));
-  if (next.length === current.length) return current;
-  const routing = lstatSync(path, { throwIfNoEntry: false })
-    ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>)
-    : {};
-  if (next.length) routing.offline = next;
-  else delete routing.offline;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(routing, null, 2) + '\n', { mode: 0o600 });
-  return next;
+  return withLock(path, () => {
+    const current = readOffline(path);
+    const next = offline
+      ? [...new Set([...current, ...(vendors as Console[])])]
+      : current.filter(v => !vendors.includes(v));
+    if (next.length === current.length) return current;
+    const routing = lstatSync(path, { throwIfNoEntry: false })
+      ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>)
+      : {};
+    if (next.length) routing.offline = next;
+    else delete routing.offline;
+    writeRouting(path, routing);
+    return next;
+  });
+}
+
+function writeRouting(path: string, routing: object): void {
+  const mode = statSync(path, { throwIfNoEntry: false })?.mode ?? 0o600;
+  writeAtomic(path, JSON.stringify(routing, null, 2) + '\n', mode & 0o777);
+}
+
+function assertShareTotal(values: number[]): void {
+  if (Math.abs(values.reduce((sum, value) => sum + value, 0) - 100) > 0.01 + 1e-12)
+    throw new Error('/coder/share 合计须为 100');
+}
+
+export function setCoderShare(args: string[]): CoderShare | undefined {
+  const equal = args.length === 1 && args[0] === 'equal';
+  const share: CoderShare = {};
+  if (!equal) {
+    if (!args.length)
+      throw new Error('usage: superagent models share <vendor>=<percent>... | equal');
+    for (const arg of args) {
+      const [name, raw, ...extra] = arg.split('=');
+      const vendor = CONSOLES.find(v => v === name);
+      if (
+        !vendor ||
+        Object.hasOwn(share, vendor) ||
+        extra.length > 0 ||
+        !raw ||
+        !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ||
+        Number(raw) > 100
+      )
+        throw new Error('models share: 厂商须唯一，比例须在 0 到 100 之间');
+      share[vendor] = Number(raw);
+    }
+    const values = Object.values(share);
+    const remaining = 100 - values.reduce((sum, value) => sum + value, 0);
+    const unnamed = CONSOLES.filter(v => !Object.hasOwn(share, v));
+    if (remaining < -1e-12) throw new Error('/coder/share 合计不可超过 100');
+    if (!unnamed.length) assertShareTotal(values);
+    for (const vendor of unnamed) share[vendor] = Math.max(0, remaining) / unnamed.length;
+  }
+  const path = modelRoutingPath();
+  return withLock(path, () => {
+    const { tiers, overrides } = loadModelRouting();
+    if (equal && !overrides.coder?.share) return;
+    const coder = overrides.coder ?? { models: tiers.routing.coder.models };
+    if (equal) delete coder.share;
+    else if (CONSOLES.every(v => coder.share?.[v] === share[v])) return share;
+    else coder.share = share;
+    writeRouting(path, { ...overrides, coder });
+    return coder.share;
+  });
 }

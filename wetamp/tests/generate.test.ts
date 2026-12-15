@@ -3091,7 +3091,6 @@ test('gate rejects oversized resolved env before spawn without interpreting revi
 test('offline Codex lets the ordered coder chain lead on Neon or Claude; offline Gemini rejects gemini_review', async () => {
   const tiers = structuredClone(loadTiers());
   tiers.routing.coder = { models: ['gpt-6.2-sol', 'gemini-4-neon-high', 'claude-opus-5-5'] };
-  tiers.routing.coder_auto_fallback = true;
   const state = (...offline: Console[]) => ({
     budget: { degraded: false, notice: '' },
     claude: { state: 'up' as const, probe_failures: 0 },
@@ -3142,3 +3141,20 @@ test('offline Codex lets the ordered coder chain lead on Neon or Claude; offline
     engine.mockRestore();
   }
 }, 60_000);
+
+// prettier-ignore
+test('run and quick plans bind the weighted model to code and repair nodes', () => {
+  const tiers = loadTiers();
+  tiers.routing.coder_auto_fallback = true;
+  tiers.routing.coder = { models: ['gpt-shared', 'claude-shared'], share: { claude: 100 } };
+  const state = { budget: { degraded: false, notice: '' },
+    claude: { state: 'up' as const, probe_failures: 0 }, executable: () => true };
+  for (const id of ['p1', 'quick']) {
+    const plan = { ...structuredClone(fixture), repo: gitRepo(tmp()), mode: 'auto' as const };
+    plan.packages = [{ ...plan.packages[0], id }];
+    const workflow = buildWorkflow(plan, milestones(plan), 'seed', tmp(), false, 0, tiers,
+      undefined, undefined, undefined, state);
+    for (const node of [`code-${id}`, `repair-${id}`])
+      expect(nodesOf(workflow).find(n => n.id === node)).toMatchObject({ model: '@sa-coder-1' });
+  }
+});

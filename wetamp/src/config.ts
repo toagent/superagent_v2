@@ -1,6 +1,7 @@
 // tiers.json → Archon 别名；install 只改自己的键并先备份（Bun.YAML 与 Archon updateGlobalConfig 同法，注释不保留，备份兜底）。
 import {
   accessSync,
+  chmodSync,
   constants,
   existsSync,
   lstatSync,
@@ -11,16 +12,24 @@ import {
   writeFileSync,
   copyFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { Pkg } from './plan';
 import { QUERY_TIMEOUT_MS } from './archon';
-import { claudeHealthNotice, readClaudeHealth, type ClaudeHealth } from './claude-health';
+import {
+  claudeHealthNotice,
+  isAgyAvailable,
+  readAgyHealth,
+  readClaudeHealth,
+  type ClaudeHealth,
+} from './claude-health';
 import type { DispatchProvider } from '../../packages/workflows/src/provider-attempts';
 
 export const CONSOLES = ['claude', 'codex', 'gemini'] as const;
 export type Console = (typeof CONSOLES)[number];
+export type CoderShare = Partial<Record<Console, number>>;
 type ConsolePools = Record<Exclude<Console, 'gemini'>, string[]> & { gemini?: string[] };
 
 export const consoleForClient = (client: string): Console =>
@@ -108,13 +117,14 @@ export function assertSQLite(repo: string, archonHome = process.env.ARCHON_HOME)
  * 原子写：同目录唯一临时文件（pid + 随机后缀，并发写者互不覆盖临时文件）再 rename。读者只会看到旧内容或新内容，
  * 进程中途死掉也不会留下截断的 JSON；失败时删掉临时文件并抛错。
  */
-export function writeAtomic(path: string, text: string): void {
+export function writeAtomic(path: string, text: string, mode?: number): void {
   const tmp = join(
     dirname(path),
     `.${basename(path)}.${String(process.pid)}.${crypto.randomUUID()}.tmp`
   );
   try {
-    writeFileSync(tmp, text, { flag: 'wx' });
+    writeFileSync(tmp, text, { flag: 'wx', mode });
+    if (mode !== undefined) chmodSync(tmp, mode);
     renameSync(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
@@ -184,7 +194,7 @@ export interface Tiers {
     gemini?: { command: string[]; review: string[]; code?: string[] };
     budget: { claude_daily_usd: number; claude_medium_usd: number; codex_warning_usd: number };
     commander: { by_console: ConsolePools };
-    coder: { models: string[] };
+    coder: { models: string[]; share?: CoderShare };
     /** True only when the user routing file explicitly supplied coder. */
     coder_auto_fallback?: true;
     reviewer: {
@@ -326,11 +336,14 @@ export interface Route {
   candidates: Alias[];
   effort: string;
   preserveCandidateOrder?: true;
+  distribution?: ReturnType<typeof coderDistribution>;
 }
 export interface RouteState {
   budget: ReturnType<typeof readBudgetState>;
   claude: ClaudeHealth;
   offline?: readonly Console[];
+  agy?: ClaudeHealth;
+  executable?: (vendor: Console) => boolean;
 }
 export const modelRoutingPath = (): string =>
   join(process.env.SUPERAGENT_HOME ?? join(homedir(), '.superagent'), 'model-routing.json');
@@ -372,6 +385,44 @@ export const routeNotice = (s: RouteState, includeUnknownBudget = true): string 
   [includeUnknownBudget || s.budget.degraded ? s.budget.notice : '', claudeHealthNotice(s.claude)]
     .filter(Boolean)
     .join(' · ');
+export function coderDistribution(
+  tiers: Tiers,
+  state: RouteState,
+  executable = state.executable ??
+    (vendor => Boolean(Bun.which(vendor === 'gemini' ? 'agy' : vendor)))
+) {
+  const { models, share: configured } = tiers.routing.coder;
+  const vendors = new Set(models.map(model => vendorOf(providerOf(model))));
+  const share = Object.fromEntries(
+    CONSOLES.map(vendor => [
+      vendor,
+      configured ? (configured[vendor] ?? 0) : vendors.has(vendor) ? 100 / vendors.size : 0,
+    ])
+  ) as Record<Console, number>;
+  const unavailable: Partial<Record<Console, string>> = {};
+  const agy = state.agy ?? readAgyHealth();
+  for (const vendor of CONSOLES) {
+    if (state.offline?.includes(vendor)) unavailable[vendor] = '已下线';
+    else if (!vendors.has(vendor)) unavailable[vendor] = '未配置模型';
+    else if (vendor === 'claude' && state.claude.state !== 'up')
+      unavailable[vendor] = 'Claude 健康状态非 up';
+    else if (vendor === 'claude' && state.budget.degraded) unavailable[vendor] = 'Claude 预算降级';
+    else if (vendor === 'gemini' && !isAgyAvailable(agy)) unavailable[vendor] = 'Neon 冷却中';
+    else if (!executable(vendor)) unavailable[vendor] = '找不到可执行文件';
+  }
+  const total = CONSOLES.reduce(
+    (sum, vendor) => sum + (unavailable[vendor] ? 0 : share[vendor]),
+    0
+  );
+  const effective = Object.fromEntries(
+    CONSOLES.map(vendor => [
+      vendor,
+      unavailable[vendor] || !total ? 0 : (share[vendor] / total) * 100,
+    ])
+  ) as Record<Console, number>;
+  return { share, effective, unavailable, source: configured ? 'user' : 'equal' };
+}
+
 const HEALTHY_ROUTE: RouteState = {
   budget: { degraded: false, notice: '' },
   claude: { state: 'up', probe_failures: 0 },
@@ -387,7 +438,9 @@ export function resolveRoute(
   round = 1,
   authors: string[] = [],
   state: RouteState = HEALTHY_ROUTE,
-  allowEmpty = false
+  allowEmpty = false,
+  seed?: string,
+  preferred?: Alias['provider']
 ): Route {
   if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
@@ -418,6 +471,23 @@ export function resolveRoute(
       a => (role === 'command' || !vendor || reviewIgnoresVendor || a.provider === vendor) && (role !== 'review' || !authors.includes(a.model))
     )
     .filter(a => !offline.includes(vendorOf(a.provider)));
+  if (coding && mode === 'auto' && t.routing.coder_auto_fallback && seed !== undefined) {
+    const distribution = coderDistribution(t, state);
+    const { effective, unavailable } = distribution;
+    const eligible = CONSOLES.filter(v => effective[v] > 0);
+    if (!eligible.length) {
+      if (allowEmpty) return { candidates: [], effort, distribution };
+      const reasons = CONSOLES.map(v => `${v}=${unavailable[v] ?? '比例为 0'}`).join('、');
+      throw new Error(`mode auto: no eligible ${role} model（${reasons}）`);
+    }
+    let point = createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32 * 100;
+    const lead = preferred && eligible.includes(vendorOf(preferred))
+      ? vendorOf(preferred)
+      : eligible.find(v => (point -= effective[v]) < 0) ?? eligible.at(-1);
+    const ordered = candidates.filter(a => vendorOf(a.provider) === lead);
+    ordered.push(...candidates.filter(a => vendorOf(a.provider) !== lead));
+    return { candidates: ordered, effort, preserveCandidateOrder: true, distribution };
+  }
   if (!candidates.length && !allowEmpty)
     throw new Error(`mode ${mode}: no eligible ${role} model for ${risk} R${String(round)}${offline.length ? `（已下线：${offline.join('、')}）` : ''}`);
   return orderedCoderFallback ? { candidates, effort, preserveCandidateOrder: true } : { candidates, effort };
