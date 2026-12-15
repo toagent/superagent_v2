@@ -475,15 +475,19 @@ export function resolveRoute(
     const distribution = coderDistribution(t, state);
     const { effective, unavailable } = distribution;
     const eligible = CONSOLES.filter(v => effective[v] > 0);
-    if (!eligible.length) {
+    const boundVendor = preferred && vendorOf(preferred);
+    let lead = boundVendor && !unavailable[boundVendor] ? boundVendor : undefined;
+    if (!lead && eligible.length) {
+      let point = createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32 * 100;
+      lead = eligible.find(v => (point -= effective[v]) < 0) ?? eligible.at(-1);
+    }
+    // If the lottery has no available vendors, use the existing fallback order.
+    lead ??= candidates.map(a => vendorOf(a.provider)).find(v => !unavailable[v]);
+    if (!lead) {
       if (allowEmpty) return { candidates: [], effort, distribution };
-      const reasons = CONSOLES.map(v => `${v}=${unavailable[v] ?? '比例为 0'}`).join('、');
+      const reasons = Object.entries(unavailable).map(([v, reason]) => `${v}=${reason}`).join('、');
       throw new Error(`mode auto: no eligible ${role} model（${reasons}）`);
     }
-    let point = createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32 * 100;
-    const lead = preferred && eligible.includes(vendorOf(preferred))
-      ? vendorOf(preferred)
-      : eligible.find(v => (point -= effective[v]) < 0) ?? eligible.at(-1);
     const ordered = candidates.filter(a => vendorOf(a.provider) === lead);
     ordered.push(...candidates.filter(a => vendorOf(a.provider) !== lead));
     return { candidates: ordered, effort, preserveCandidateOrder: true, distribution };

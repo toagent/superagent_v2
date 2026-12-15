@@ -9,6 +9,7 @@ import {
   readOffline,
   resolveRoute,
   routeState,
+  type RouteState,
   WETAMP,
 } from '../src/config';
 import { tmp } from './helpers';
@@ -157,6 +158,22 @@ test('share excludes unready vendors, retains zero-weight backups and preserves 
   }
   delete tiers.routing.coder_auto_fallback;
   expect(route(state).candidates.map(a => a.model)).toEqual(['gpt-first', 'gpt-next']);
+});
+
+test('auto routes to zero-weight backups in pool order when all weighted vendors are unavailable', () => {
+  const { tiers, state } = coderFixture();
+  tiers.routing.coder.share = { codex: 100, claude: 0, gemini: 0 };
+  const route = (live: RouteState, preferred: 'codex' | 'agy' = 'codex') =>
+    resolveRoute(tiers, 'codex', 'auto', 'repair', 'G1', 2, [], live, false, 'package', preferred);
+
+  expect(route({ ...state, offline: ['codex'] }).candidates.map(a => a.model)).toEqual([
+    'claude-local',
+    'gemini-local',
+  ]);
+  expect(route({ ...state, executable: vendor => vendor === 'gemini' }).candidates[0].model).toBe(
+    'gemini-local'
+  );
+  expect(route(state, 'agy').candidates[0].model).toBe('gemini-local');
 });
 
 test('bad routing rejects plan draft before a provider is invoked', () => {
