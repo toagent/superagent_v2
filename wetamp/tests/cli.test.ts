@@ -514,11 +514,14 @@ describe('quick', () => {
           'echo ok',
           '--request-ref',
           'urgent-1015',
+          '--kind',
+          'frontend',
         ])
       );
       expect(path.startsWith(join(root, 'sa', 'plans', 'quick-'))).toBe(true);
       const plan = loadPlan(path);
       expect(plan.request_ref).toBe('urgent-1015');
+      expect(plan.packages[0].kind).toBe('frontend');
       const rawPlan = JSON.parse(readFileSync(path, 'utf8'));
       expect(rawPlan.request_ref).toBe('urgent-1015');
       expect(rawPlan).not.toHaveProperty('environment');
@@ -2512,7 +2515,12 @@ describe('run (archon stub)', () => {
     const repo = featureRepo(s.root);
     process.env.SUPERAGENT_WRITE_ROOTS = s.root;
     const plan = fixturePlan(s.root, repo, p => (console ? (p.console = console) : undefined));
-    expect(captured(() => main(['run', plan])).code).toBe(0);
+    const result = captured(() => main(['run', plan, '--json']));
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out).coder_routes).toEqual({
+      core: { vendor: 'codex', share_source: 'global' },
+      api: { vendor: 'codex', share_source: 'global' },
+    });
     return s.calls().filter(c => c.startsWith('workflow run'));
   };
   test.each([undefined, { fake: true }, { expires_at: '2020-01-01' }])(
@@ -2646,6 +2654,31 @@ describe('run (archon stub)', () => {
     expect(rejected.out).toContain(path);
     expect(rejected.out).toContain('/coder/models');
     expect(s.calls().filter(call => call.startsWith('workflow run'))).toEqual(calls);
+  });
+  test('run reports the frozen frontend and global route sources per package', () => {
+    const s = stub([]),
+      repo = featureRepo(s.root);
+    process.env.SUPERAGENT_WRITE_ROOTS = s.root;
+    writeFileSync(join(s.root, 'home/archon/config.yaml'), Bun.YAML.stringify({ aliases: want }));
+    const path = join(s.root, 'home/model-routing.json');
+    const by_kind = { frontend: { share: { codex: 100 } } };
+    writeFileSync(path, JSON.stringify({ coder: { by_kind } }));
+    const plan = fixturePlan(s.root, repo, p => {
+      (p.packages as Record<string, unknown>[])[0].kind = 'frontend';
+    });
+    const result = captured(() => main(['run', plan, '--json']));
+    expect(result.code, result.out).toBe(0);
+    const { coder_routes, gen_dir } = JSON.parse(result.out);
+    expect(coder_routes).toEqual({
+      core: { vendor: 'codex', share_source: 'kind:frontend' },
+      api: { vendor: 'codex', share_source: 'global' },
+    });
+    writeFileSync(path, '{}');
+    expect(
+      JSON.parse(readFileSync(join(gen_dir, 'policy.json'), 'utf8')).routing.coder.by_kind
+    ).toEqual(by_kind);
+    const routes = JSON.parse(readFileSync(join(gen_dir, 'execution.json'), 'utf8'));
+    expect(routes['repair-core'].coder).toEqual(routes['code-core'].coder);
   });
   const drifted = (where: 'global' | 'repo'): { code: number; out: string; calls: string[] } => {
     const s = stub([]);

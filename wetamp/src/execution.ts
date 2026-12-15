@@ -1,6 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { resolveRoute, type Alias, type Console, type RouteState, type Tiers } from './config';
+import {
+  resolveRoute,
+  usesCoderWeights,
+  type Alias,
+  type Console,
+  type RouteState,
+  type Tiers,
+} from './config';
 import { capsOf, milestones, type Caps, type Plan, type Pkg } from './plan';
 import { workflowLaunchPolicy, type LaunchPolicy } from '@archon/providers/launch-policy';
 import { reviewRoundLimit } from '../templates/.archon/scripts/sa-check';
@@ -21,7 +28,8 @@ export interface ExecutionDescriptor {
   packages: string[];
   scope: string[];
   caps: Caps[];
-  coder?: { seed: string; provider: Alias['provider']; model: string };
+  kind?: Pkg['kind'];
+  coder?: { seed: string; provider: Alias['provider']; model: string; share_source?: string };
   profiles: Tiers['policy']['exec_profiles'];
 }
 
@@ -59,6 +67,7 @@ export function describeExecution(
     packages: pkgs.map(p => p.id),
     scope: pkgs.flatMap(p => p.scope.write),
     caps: plan ? pkgs.map(p => capsOf(plan, p)) : [],
+    ...(role !== 'review' && pkgs[0]?.kind ? { kind: pkgs[0].kind } : {}),
     profiles: tiers.policy.exec_profiles,
   });
 }
@@ -118,14 +127,14 @@ export function bindCoderRoutes(
   state: RouteState,
   prior?: Record<string, ExecutionDescriptor>
 ): void {
-  if ((plan.mode ?? 'auto') !== 'auto' || !tiers.routing.coder_auto_fallback) return;
   for (const descriptor of Object.values(table)) {
     if (descriptor.role !== 'code' && descriptor.role !== 'repair') continue;
+    if (!usesCoderWeights(tiers, descriptor.kind, plan.mode)) continue;
     const pkg = descriptor.packages[0];
     const key = `code-${pkg}`;
     descriptor.coder = table[key].coder ?? prior?.[key]?.coder;
     const seed = JSON.stringify([run, pkg]);
-    const { candidates } = executionRoute(
+    const { candidates, distribution } = executionRoute(
       tiers,
       plan.console ?? 'claude',
       plan.mode,
@@ -136,7 +145,7 @@ export function bindCoderRoutes(
       seed
     );
     const { provider, model } = candidates[0];
-    descriptor.coder = { seed, provider, model };
+    descriptor.coder = { seed, provider, model, share_source: distribution?.share_source };
   }
 }
 
@@ -210,7 +219,8 @@ export function executionRoute(
     state,
     allowEmpty,
     seed,
-    descriptor.coder?.provider
+    descriptor.coder?.provider,
+    descriptor.kind
   );
 }
 

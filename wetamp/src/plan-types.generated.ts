@@ -128,6 +128,7 @@ export interface Plan {
       path: string;
       purpose: string;
     }[];
+    kind?: 'frontend';
     risk: 'G0' | 'G1' | 'G2';
     size: 'S' | 'M' | 'L';
     /**

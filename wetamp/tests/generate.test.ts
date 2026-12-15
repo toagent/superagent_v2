@@ -46,7 +46,12 @@ import {
   acquireResource,
   reviewRoundLimit,
 } from '../templates/.archon/scripts/sa-check';
-import { executionContract, executionForNode, executionTable } from '../src/execution';
+import {
+  bindCoderRoutes,
+  executionContract,
+  executionForNode,
+  executionTable,
+} from '../src/execution';
 import { attemptPath } from '../templates/.archon/scripts/sa-check';
 import { evaluateCondition } from '../../packages/workflows/src/condition-evaluator';
 import {
@@ -3145,16 +3150,27 @@ test('offline Codex lets the ordered coder chain lead on Neon or Claude; offline
 // prettier-ignore
 test('run and quick plans bind the weighted model to code and repair nodes', () => {
   const tiers = loadTiers();
-  tiers.routing.coder_auto_fallback = true;
-  tiers.routing.coder = { models: ['gpt-shared', 'claude-shared'], share: { claude: 100 } };
+  delete tiers.routing.coder_auto_fallback;
+  tiers.routing.coder = {
+    models: ['gpt-shared', 'claude-shared'],
+    by_kind: { frontend: { share: { claude: 100 } } },
+  };
   const state = { budget: { degraded: false, notice: '' },
     claude: { state: 'up' as const, probe_failures: 0 }, executable: () => true };
   for (const id of ['p1', 'quick']) {
     const plan = { ...structuredClone(fixture), repo: gitRepo(tmp()), mode: 'auto' as const };
-    plan.packages = [{ ...plan.packages[0], id }];
+    plan.packages = [{ ...plan.packages[0], id, kind: 'frontend' }];
     const workflow = buildWorkflow(plan, milestones(plan), 'seed', tmp(), false, 0, tiers,
       undefined, undefined, undefined, state);
     for (const node of [`code-${id}`, `repair-${id}`])
       expect(nodesOf(workflow).find(n => n.id === node)).toMatchObject({ model: '@sa-coder-1' });
+    const prior = executionTable(plan, tiers);
+    bindCoderRoutes(prior, plan, tiers, 'seed', state);
+    const changed = structuredClone(tiers);
+    changed.routing.coder.by_kind = { frontend: { share: { codex: 100 } } };
+    const resumed = executionTable(plan, changed);
+    bindCoderRoutes(resumed, plan, changed, 'seed', state, prior);
+    expect(resumed[`code-${id}`].coder?.provider).toBe('claude');
+    expect(resumed[`repair-${id}`].coder).toEqual(resumed[`code-${id}`].coder);
   }
 });

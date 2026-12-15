@@ -150,6 +150,11 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
 
+前端包可显式声明 `kind: "frontend"`，快捷派发用 `quick --kind frontend`。
+`auto` 优先使用 `coder.by_kind.frontend.share`，缺省沿用全局将军路由。每个 run 冻结生效的配置。
+`superagent models share --kind frontend gemini=70 claude=30` 设置比例，末尾改为 `equal` 删除该表。
+`models` 显示已配置的前端比例，`run --json` 的 `coder_routes` 按包列出首发厂商和比例来源。
+
 故障时用 `superagent models offline <codex|claude|gemini>...` 下线一个或多个厂商，恢复后用 `online` 上架；
 含不合法厂商时整条命令拒绝、文件不变。命令幂等，只增删顶层 `offline` 键，其他内容与权限不变。该键不进运行快照，
 下次派发起元帅、军师、将军都剔除该厂商模型（`gemini` 覆盖 Neon）；在途任务的下一个节点也实时读取，

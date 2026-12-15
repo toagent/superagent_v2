@@ -12,14 +12,21 @@
     "coder": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["models"],
+      "anyOf": [{ "required": ["models"] }, { "required": ["by_kind"] }],
+      "dependentRequired": { "share": ["models"] },
       "properties": {
         "models": { "$ref": "#/$defs/models" },
-        "share": {
+        "share": { "$ref": "#/$defs/share" },
+        "by_kind": {
           "type": "object",
           "additionalProperties": false,
-          "patternProperties": {
-            "^(claude|codex|gemini)$": { "type": "number", "minimum": 0, "maximum": 100 }
+          "properties": {
+            "frontend": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["share"],
+              "properties": { "share": { "$ref": "#/$defs/share" } }
+            }
           }
         }
       }
@@ -54,6 +61,13 @@
     }
   },
   "$defs": {
+    "share": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(claude|codex|gemini)$": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
     "models": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
     "consoles": {
       "type": "object",

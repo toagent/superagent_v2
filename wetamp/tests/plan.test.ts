@@ -54,6 +54,18 @@ test('owner contracts reject optional keys, types and optionality drift', () => 
 }, 30000);
 
 describe('loadPlan', () => {
+  test('validates the optional package kind', () => {
+    const read = (kind: unknown) => {
+      const { path, root } = setup(p => {
+        pkgs(p)[0].kind = kind;
+      });
+      return loadPlan(path, [root]).packages[0].kind;
+    };
+    expect(read(undefined)).toBeUndefined();
+    expect(read('frontend')).toBe('frontend');
+    for (const value of ['backend', '', null])
+      expect(() => read(value)).toThrow('/packages/0/kind');
+  });
   test('non_goals accepts empty and bounded lists and rejects invalid entries', () => {
     const read = (non_goals: unknown) => {
       const { path, root } = setup(p => {

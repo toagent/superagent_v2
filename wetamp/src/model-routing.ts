@@ -15,9 +15,10 @@ import {
 } from './config';
 
 export { modelRoutingPath };
-type RoutingOverride = Partial<
-  Pick<Tiers['routing'], 'commander' | 'coder' | 'reviewer' | 'gemini'>
-> & { offline?: Console[] };
+type RoutingOverride = Partial<Pick<Tiers['routing'], 'commander' | 'reviewer' | 'gemini'>> & {
+  coder?: Partial<Tiers['routing']['coder']>;
+  offline?: Console[];
+};
 interface Validator {
   (value: unknown): value is RoutingOverride;
   errors?:
@@ -66,13 +67,17 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
       );
     const routing = { ...overrides };
     delete routing.offline;
-    if (routing.coder?.share) assertShareTotal(Object.values(routing.coder.share));
+    const { coder } = routing;
+    if (coder?.share) assertShareTotal(Object.values(coder.share));
+    for (const [kind, config] of Object.entries(coder?.by_kind ?? {}))
+      assertShareTotal(Object.values(config.share), `/coder/by_kind/${kind}/share`);
     const tiers = validateTiers({
       ...base,
       routing: {
         ...base.routing,
         ...routing,
-        ...(mode === 'auto' && overrides.coder ? { coder_auto_fallback: true } : {}),
+        coder: coder ? { models: base.routing.coder.models, ...coder } : base.routing.coder,
+        ...(mode === 'auto' && coder?.models ? { coder_auto_fallback: true } : {}),
       },
     });
     return { tiers, overrides };
@@ -144,12 +149,12 @@ function writeRouting(path: string, routing: object): void {
   writeAtomic(path, JSON.stringify(routing, null, 2) + '\n', mode & 0o777);
 }
 
-function assertShareTotal(values: number[]): void {
+function assertShareTotal(values: number[], field = '/coder/share'): void {
   if (Math.abs(values.reduce((sum, value) => sum + value, 0) - 100) > 0.01 + 1e-12)
-    throw new Error('/coder/share 合计须为 100');
+    throw new Error(`${field} 合计须为 100`);
 }
 
-export function setCoderShare(args: string[]): CoderShare | undefined {
+export function setCoderShare(args: string[], kind?: 'frontend'): CoderShare | undefined {
   const equal = args.length === 1 && args[0] === 'equal';
   const share: CoderShare = {};
   if (!equal) {
@@ -179,11 +184,26 @@ export function setCoderShare(args: string[]): CoderShare | undefined {
   const path = modelRoutingPath();
   return withLock(path, () => {
     const { tiers, overrides } = loadModelRouting();
+    if (kind) {
+      const coder = overrides.coder ?? {};
+      const current = coder.by_kind?.[kind]?.share;
+      if (equal ? !current : CONSOLES.every(v => current?.[v] === share[v]))
+        return equal ? undefined : share;
+      if (equal) delete coder.by_kind;
+      else coder.by_kind = { [kind]: { share } };
+      if (Object.keys(coder).length) overrides.coder = coder;
+      else delete overrides.coder;
+      writeRouting(path, overrides);
+      return equal ? undefined : share;
+    }
     if (equal && !overrides.coder?.share) return;
     const coder = overrides.coder ?? { models: tiers.routing.coder.models };
     if (equal) delete coder.share;
     else if (CONSOLES.every(v => coder.share?.[v] === share[v])) return share;
-    else coder.share = share;
+    else {
+      coder.models ??= tiers.routing.coder.models;
+      coder.share = share;
+    }
     writeRouting(path, { ...overrides, coder });
     return coder.share;
   });

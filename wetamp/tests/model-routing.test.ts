@@ -112,6 +112,50 @@ const coderFixture = () => {
   return { tiers, state };
 };
 
+test('models share can set, display and clear only the frontend table', () => {
+  const home = tmp(),
+    path = join(home, 'model-routing.json');
+  const initial = { offline: ['gemini'] };
+  writeFileSync(path, JSON.stringify(initial));
+  const share = (...args: string[]) => cli(home, 'models', 'share', '--kind', ...args);
+  expect(share('backend', 'gemini=100').exitCode).toBe(64);
+  expect(share('frontend', 'gemini=80', 'codex=30').exitCode).toBe(64);
+  const set = () => share('frontend', 'gemini=70', 'claude=30').exitCode;
+  expect(set()).toBe(0);
+  const before = readFileSync(path, 'utf8');
+  expect(set()).toBe(0);
+  expect(readFileSync(path, 'utf8')).toBe(before);
+  expect(JSON.parse(before)).toEqual({
+    ...initial,
+    coder: { by_kind: { frontend: { share: { gemini: 70, claude: 30, codex: 0 } } } },
+  });
+  expect(cli(home, 'models').stdout.toString()).toContain('将军分流·frontend [user]');
+  expect(share('frontend', 'equal').exitCode).toBe(0);
+  expect(share('frontend', 'equal').exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(initial);
+  expect(cli(home, 'models').stdout.toString()).not.toContain('将军分流·frontend');
+  for (const by_kind of [{ backend: { share: { codex: 100 } } }, { frontend: { share: {} } }]) {
+    writeFileSync(path, JSON.stringify({ coder: { by_kind } }));
+    expect(cli(home, 'models').stderr.toString()).toContain('/coder/by_kind');
+  }
+});
+
+test('frontend weights override global weights and renormalize around offline vendors', () => {
+  const { tiers, state } = coderFixture();
+  const coder = tiers.routing.coder;
+  coder.share = { codex: 100 };
+  const route = (kind?: 'frontend', live: RouteState = state) =>
+    resolveRoute(tiers, 'codex', 'auto', 'code', 'G1', 1, [], live, false, 'p', undefined, kind);
+  expect(route('frontend').candidates[0].provider).toBe('codex');
+  coder.by_kind = { frontend: { share: { gemini: 100 } } };
+  expect(route('frontend').candidates[0].provider).toBe('agy');
+  expect(route().candidates[0].provider).toBe('codex');
+  coder.by_kind = { frontend: { share: { gemini: 99, claude: 1 } } };
+  const offline = route('frontend', { ...state, offline: ['gemini'] });
+  expect(offline.candidates[0].provider).toBe('claude');
+  expect(offline.distribution?.effective.claude).toBe(100);
+});
+
 // prettier-ignore
 test('weighted routes distribute, retain order and stay stable across rounds', () => {
   const { tiers, state } = coderFixture();

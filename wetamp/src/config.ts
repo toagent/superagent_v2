@@ -194,8 +194,12 @@ export interface Tiers {
     gemini?: { command: string[]; review: string[]; code?: string[] };
     budget: { claude_daily_usd: number; claude_medium_usd: number; codex_warning_usd: number };
     commander: { by_console: ConsolePools };
-    coder: { models: string[]; share?: CoderShare };
-    /** True only when the user routing file explicitly supplied coder. */
+    coder: {
+      models: string[];
+      share?: CoderShare;
+      by_kind?: Partial<Record<NonNullable<Pkg['kind']>, { share: CoderShare }>>;
+    };
+    /** 启用全局加权。仅配置 by_kind 时按对应包启用。 */
     coder_auto_fallback?: true;
     reviewer: {
       by_console: ConsolePools;
@@ -389,9 +393,12 @@ export function coderDistribution(
   tiers: Tiers,
   state: RouteState,
   executable = state.executable ??
-    (vendor => Boolean(Bun.which(vendor === 'gemini' ? 'agy' : vendor)))
+    (vendor => Boolean(Bun.which(vendor === 'gemini' ? 'agy' : vendor))),
+  kind?: Pkg['kind']
 ) {
-  const { models, share: configured } = tiers.routing.coder;
+  const { models, share: global, by_kind } = tiers.routing.coder;
+  const kindShare = kind && by_kind?.[kind]?.share;
+  const configured = kindShare ?? global;
   const vendors = new Set(models.map(model => vendorOf(providerOf(model))));
   const share = Object.fromEntries(
     CONSOLES.map(vendor => [
@@ -420,8 +427,18 @@ export function coderDistribution(
       unavailable[vendor] || !total ? 0 : (share[vendor] / total) * 100,
     ])
   ) as Record<Console, number>;
-  return { share, effective, unavailable, source: configured ? 'user' : 'equal' };
+  return {
+    share,
+    effective,
+    unavailable,
+    source: configured ? 'user' : 'equal',
+    share_source: kindShare ? `kind:${kind}` : 'global',
+  };
 }
+
+export const usesCoderWeights = (tiers: Tiers, kind?: Pkg['kind'], mode = 'auto'): boolean =>
+  mode === 'auto' &&
+  Boolean(tiers.routing.coder_auto_fallback ?? (kind && tiers.routing.coder.by_kind?.[kind]));
 
 const HEALTHY_ROUTE: RouteState = {
   budget: { degraded: false, notice: '' },
@@ -440,7 +457,8 @@ export function resolveRoute(
   state: RouteState = HEALTHY_ROUTE,
   allowEmpty = false,
   seed?: string,
-  preferred?: Alias['provider']
+  preferred?: Alias['provider'],
+  kind?: Pkg['kind']
 ): Route {
   if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
@@ -450,7 +468,8 @@ export function resolveRoute(
   const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
     (['auto', 'strict'].includes(mode) && (state.claude.state !== 'up' || offline.includes('claude')));
   // Codex 下线时内置默认池也按池内顺序跨厂商，与用户手改 coder 的语义一致。
-  const orderedCoderFallback = coding && mode === 'auto' && (t.routing.coder_auto_fallback === true || offline.includes('codex'));
+  const weighted = coding && usesCoderWeights(t, kind, mode);
+  const orderedCoderFallback = weighted || (coding && mode === 'auto' && offline.includes('codex'));
   if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
   if (mode === 'single:chatgpt') console = 'codex';
@@ -471,8 +490,8 @@ export function resolveRoute(
       a => (role === 'command' || !vendor || reviewIgnoresVendor || a.provider === vendor) && (role !== 'review' || !authors.includes(a.model))
     )
     .filter(a => !offline.includes(vendorOf(a.provider)));
-  if (coding && mode === 'auto' && t.routing.coder_auto_fallback && seed !== undefined) {
-    const distribution = coderDistribution(t, state);
+  if (weighted && seed !== undefined) {
+    const distribution = coderDistribution(t, state, undefined, kind);
     const { effective, unavailable } = distribution;
     const eligible = CONSOLES.filter(v => effective[v] > 0);
     const boundVendor = preferred && vendorOf(preferred);

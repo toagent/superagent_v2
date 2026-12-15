@@ -173,6 +173,7 @@ import {
   routeNotice,
   routeState,
   runAliases,
+  usesCoderWeights,
   writeAtomic,
 } from './config';
 import {
@@ -1164,6 +1165,7 @@ export function quickPlan(a: Args): string {
         ...(card !== undefined ? { notes: card } : {}),
         size,
         risk,
+        ...(a.flags.kind === 'frontend' ? { kind: a.flags.kind } : {}),
         milestone: 'm1',
         scope: { write: a.flags.scope ?? ['**/*'] },
         accept: a.flags.accept.map(cmd => ({
@@ -1307,7 +1309,7 @@ function startRun(planPath: string, a: Args): number {
       if (!a.flags.fresh && !adoptId) rulesChecked.plan_lint.rejected = true;
     }
     const { tiers } = loadModelRouting(plan.mode ?? 'auto');
-    const health = tiers.routing.coder_auto_fallback
+    const health = plan.packages.some(p => usesCoderWeights(tiers, p.kind, plan.mode))
         ? readClaudeHealth(Date.now())
         : refreshClaudeHealth(undefined, undefined, tiers).health,
       admissionHealth = claudeAdmission(plan.mode, health);
@@ -1634,6 +1636,7 @@ function startRun(planPath: string, a: Args): number {
           archon_run_id: l.archon_run_id,
           branch,
           gen_dir: gen.dir,
+          coder_routes: gen.coder_routes,
           mode: 'controller',
           default_contact,
           overlap_warnings,
@@ -4309,9 +4312,17 @@ export function main(argv: string[]): number {
       }
       if (target === 'share') {
         try {
-          const share = setCoderShare(a._.slice(2));
+          const kind = a.flags.kind === 'frontend' ? a.flags.kind : undefined;
+          const share = setCoderShare(a._.slice(2), kind);
           if (a.flags.json) print({ share: share ?? null });
-          else console.log(share ? JSON.stringify(share) : '将军分流恢复默认平分');
+          else
+            console.log(
+              share
+                ? JSON.stringify(share)
+                : kind
+                  ? '前端将军分流恢复全局比例'
+                  : '将军分流恢复默认平分'
+            );
           return 0;
         } catch (error) {
           console.error((error as Error).message);
@@ -4320,14 +4331,18 @@ export function main(argv: string[]): number {
       }
       const mode = a.flags.mode ?? 'auto';
       const { tiers, overrides } = loadModelRouting(mode);
-      if (!tiers.routing.coder_auto_fallback) refreshBudgetQuota();
-      const health = tiers.routing.coder_auto_fallback
+      const weighted = usesCoderWeights(tiers, 'frontend', mode);
+      if (!weighted) refreshBudgetQuota();
+      const health = weighted
           ? readClaudeHealth(Date.now())
           : refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
         neon_health = readAgyHealth(),
         neon_problem = agyLaunch(process.cwd(), process.env).problem;
-      const coderShare = coderDistribution(tiers, { ...state, agy: neon_health });
+      const distribution = (kind?: 'frontend') =>
+        coderDistribution(tiers, { ...state, agy: neon_health }, undefined, kind);
+      const coderShare = distribution();
+      const frontendShare = tiers.routing.coder.by_kind?.frontend && distribution('frontend');
       // prettier-ignore
       const models = Object.fromEntries(CONSOLES.filter(c => tiers.routing.commander.by_console[c]).map(c => [c,
         Object.fromEntries(TIERS.map(r => [r, resolveRoute(tiers, c, mode, ROUTE_ROLE[r], 'G1', 1, [], state, Boolean(state.offline?.length)).candidates.map(a => a.model)]))]));
@@ -4350,6 +4365,7 @@ export function main(argv: string[]): number {
           route_state: { ...state, agy: neon_health },
           neon_launch_problem: neon_problem,
           coder_share: coderShare,
+          ...(frontendShare ? { coder_share_by_kind: { frontend: frontendShare } } : {}),
         });
       else {
         for (const [c, roles] of Object.entries(models))
@@ -4357,14 +4373,18 @@ export function main(argv: string[]): number {
             console.log(
               `${c} ${r} [${sources[r as keyof typeof sources]}]: ${candidates.join(', ')}`
             );
-        console.log(
-          `将军分流 [${coderShare.source === 'user' ? 'user' : '默认平分'}]：${CONSOLES.map(
-            v =>
-              `${v}=${String(Number(coderShare.share[v].toFixed(2)))}%${
-                coderShare.unavailable[v] ? `（${coderShare.unavailable[v]}）` : ''
-              }`
-          ).join('、')}`
-        );
+        const printDistribution = (label: string, share: typeof coderShare) => {
+          console.log(
+            `将军分流${label} [${share.source === 'user' ? 'user' : '默认平分'}]：${CONSOLES.map(
+              v =>
+                `${v}=${String(Number(share.share[v].toFixed(2)))}%${
+                  share.unavailable[v] ? `（${share.unavailable[v]}）` : ''
+                }`
+            ).join('、')}`
+          );
+        };
+        printDistribution('', coderShare);
+        if (frontendShare) printDistribution('·frontend', frontendShare);
         if (routeNotice(state)) console.log(routeNotice(state));
         if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
         if (neon_problem) console.log(`Neon 不可派发：${neon_problem}`);

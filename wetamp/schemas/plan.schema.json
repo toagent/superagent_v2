@@ -194,6 +194,7 @@
               }
             }
           },
+          "kind": { "enum": ["frontend"] },
           "risk": {
             "enum": ["G0", "G1", "G2"]
           },

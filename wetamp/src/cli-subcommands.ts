@@ -78,6 +78,7 @@ export const OPTIONS = {
   accept: { type: 'string', multiple: true },
   scope: { type: 'string', multiple: true },
   risk: { type: 'string' },
+  kind: { type: 'string' },
   size: { type: 'string', metavar: 'S|M|L' },
   bump: { type: 'string', metavar: 'level' },
   'review-reason': { type: 'string' },
@@ -173,6 +174,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
       'console',
       'scope',
       'risk',
+      'kind',
       'size',
       'bump',
       'review-reason',
@@ -301,7 +303,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
     command: 'models',
     audience: 'agent',
     positionals: '[init|offline|online|share]',
-    flags: ['mode'],
+    flags: ['mode', 'kind'],
   },
   {
     command: 'report',
@@ -388,8 +390,8 @@ const renderUsage = (all: boolean): string =>
     ...CLI_COMMAND_USAGE.filter(command => all || command.audience === 'agent').map(command =>
       usageLine(command, all)
     ),
-    '  JSON；exit: 0完成 1失败 2取消 3待决 4运行 5漂移 64用法 75暂拒',
-    '  运维：superagent --help --all',
+    '  exit: 0完成 1失败 2取消 3待决 4运行 5漂移 64用法 75暂拒',
+    '  --help --all',
     `  文档：${join(WETAMP, 'docs/agent.md')}`,
   ].join('\n');
 export const USAGE = renderUsage(false);
@@ -408,6 +410,12 @@ export const quickSize = (size = 'S') => {
 /** 严格模式：未知参数直接报错，不静默忽略。 */
 export function parseArgs(argv: string[]): Args {
   const { values, positionals } = parse({ args: argv, options: OPTIONS, allowPositionals: true });
+  if (values.kind !== undefined) {
+    const [command, subcommand] = positionals;
+    if (command !== 'quick' && !(command === 'models' && subcommand === 'share'))
+      throw new Error('--kind is only supported by quick and models share');
+    if (values.kind !== 'frontend') throw new Error('--kind must be frontend');
+  }
   if (positionals[0] === 'quick') quickSize(values.size);
   return { _: positionals, flags: values };
 }

@@ -50,7 +50,10 @@ import {
   effortFor,
   runAliases,
   resolveRoute,
+  usesCoderWeights,
+  vendorOf,
   routeState,
+  type Console,
   type RouteState,
   snapshotPolicy,
   type Tiers,
@@ -1744,6 +1747,7 @@ export interface Gen {
   engine_hash: string;
   /** Provenance only; execution still uses the installed runtime. */
   engine_commit: string;
+  coder_routes?: Record<string, { vendor: Console; share_source: string }>;
 }
 
 export function deliveryControllers(
@@ -1818,7 +1822,9 @@ export function generate(
     engineSnapshot,
     state,
     executions,
-    priorExecutionPath && !fake && tiers.routing.coder_auto_fallback
+    priorExecutionPath &&
+      !fake &&
+      plan.packages.some(p => usesCoderWeights(tiers, p.kind, plan.mode))
       ? readExecutionTable(priorExecutionPath, plan, tiers)
       : undefined
   );
@@ -2021,5 +2027,23 @@ export function generate(
   if (v.code !== 0) throw new Error(`generated workflow invalid: ${tail(v.out + v.err)}`);
   if (cleanEngine() !== engine_commit)
     throw new Error('换版拒绝：引擎提交在生成期间变化，请重新 retry');
-  return { dir, workflow, config, engine_hash, engine_commit };
+  const coder_routes = fake
+    ? undefined
+    : Object.fromEntries(
+        plan.packages.map(p => {
+          const descriptor = executions[`code-${p.id}`];
+          const coder =
+            descriptor.coder ??
+            executionRoute(tiers, plan.console ?? 'claude', plan.mode, descriptor, [], state)
+              .candidates[0];
+          return [
+            p.id,
+            {
+              vendor: vendorOf(coder.provider),
+              share_source: descriptor.coder?.share_source ?? 'global',
+            },
+          ];
+        })
+      );
+  return { dir, workflow, config, engine_hash, engine_commit, coder_routes };
 }
