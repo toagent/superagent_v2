@@ -64,7 +64,7 @@
       "max_files": 2,
       "allow_new_code_files": false
     },
-    "commander_gate": { "mode": "block", "investigate_calls": 20 },
+    "commander_gate": { "mode": "block", "investigate_calls": 80 },
     "risk_paths": [
       "**/auth/**",
       "**/authentication/**",

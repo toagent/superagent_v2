@@ -34,23 +34,30 @@ function fixture() {
 
 test('会话授权放行纯排查，并按新上限提醒和拒绝', () => {
   const { seed, state, call } = fixture();
-  const investigate_grant = { calls: 30, reason: '授权 30 次', at: '2026-12-12T00:00:00Z' };
+  const defaultLimit = policy.commander_gate.investigate_calls;
+  const grantedLimit = defaultLimit + 10;
+  const investigate_grant = {
+    calls: grantedLimit,
+    reason: `授权 ${grantedLimit} 次`,
+    at: '2026-12-12T00:00:00Z',
+  };
   seed({ investigate_calls: 12, investigate_grant });
   expect(call()).toBeNull();
   expect(state().investigate_calls).toBe(13);
-  const defaultLimit = policy.commander_gate.investigate_calls;
   seed({ investigate_calls: defaultLimit });
   expect(call()?.hookSpecificOutput?.permissionDecisionReason).toContain(`${defaultLimit} 次`);
   seed({ investigate_calls: defaultLimit, investigate_grant });
   expect(call()).toBeNull();
-  seed({ investigate_calls: 27, investigate_grant });
-  expect(call()?.systemMessage).toContain('排查预算剩 2 次（上限 30 次）');
-  seed({ investigate_calls: 30, investigate_grant });
+  seed({ investigate_calls: grantedLimit - 3, investigate_grant });
+  expect(call()?.systemMessage).toContain(`排查预算剩 2 次（上限 ${grantedLimit} 次）`);
+  seed({ investigate_calls: grantedLimit, investigate_grant });
   const denial = call()?.hookSpecificOutput?.permissionDecisionReason;
-  expect(denial).toContain('30 次');
+  expect(denial).toContain(`${grantedLimit} 次`);
   expect(denial?.endsWith(grantHint)).toBe(true);
-  expect(call("superagent grant 31 --reason '授权 31 次'")).toBeNull();
-  expect(state().investigate_calls).toBe(30);
+  expect(
+    call(`superagent grant ${grantedLimit + 1} --reason '授权 ${grantedLimit + 1} 次'`)
+  ).toBeNull();
+  expect(state().investigate_calls).toBe(grantedLimit);
 });
 
 test('派单只重置计数，非法会话上限沿用损坏状态提示', () => {
