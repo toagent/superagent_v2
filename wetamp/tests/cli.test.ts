@@ -415,6 +415,7 @@ test('recent matching coded run requires adopt unless fresh is explicit', () => 
   s.ledger.gen_dir = join(s.root, 'home', 'gen', 'sa1');
   mkdirSync(s.ledger.gen_dir, { recursive: true });
   writeFileSync(join(s.ledger.gen_dir, 'plan.json'), readFileSync(path));
+  writeFileSync(join(s.ledger.gen_dir, 'engine.json'), JSON.stringify({ fake: true }));
   const now = Date.now();
   Object.assign(s.ledger, { plan: path, repo, branch: 'sa/sa1', started_at: new Date(now - 3 * 60 * 60e3).toISOString() });
   writeFileSync(ledgerPath('sa1'), JSON.stringify(s.ledger));

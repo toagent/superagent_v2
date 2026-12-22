@@ -3,13 +3,14 @@ import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { getAgentProvider, providerRegistry } from '../../packages/providers/src/index';
-import { registerBuiltinProviders } from '../../packages/providers/src/in-process';
 import {
   loadWorkflowRunConfigFile,
   sealWorkflowRunConfig,
   unsealWorkflowRunConfig,
 } from '../../packages/core/src/config/run-config';
 import { prepareRunAiConfiguration } from '@archon/workflows/run-preflight';
+import { resolveWorkflow } from '@archon/workflows/graph-plan';
+import { parseWorkflow } from '@archon/workflows/loader';
 import { makeTestResolvedWorkflow } from '@archon/workflows/test-utils';
 import { workflowRunSchema } from '../../packages/workflows/src/schemas/workflow-run';
 import * as archonModule from '../src/archon';
@@ -18,6 +19,9 @@ import { ledgerPath, loadLedger, main, type Ledger } from '../src/cli';
 import { inspectProcess } from '../src/launcher';
 import { fixtureArchon } from './fixtures/archon-stub';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
+import { loadTiers, snapshotPolicy } from '../src/config';
+import { generate } from '../src/generate';
+import { installPolicyExecutor } from '../src/policy-executor';
 import type { RunView } from '../src/archon';
 import type { Plan } from '../src/plan';
 
@@ -108,22 +112,47 @@ function setup(
   return { home, nextPath, calls };
 }
 
-test('run --adopt rejects nonterminal, package, milestone, and cross-repo mismatches', () => {
-  for (const sample of ['live', 'package', 'milestone', 'repo']) {
+test('run --adopt rejects incompatible plans and missing weighted bindings', () => {
+  const cases = ['live', 'package', 'milestone', 'repo', 'kind', 'fake', 'real', 'binding'];
+  for (const sample of cases) {
     const s = setup((next, state) => {
       if (sample === 'live') state.status = 'running';
       if (sample === 'package') next.packages[0].id = 'other';
       if (sample === 'milestone') next.packages[0].milestone = 'm2';
       if (sample === 'repo') state.repo = gitRepo(tmp());
+      if (sample === 'kind') next.packages[0].kind = 'frontend';
     });
-    expect(main(['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'])).toBe(1);
+    const dir = join(s.home, 'gen', 'old-sa');
+    if (sample === 'fake') writeFileSync(join(dir, 'engine.json'), JSON.stringify({ fake: true }));
+    if (sample === 'binding') {
+      const tiers = loadTiers();
+      tiers.routing.coder_auto_fallback = true;
+      writeFileSync(join(dir, 'policy.json'), JSON.stringify(snapshotPolicy(tiers)));
+    }
+    const args = ['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'];
+    expect(main([...args, ...(sample === 'real' ? ['--fake'] : [])])).toBe(1);
+    expect(s.calls.some(call => call.startsWith('workflow run'))).toBe(false);
     expect(s.calls.some(call => /^workflow (cancel|abandon)/.test(call))).toBe(false);
     for (const spy of spies.splice(0).reverse()) spy.mockRestore();
   }
 });
 
-test('run --adopt launches with the fresh policy and inherited AI profile', async () => {
+// prettier-ignore
+test.each([undefined, 'codex', 'gemini'] as const)('run --adopt inherits the AI profile and frozen coder %s', async vendor => {
   const s = setup();
+  const oldDir = join(s.home, 'gen', 'old-sa');
+  const tiers = loadTiers();
+  const [codex, neon, claude] = [tiers.routing.coder.models[0], tiers.routing.gemini!.code![0], 'claude-opus-5-5'];
+  tiers.routing.coder = { models: [codex, neon, claude], share: vendor ? { [vendor]: 100 } : undefined };
+  tiers.routing.coder_auto_fallback = true;
+  const original = vendor && generate(
+    JSON.parse(readFileSync(join(oldDir, 'plan.json'), 'utf8')), 'old-sa', false,
+    undefined, undefined, undefined, undefined,
+    { budget: { degraded: false, notice: '' }, claude: { state: 'up', probe_failures: 0 }, executable: () => true }, tiers
+  );
+  if (vendor) writeFileSync(join(s.home, 'model-routing.json'), JSON.stringify({
+    coder: { models: [claude, codex, neon], share: { claude: 100 } }, offline: [vendor],
+  }));
   expect(main(['run', s.nextPath, '--adopt', 'old-sa', '--allow-overlap', 'fixture'])).toBe(0);
   const call = s.calls.find(value => value.startsWith('workflow run')) ?? '';
   expect(call).toContain(' --adopt old-engine ');
@@ -151,9 +180,17 @@ test('run --adopt launches with the fresh policy and inherited AI profile', asyn
   expect(sh('git check-ignore .archon.adopt-config.yaml', ledger.gen_dir).trim()).toBe(
     '.archon.adopt-config.yaml'
   );
-  registerBuiltinProviders();
+  installPolicyExecutor();
   process.env.TOKEN_ENCRYPTION_KEY = crypto.randomUUID().replaceAll('-', '').repeat(2);
-  const workflow = makeTestResolvedWorkflow({ name: 'adopt' });
+  const workflowOf = (dir: string, name: string) => resolveWorkflow(parseWorkflow(
+    readFileSync(join(dir, '.archon/workflows', name, `${name}.yaml`), 'utf8'), name, providerRegistry
+  ).workflow!);
+  const workflow = vendor ? workflowOf(ledger.gen_dir, ledger.workflow) : makeTestResolvedWorkflow({ name: 'adopt' });
+  if (vendor) for (const id of ['code-core', 'repair-core']) {
+    expect(workflow.nodes.find(node => node.id === id)).toMatchObject({
+      model: vendor === 'codex' ? '@sa-coder-0' : '@sa-coder-1', ...(vendor === 'gemini' ? { context: 'fresh' } : {}),
+    });
+  }
   let assistant: 'claude' | 'codex' = 'claude';
   const deps = {
     providers: providerRegistry,
@@ -168,7 +205,8 @@ test('run --adopt launches with the fresh policy and inherited AI profile', asyn
     sealRunConfig: sealWorkflowRunConfig,
     unsealRunConfig: unsealWorkflowRunConfig,
   };
-  const prior = await prepareRunAiConfiguration(deps, workflow, ledger.repo);
+  const prior = await prepareRunAiConfiguration(deps, original ? workflowOf(original.dir, original.workflow) : workflow, ledger.repo,
+    original ? { runConfig: await loadWorkflowRunConfigFile(original.config) } : {});
   assistant = 'codex';
   const run = (metadata: Record<string, unknown>) =>
     workflowRunSchema.parse({
