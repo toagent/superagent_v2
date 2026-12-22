@@ -77,7 +77,7 @@ describe('WP-BT6 naming and metadata', () => {
     expect(cache.sources.codex).toBe(diagnostic);
   });
   test('one family/version rule including unknown and compact models', () => {
-    const cases = { 'claude-opus-5-5': 'opus5.5', 'claude-opus-5': 'opus5', 'claude-opus-4-8': 'opus4.8', 'claude-fable-5-1': 'fable5.1', 'gpt-6.1-sol': 'sol6.1', 'gpt-6-sol': 'sol6', 'gpt-6-astra': 'astra', 'claude-haiku-4-5': 'haiku4.5', 'claude-sonnet-4-6': 'sonnet4.6', 'qwen3.8': 'qwen3.8', 'openai/unfamiliar-model': 'unfamiliar' };
+    const cases = { 'claude-opus-5-6': 'opus5.6', 'claude-opus-5-5': 'opus5.5', 'claude-opus-5': 'opus5', 'claude-opus-4-8': 'opus4.8', 'claude-fable-5-1': 'fable5.1', 'gpt-6.1-sol': 'sol6.1', 'gpt-6-sol': 'sol6', 'gpt-6-astra': 'astra', 'claude-haiku-4-5': 'haiku4.5', 'claude-sonnet-4-6': 'sonnet4.6', 'qwen3.8': 'qwen3.8', 'openai/unfamiliar-model': 'unfamiliar' };
     for (const [a, b] of Object.entries(cases)) expect(shortModel(a)).toBe(b);
     expect(shortModel('gpt-6.1-sol', true)).toBe('sol'); expect(shortModel('claude-opus-5-5', true)).toBe('opus');
     expect(shortModel('anthropic/claude-opus-5-5')).toBe('opus5.5');

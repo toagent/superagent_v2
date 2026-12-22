@@ -124,7 +124,7 @@ Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制�
 | -------- | --------------------------------------------------------------------- | ---------- | --------------------------------------------------------------- |
 | `claude` | Claude 池                                                             | ChatGPT 池 | 优先 Claude，ChatGPT 可接替                                     |
 | `codex`  | `gpt-6-astra` → `gpt-6.2-sol`                                         | ChatGPT 池 | ChatGPT 池，排除作者模型                                        |
-| `gemini` | `gemini-4-carbon-high` → `gemini-4-neon-xhigh` → `gemini-4-neon-high` | ChatGPT 池 | `claude-opus-5-5` → `gpt-5.6-sol` → `gpt-6-astra`，排除作者模型 |
+| `gemini` | `gemini-4-carbon-high` → `gemini-4-neon-xhigh` → `gemini-4-neon-high` | ChatGPT 池 | `claude-opus-5-6` → `gpt-5.6-sol` → `gpt-6-astra`，排除作者模型 |
 
 Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设为 `single:gemini` 并关闭 `gemini_review`。
 
@@ -140,7 +140,7 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 例如只替换将军列表，按首选到最后兜底排列。保留需要使用的派发模式所对应的供应商候选。
 
 ```json
-{ "coder": { "models": ["gpt-6.2-sol", "gpt-6.1-sol", "claude-opus-5-5", "gemini-4-neon-xhigh"] } }
+{ "coder": { "models": ["gpt-6.2-sol", "gpt-6.1-sol", "claude-opus-5-6", "gemini-4-neon-xhigh"] } }
 ```
 
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，

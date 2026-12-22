@@ -1048,7 +1048,7 @@ else if (process.argv[1].endsWith('/claude')) {
     const cases = [
       ['claude', 'strategist', 'gpt-5.6-sol', false],
       ['codex', 'strategist', 'gpt-5.6-sol', false],
-      ['agy', 'strategist', 'claude-opus-5-5', false],
+      ['agy', 'strategist', 'claude-opus-5-6', false],
       ['agy', 'general', loadTiers().routing.coder.models[0], false],
     ] as const;
     const selected = [];

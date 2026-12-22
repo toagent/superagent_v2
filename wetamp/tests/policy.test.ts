@@ -30,7 +30,7 @@ test('configured commander and coder routes follow their role pools', () => {
   for (const [console, models] of [
     ['codex', ['gpt-6-astra', 'gpt-6.2-sol']],
     ['gemini', ['gemini-4-carbon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-high']],
-    ['claude', ['claude-fable-5-2', 'claude-opus-5-5']],
+    ['claude', ['claude-fable-5-2', 'claude-opus-5-6']],
   ] as const) {
     expect(resolveRoute(tiers, console, 'auto', 'command').candidates.map(a => a.model)).toEqual([
       ...models,
@@ -42,7 +42,7 @@ test('configured commander and coder routes follow their role pools', () => {
     }
     for (const [mode, models] of [
       ['auto', tiers.routing.coder.models.filter(model => providerOf(model) === 'codex')],
-      ['single:claude', ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
+      ['single:claude', ['claude-opus-5-6', 'claude-opus-5', 'claude-opus-4-8']],
       ['single:gemini', ['gemini-4-neon-xhigh', 'gemini-4-neon-high']],
     ] as const)
       expect(resolveRoute(tiers, console, mode).candidates.map(a => a.model)).toEqual([...models]);
@@ -172,7 +172,7 @@ describe('B1-POLICY frozen routing', () => {
     expect(
       resolveRoute(configured, 'claude', 'auto', 'review', 'G2', 1, ['gpt-5.6-sol']).candidates[0]
         .model
-    ).toBe('claude-opus-5-5');
+    ).toBe('claude-opus-5-6');
     expect(
       resolveRoute(configured, 'claude', 'single:chatgpt', 'review', 'G2', 1, ['gpt-5.6-sol'])
         .candidates[0].model
