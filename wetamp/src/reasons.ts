@@ -238,6 +238,7 @@ export const REASONS: Reason[] = [
   deterministic('target_dirty', 'approval', 'human', '目标检出存在未提交改动'),
   deterministic('target_switched', 'target_switched', 'human', '交付目标检出已切换分支'),
   entry('target_advanced', 'gate', 'transient', 'env', '发布时目标分支已前进'),
+  entry('review_stale', 'gate', 'transient', 'env', '发布时改动已偏离已评审 diff'),
   entry('reclaim_pending', 'auto_recover', 'transient', 'engine', '回收续授权尚未完成'),
   entry('lock_timeout', 'environment', 'transient', 'env', '等待集成锁超时'),
   entry(
