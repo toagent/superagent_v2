@@ -188,6 +188,7 @@ import { agyLaunch } from './agy-provider';
 import { launchAgent, orcaBin, syncOrcaDeliveries, type AgentLaunch } from './orca';
 import { mergeLock } from './merge';
 import { engineHash, generate, newRunId, type Continuation } from './generate';
+import { readExecutionTable } from './execution';
 import {
   assertReviewRouting,
   isWithinWriteRoots,
@@ -1432,6 +1433,8 @@ function startRun(planPath: string, a: Args): number {
           return EXIT_USAGE;
         }
         let adopted: { ledger: Ledger; run: RunView } | undefined;
+        let adoptedTiers = tiers;
+        let priorExecutionPath: string | undefined;
         if (adoptId) {
           const oldLedger = loadLedger(coord().resolveRun(adoptId)?.run_id ?? adoptId);
           if (!same(coord().owner(runScope(oldLedger)).owner, who))
@@ -1456,9 +1459,26 @@ function startRun(planPath: string, a: Args): number {
           if (
             (oldPlan.console ?? 'claude') !== (plan.console ?? 'claude') ||
             oldPlan.gemini_review !== plan.gemini_review ||
-            (oldPlan.mode ?? 'auto') !== (plan.mode ?? 'auto')
+            (oldPlan.mode ?? 'auto') !== (plan.mode ?? 'auto') ||
+            (oldPkg.kind ?? undefined) !== (nextPkg.kind ?? undefined) ||
+            ((readJson(join(oldLedger.gen_dir, 'engine.json')) as { fake?: boolean } | null)
+              ?.fake ===
+              true) !==
+              Boolean(a.flags.fake)
           )
             throw new Error('adopt: new plan AI configuration conflicts with the adopted run');
+          adoptedTiers = frozenModelRouting(join(oldLedger.gen_dir, 'policy.json'));
+          priorExecutionPath = join(oldLedger.gen_dir, 'execution.json');
+          if (!a.flags.fake && usesCoderWeights(adoptedTiers, nextPkg.kind, plan.mode)) {
+            const previous: Partial<ReturnType<typeof readExecutionTable>> = readExecutionTable(
+              priorExecutionPath,
+              oldPlan,
+              adoptedTiers
+            );
+            const frozen = previous[`code-${nextPkg.id}`]?.coder;
+            if (!frozen || !adoptedTiers.routing.coder.models.includes(frozen.model))
+              throw new Error('adopt: missing or incompatible frozen coder binding');
+          }
           adopted = { ledger: oldLedger, run: oldRun };
         }
         phase = 'engine';
@@ -1481,8 +1501,9 @@ function startRun(planPath: string, a: Args): number {
           carried,
           delivery,
           engine.path,
-          routing,
-          tiers
+          adopted ? undefined : routing,
+          adoptedTiers,
+          priorExecutionPath
         );
         freezePlanRules(plan, gen.dir);
         const branch = adopted?.ledger.branch ?? `sa/${run}`;

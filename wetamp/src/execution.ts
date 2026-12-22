@@ -132,7 +132,11 @@ export function bindCoderRoutes(
     if (!usesCoderWeights(tiers, descriptor.kind, plan.mode)) continue;
     const pkg = descriptor.packages[0];
     const key = `code-${pkg}`;
-    descriptor.coder = table[key].coder ?? prior?.[key]?.coder;
+    const frozen = table[key].coder ?? prior?.[key]?.coder;
+    if (frozen && tiers.routing.coder.models.includes(frozen.model)) {
+      descriptor.coder = frozen;
+      continue;
+    }
     const seed = JSON.stringify([run, pkg]);
     const { candidates, distribution } = executionRoute(
       tiers,
