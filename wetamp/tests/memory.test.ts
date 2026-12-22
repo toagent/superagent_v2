@@ -1840,7 +1840,7 @@ describe('EV1b production-shaped replay and incremental isolation', () => {
     expect(foldEpisode(ledger, plan, raw, [], {}, NOW).reasons).not.toContain(
       'target_checkout_changed'
     );
-    for (const reason of ['target_checkout_changed', 'target_advanced']) {
+    for (const reason of ['target_checkout_changed', 'target_advanced', 'review_stale']) {
       writeFileSync(
         join(artifactsOf(raw), 'publish-m1.json'),
         JSON.stringify({ status: 'rejected', reason })

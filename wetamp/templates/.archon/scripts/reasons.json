@@ -77,6 +77,13 @@
     "description": "发布时目标分支已前进"
   },
   {
+    "code": "review_stale",
+    "hold": "gate",
+    "determinism": "transient",
+    "owner": "env",
+    "description": "发布时改动已偏离已评审 diff"
+  },
+  {
     "code": "reclaim_pending",
     "hold": "auto_recover",
     "determinism": "transient",
