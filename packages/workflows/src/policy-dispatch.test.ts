@@ -78,7 +78,11 @@ for (const failure of ['overloaded', 'quota_exhausted', 'transient'] as const)
 test('VENDOR_FAILOVER unclassified throw preserves failure without reassignment', async () => {
   const s = setup();
   s.execution.sendQuery = async function* () {
-    yield { type: 'result', tokens: { input: 1, output: 1, cacheWrite: 2 } };
+    yield {
+      type: 'result',
+      resolvedModel: { id: 'claude-opus-5-6' },
+      tokens: { input: 1, output: 1, cacheWrite: 2 },
+    };
     throw new Error('overloaded HTTP 503');
   };
   await expect(collect(executePolicy(s.execution, 'p', '/scratch'))).rejects.toThrow(
@@ -86,6 +90,7 @@ test('VENDOR_FAILOVER unclassified throw preserves failure without reassignment'
   );
   expect(s.calls).toEqual([]);
   expect(readPolicyAttempts(s.artifacts)).toMatchObject([{ status: 'failed' }]);
+  expect(readPolicyAttempts(s.artifacts)[0].resolved).toBe('claude-opus-5-6');
   expect(readPolicyAttempts(s.artifacts)[0]).not.toHaveProperty('tokens');
 });
 
@@ -103,6 +108,44 @@ test('settlement drops invalid usage and warns', async () => {
   const warnings = chunks.filter(c => c.type === 'warning');
   expect(warnings.map(w => w.code)).toEqual(['superagent.invalid_attempt_usage']);
   expect(warnings[0].message).toBe(JSON.stringify({ provider: 'codex', model: 'codex-a', tokens }));
+});
+
+test('missing settlement preserves the observed resolved model without carrying it across results', async () => {
+  const observed = setup();
+  observed.execution.candidates = [pool[0]];
+  observed.execution.sendQuery = async function* () {
+    yield { type: 'result', resolvedModel: { id: 'claude-opus-5-6' } };
+  };
+  const chunks = await collect(executePolicy(observed.execution, 'p', '/scratch'));
+  expect(readPolicyAttempts(observed.artifacts)[0].resolved).toBe('claude-opus-5-6');
+  expect(chunks.at(-2)).toMatchObject({ resolvedModel: { id: 'claude-opus-5-6' } });
+
+  const cleared = setup();
+  cleared.execution.candidates = [pool[0]];
+  cleared.execution.sendQuery = async function* () {
+    yield { type: 'result', resolvedModel: { id: 'claude-opus-5-6' } };
+    yield { type: 'result', text: 'later result' };
+  };
+  await collect(executePolicy(cleared.execution, 'p', '/scratch'));
+  expect(readPolicyAttempts(cleared.artifacts)[0]).not.toHaveProperty('resolved');
+});
+
+test('cross-vendor reassignment works without an availability callback when native candidates are absent', async () => {
+  const s = setup();
+  s.execution.provider = 'claude';
+  s.execution.candidates = [pool[2 - 1]];
+  s.execution.sendQuery = async function* () {
+    yield { type: 'result', isError: true, failure: { class: 'overloaded', evidence: 'typed' } };
+    yield { type: 'settled' };
+  };
+  s.execution.sendQueryFor = () =>
+    async function* () {
+      yield { type: 'result', text: 'done' };
+      yield { type: 'settled' };
+    };
+  const chunks = await collect(executePolicy(s.execution, 'p', '/scratch'));
+  expect(s.calls).toEqual([]);
+  expect(chunks.at(-2)).toMatchObject({ text: 'done' });
 });
 
 test('EXACT_SESSION stops before fallback while a fresh retry keeps normal routing', async () => {

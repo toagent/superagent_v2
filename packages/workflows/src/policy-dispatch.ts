@@ -127,9 +127,9 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       };
       continue;
     }
-    const nativeUnavailable =
-      execution.available !== undefined &&
-      !candidates.some(c => c.provider === execution.provider && isAvailable(c));
+    const nativeUnavailable = !candidates.some(
+      c => c.provider === execution.provider && isAvailable(c)
+    );
     const canReassign =
       execution.sendQueryFor &&
       !reassignmentBlocked &&
@@ -232,6 +232,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       result = {
         type: 'result',
         isError: true,
+        ...(result?.resolvedModel ? { resolvedModel: result.resolvedModel } : {}),
         failure: {
           class: 'transient',
           evidence: `policy provider stream ended without ${missing}`,

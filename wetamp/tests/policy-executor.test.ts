@@ -592,7 +592,7 @@ test('POLICY-R1-05: declared G0 risk-path acceptance selects the G2 review pool 
   expect(String(calls.at(-1)?.nodeConfig?.effort)).toBe(s.tiers.policy.effort.G2_reviewer.R2);
 });
 
-test('reviewer-alt carry excludes actual authors within the admitted vendor and refuses a vendor change', async () => {
+test('reviewer-alt carry excludes actual authors and reassigns to an available cross-vendor candidate', async () => {
   const s = runtimeFixture(),
     calls: SendQueryOptions[] = [];
   s.plan.console = 'codex';
@@ -660,7 +660,12 @@ test('reviewer-alt carry excludes actual authors within the admitted vendor and 
     fake(() => {
       throw new Error('ineligible vendor must not call');
     }),
-    'claude'
+    'claude',
+    () =>
+      fake(options => {
+        calls.push(options);
+        return success;
+      }).sendQuery
   );
   writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), JSON.stringify({ risk: 'G2' }));
   s.plan.console = 'claude';
@@ -668,8 +673,8 @@ test('reviewer-alt carry excludes actual authors within the admitted vendor and 
   const out = await inRuntime(s.root, () =>
     collect(claude.sendQuery('p', s.root, undefined, { ...options, model: 'claude-opus-5' }))
   );
-  expect(out.at(-2)).toMatchObject({ isError: true, failure: { class: 'misconfigured' } });
-  expect(calls).toEqual([]);
+  expect(out.at(-2)).toMatchObject({ type: 'result', text: 'done' });
+  expect(calls.map(o => o.model)).toEqual(['gpt-6-astra']);
 });
 
 test('context policy drives advisory and rollover state transitions', () => {
