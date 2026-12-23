@@ -330,8 +330,8 @@ export function classifyClaudeApiError(
 
 /**
  * The class a reason Claude Code gave for refusing to start can justify. Sign-in
- * refusals are `auth`; a setup the operator must change is `misconfigured`; the one
- * reason the SDK documents as retryable is `transient`. A reason that could be either a
+ * refusals are `auth`; a setup the operator must change is `misconfigured`; reasons
+ * the SDK documents as retryable are `transient`. A reason that could be either a
  * setup fault or a passing condition stays `unknown`.
  */
 function classOfStartupFailure(reason: SDKStartupFailureReason): ProviderFailureClass {
@@ -340,6 +340,10 @@ function classOfStartupFailure(reason: SDKStartupFailureReason): ProviderFailure
     case 'org_pin_mismatch':
     case 'gateway_signin_required':
     case 'gateway_access_denied':
+    case 'org_config_refused':
+    case 'org_signin_ended':
+    case 'consumer_terms_review_in_terminal':
+    case 'consumer_terms_accept_on_web':
       return 'auth';
     case 'provider_not_allowed': // the session is set up for a provider managed settings disallow
     case 'managed_settings_invalid':
@@ -349,13 +353,21 @@ function classOfStartupFailure(reason: SDKStartupFailureReason): ProviderFailure
     case 'shell_tool_missing':
     case 'cli_version_too_old':
     case 'bypass_root':
+    case 'sandbox_required_unavailable':
+    case 'config_file_invalid':
+    case 'initialize_not_first':
+    case 'managed_settings_not_delivered':
+    case 'initialize_fields_not_delivered':
+    case 'sideload_flags_disabled':
       return 'misconfigured';
     case 'worktree_unverified':
+    case 'org_config_required_unavailable':
       return 'transient';
     case 'org_verify_failed': // network or a revoked token; the reason does not say which
     case 'remote_settings_required_unavailable': // unreachable or missing; the reason does not say which
     case 'session_held_by_background':
     case 'worktree_resume_refused':
+    case 'resume_target_not_found':
       return 'unknown';
     default: {
       // A reason newer than this mapping. Unclassified is honest; the evidence names it.

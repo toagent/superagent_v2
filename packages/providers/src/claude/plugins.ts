@@ -153,7 +153,10 @@ export async function readClaudePluginIds(cmd: PluginListCommand): Promise<strin
       `Cannot list Claude plugins: unexpected \`claude plugin list --json\` shape: ${parsed.error.message}`
     );
   }
-  return [...new Set(parsed.data.map(p => p.id))];
+  // Exclude @builtin entries: CLI 2.1.357+ includes them in the inventory, and
+  // buildClaudePluginSettings disables every returned id not explicitly named,
+  // whereas withPluginScopeCheck always allows @builtin plugins.
+  return [...new Set(parsed.data.map(p => p.id).filter(id => !id.endsWith('@builtin')))];
 }
 
 /**

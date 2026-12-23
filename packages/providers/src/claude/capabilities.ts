@@ -26,6 +26,7 @@ const CLAUDE_KNOWN_TOOL_NAMES = [
   'ListMcpResourcesTool',
   'Monitor',
   'NotebookEdit',
+  'OfferChromeSetup',
   'PowerShell',
   'Projects',
   'ProposeGoal',

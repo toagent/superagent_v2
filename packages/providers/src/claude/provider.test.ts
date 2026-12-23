@@ -3336,6 +3336,10 @@ describe('typed failures (#1797, #3524)', () => {
     ['shell_tool_missing', 'misconfigured'],
     ['remote_settings_required_unavailable', 'unknown'],
     ['org_verify_failed', 'unknown'],
+    ['org_config_refused', 'auth'],
+    ['config_file_invalid', 'misconfigured'],
+    ['org_config_required_unavailable', 'transient'],
+    ['resume_target_not_found', 'unknown'],
   ])('a startup failure for %s reports %s, classified by its reason', async (reason, expected) => {
     const text = 'Claude Code could not start.';
     mockQuery.mockImplementation(async function* () {

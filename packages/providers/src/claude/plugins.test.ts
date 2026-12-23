@@ -48,6 +48,14 @@ describe('readClaudePluginIds', () => {
     ]);
   });
 
+  test('excludes @builtin plugins while keeping installed user plugins', async () => {
+    const listed = JSON.stringify([
+      { id: 'cc-plugin-agents-md@builtin', scope: 'user', enabled: true },
+      { id: 'logfire@pydantic-skills', scope: 'user', enabled: true },
+    ]);
+    expect(await readClaudePluginIds(fakeCli(listed))).toEqual(['logfire@pydantic-skills']);
+  });
+
   test('a failing command is misconfigured and carries its stderr', async () => {
     const error = await failureOf(readClaudePluginIds(fakeCli('', 3, 'config unreadable')));
     expect(error.failureClass).toBe('misconfigured');
