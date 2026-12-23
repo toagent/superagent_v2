@@ -962,7 +962,7 @@ export function buildReport(
         if (!v.output_root) throw new Error('missing_artifacts');
         const art = confined(l, artifactsOf(v));
         if (!art) throw new Error('missing_artifacts');
-        const files = readdirSync(art).filter(f => /^diff-.+\.json$/.test(f));
+        const files = readdirSync(art).filter(f => /^diff-[^.]+\.json$/.test(f));
         if (!files.length) throw new Error('missing_diff');
         for (const file of files) {
           const meta = evidenceJson(l, art, file) as { delta?: string } | undefined;

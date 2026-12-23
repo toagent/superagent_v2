@@ -1549,6 +1549,8 @@ test('engine projection groups ledger commits and unions retry silences without 
       'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-old\n+new\n+more\n'
     );
     writeFileSync(join(art, 'diff-m1-r1.json'), JSON.stringify({ delta: patch }));
+    writeFileSync(join(art, 'diff-m1-r1.fingerprint.json'), JSON.stringify([]));
+    writeFileSync(join(art, 'diff-m1-r1.coder.json'), JSON.stringify({ changed_files: [] }));
     expect(buildReport(ledgers, { commit: '6acdc886', baselineDays: 7 })).toMatchObject({
       size_matched: { old: { runs: 1 }, new: { runs: 1 }, unmatched: 0 },
       groups: { new: { missing: { diff: 0 } } },
