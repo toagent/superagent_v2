@@ -325,6 +325,7 @@ test('Gemini defaults to Codex coding and reviews independently', () => {
   expect(models(tiers, 'gemini', 'auto', 'review', 'G0', 1, [...neon, coders[1]])).toEqual([
     'claude-opus-5-6',
     'gpt-6-astra',
+    'claude-fable-5-2',
   ]);
   const unavailable = {
     budget: { degraded: false, notice: '' },
@@ -343,7 +344,7 @@ test('Gemini defaults to Codex coding and reviews independently', () => {
     [
       'claude',
       ['claude-fable-5-2', 'claude-opus-5-6'],
-      ['claude-opus-5-6', 'gpt-5.6-sol', 'gpt-6-astra', 'claude-opus-5', 'claude-fable-5-2'],
+      ['claude-opus-5-6', 'gpt-5.6-sol', 'gpt-6-astra', 'claude-fable-5-2', 'claude-opus-5'],
     ],
     ['codex', ['gpt-6-astra', 'gpt-6.2-sol'], ['gpt-5.6-sol', 'gpt-6-astra']],
   ] as const) {

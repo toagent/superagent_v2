@@ -141,7 +141,7 @@
       "name": "元帅",
       "purpose": "主控：设计、架构、拍板验收；使用用户启动客户端的第一档。",
       "pools": {
-        "claude": ["claude-opus-5-6", "claude-fable-5-2"],
+        "claude": ["claude-fable-5-2", "claude-opus-5-6"],
         "chatgpt": ["gpt-6-astra", "gpt-6.2-sol"],
         "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"]
       }
@@ -160,7 +160,7 @@
       "purpose": "编码：所有控制台默认首选 gpt-6.2-sol；single:gemini 首选 gemini-4-neon-xhigh，single:claude 首选 claude-opus-5-6。",
       "pools": {
         "chatgpt": ["gpt-6.2-sol", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-sol"],
-        "claude": ["claude-opus-5-6", "claude-opus-5", "claude-opus-4-8"],
+        "claude": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
         "gemini": ["gemini-4-neon-xhigh", "gemini-4-neon-high"]
       }
     }
@@ -185,6 +185,7 @@
         "gpt-5.6-sol",
         "gpt-6.1-sol",
         "claude-opus-5-6",
+        "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "gemini-4-neon-xhigh",
@@ -197,9 +198,9 @@
           "gpt-5.6-sol",
           "gpt-6-sol",
           "gpt-6-astra",
-          "claude-opus-5",
+          "claude-opus-5-6",
           "claude-fable-5-2",
-          "claude-opus-5-6"
+          "claude-opus-5"
         ]
       },
       "by_console": {
@@ -207,11 +208,11 @@
           "claude-opus-5-6",
           "gpt-5.6-sol",
           "gpt-6-astra",
-          "claude-opus-5",
-          "claude-fable-5-2"
+          "claude-fable-5-2",
+          "claude-opus-5"
         ],
         "codex": ["gpt-5.6-sol", "gpt-6-astra"],
-        "gemini": ["claude-opus-5-6", "gpt-5.6-sol", "gpt-6-astra"]
+        "gemini": ["claude-opus-5-6", "gpt-5.6-sol", "gpt-6-astra", "claude-fable-5-2"]
       },
       "exclude_author": true
     }

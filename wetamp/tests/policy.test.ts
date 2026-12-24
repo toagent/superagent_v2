@@ -42,7 +42,7 @@ test('configured commander and coder routes follow their role pools', () => {
     }
     for (const [mode, models] of [
       ['auto', tiers.routing.coder.models.filter(model => providerOf(model) === 'codex')],
-      ['single:claude', ['claude-opus-5-6', 'claude-opus-5', 'claude-opus-4-8']],
+      ['single:claude', ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
       ['single:gemini', ['gemini-4-neon-xhigh', 'gemini-4-neon-high']],
     ] as const)
       expect(resolveRoute(tiers, console, mode).candidates.map(a => a.model)).toEqual([...models]);
