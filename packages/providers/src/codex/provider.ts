@@ -1346,7 +1346,7 @@ export class CodexProvider implements IAgentProvider {
     } finally {
       abortSignal?.removeEventListener('abort', onAbort);
       if (connection) {
-        const end = await connection.shutdown(this.shutdownGraceMs);
+        const end = await connection.shutdown();
         if (end?.kind !== 'exited' || end.code !== 0 || end.signal !== null) {
           observationLost = true;
           if (end)

@@ -57,6 +57,7 @@ export type ConnectionEnd =
 const STDERR_BUFFER_CHARS = 8000;
 const STDERR_EVIDENCE_LINES = 10;
 const STDERR_EVIDENCE_CHARS = 1000;
+const TERM_EXIT_WARN_MS = 30_000;
 
 /**
  * The evidence form of a stderr buffer: credentials redacted, then cut to its last lines.
@@ -236,15 +237,18 @@ export class AppServerConnection {
    * exited within `graceMs`. Never SIGKILL: SIGTERM lets Codex stop the commands it
    * started, while SIGKILL orphans them.
    */
-  async shutdown(graceMs: number): Promise<ConnectionEnd | undefined> {
+  async shutdown(termAfterMs?: number, warnMs = TERM_EXIT_WARN_MS): Promise<ConnectionEnd> {
     if (this.endedWith) return this.endedWith;
     this.child.stdin.end();
-    if (await this.exitsWithin(graceMs)) return this.endedWith;
-    this.child.kill('SIGTERM');
-    if (!(await this.exitsWithin(graceMs))) {
-      getLog().warn({ pid: this.child.pid }, 'codex.app_server_ignored_sigterm');
+    if (termAfterMs !== undefined && !(await this.exitsWithin(termAfterMs))) {
+      this.child.kill('SIGTERM');
     }
-    return this.endedWith;
+    let waitedMs = 0;
+    while (!(await this.exitsWithin(warnMs))) {
+      waitedMs += warnMs;
+      getLog().warn({ pid: this.child.pid, waitedMs }, 'codex.app_server_still_exiting');
+    }
+    return await this.ended;
   }
 
   private exitsWithin(ms: number): Promise<boolean> {
@@ -260,9 +264,11 @@ export class AppServerConnection {
   private receive(line: string): void {
     let message: Record<string, unknown>;
     try {
-      message = JSON.parse(line) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+      message = parsed as Record<string, unknown>;
     } catch {
-      getLog().warn({ line: line.slice(0, 200) }, 'codex.app_server_unparseable_line');
+      getLog().warn({ bytes: Buffer.byteLength(line) }, 'codex.app_server_unparseable_line');
       return;
     }
     const { id, method } = message;

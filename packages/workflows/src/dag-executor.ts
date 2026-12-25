@@ -119,6 +119,31 @@ import type {
   WorkflowWaitContext,
   ScheduledWorkflowResume,
 } from './schemas';
+
+export class ParentStatusReadError extends Error {
+  constructor(
+    readonly runId: string,
+    readonly boundary: string,
+    cause: unknown
+  ) {
+    super(
+      `Could not read workflow run status at ${boundary}: ${(cause as Error)?.message ?? String(cause)}`
+    );
+    this.name = 'ParentStatusReadError';
+  }
+}
+
+async function readRunStatusAtBoundary(
+  store: Pick<WorkflowDeps['store'], 'getWorkflowRunStatus'>,
+  runId: string,
+  boundary: string
+): Promise<WorkflowRunStatus | null> {
+  try {
+    return await store.getWorkflowRunStatus(runId);
+  } catch (error) {
+    throw new ParentStatusReadError(runId, boundary, error);
+  }
+}
 import {
   bodySessionCursorsSchema,
   bodySessionCursorAncestrySchema,
@@ -1064,7 +1089,7 @@ async function runNodeRetryLoop(
   let attempt = 0;
   while (true) {
     if (attempt > 0) {
-      const status = await store.getWorkflowRunStatus(workflowRun.id);
+      const status = await readRunStatusAtBoundary(store, workflowRun.id, 'retry');
       if (!shouldContinueStreamingForStatus(status)) {
         output = {
           state: 'failed',
@@ -2370,6 +2395,13 @@ async function executeNodeInternal(
         ? { forkSession: true }
         : {}),
   };
+  let admissionHeldUntil = 0;
+  const onAdmission: SendQueryOptions['onAdmission'] = event => {
+    nodeOptions?.onAdmission?.(event);
+    admissionHeldUntil =
+      event.state === 'waiting' ? Infinity : event.state === 'admitted' ? Date.now() : 0;
+  };
+  const nodeOptionsWithAdmission: SendQueryOptions = { ...nodeOptionsWithAbort, onAdmission };
   let nodeIdleTimedOut = false;
   let lastWatchdogReset: WatchdogReset | undefined;
   let watchdogResets = createWatchdogResetRecorder(logDir, workflowRun.id, node.id);
@@ -2485,7 +2517,7 @@ async function executeNodeInternal(
     };
     try {
       for await (const msg of withIdleTimeout(
-        aiClient.sendQuery(attemptPrompt, cwd, pass.resumeSessionId, nodeOptionsWithAbort),
+        aiClient.sendQuery(attemptPrompt, cwd, pass.resumeSessionId, nodeOptionsWithAdmission),
         effectiveIdleTimeout,
         () => {
           nodeIdleTimedOut = true;
@@ -2510,10 +2542,15 @@ async function executeNodeInternal(
           watchdogResets.observe(type, resetAt);
         },
         () =>
-          streamHasActiveWork(
-            providerEvents,
-            aiClient.getCapabilities().backgroundWork === 'reported',
-            effectiveIdleTimeout
+          Math.max(
+            streamHasActiveWork(
+              providerEvents,
+              aiClient.getCapabilities().backgroundWork === 'reported',
+              effectiveIdleTimeout
+            )
+              ? Infinity
+              : 0,
+            admissionHeldUntil
           ),
         shouldStopStream
       )) {
@@ -4523,18 +4560,32 @@ async function executeLoopGroupBody(
     bodySessionCursorAncestry.set(ownerInvocationKey, bodySessionCursors ?? new Map());
   }
   const resumeIteration = loopGateMeta?.iteration ?? loopOwnedWaitMeta?.iteration ?? 0;
+  // A crashed loop-group has no gate metadata, but its unfinished body invocations
+  // retain the loop-path iteration. Resume that round instead of silently restarting
+  // the whole group from iteration one.
+  const interruptedIterations = [...(ctx.unfinishedInvocations?.values() ?? [])]
+    .filter(metadata => metadata.path.startsWith(bodyStepNamePrefix))
+    .map(
+      metadata => metadata.invocation.loopPath.find(frame => frame.groupId === node.id)?.iteration
+    )
+    .filter((iteration): iteration is number => typeof iteration === 'number');
+  const interruptedIteration =
+    interruptedIterations.length > 0 ? Math.max(...interruptedIterations) : undefined;
+  const interruptedResume = !isLoopResume && interruptedIteration !== undefined;
   const startIteration = isLoopResume
     ? resumeIteration + 1
-    : restoredAncestry !== undefined
-      ? (enclosingPauseFrame?.iteration ?? 1)
-      : 1;
+    : interruptedResume
+      ? interruptedIteration
+      : restoredAncestry !== undefined
+        ? (enclosingPauseFrame?.iteration ?? 1)
+        : 1;
   // max_iterations bounds autonomous work. An attention wait contributes no work while
   // paused, so each explicit resume authorizes one fresh iteration even after that bound.
   // This keeps manual recovery resumable without turning a concluded-red wait into polling.
   const iterationLimit =
     isEscalatedWaitResume && loopOwnedWaitMeta?.kind === 'attention'
       ? Math.max(group.max_iterations, startIteration)
-      : group.max_iterations;
+      : Math.max(group.max_iterations, interruptedIteration ?? 0);
   const loopGateRunMeta = (workflowRun.metadata ?? {}) as LoopGateRunMetadata;
   const loopUserInput = isLegacyInteractiveLoopResume
     ? (loopGateRunMeta.loop_user_input ?? '')
@@ -4588,7 +4639,7 @@ async function executeLoopGroupBody(
         ...snapshotBodySessionCursorAncestry(bodySessionCursorAncestry),
       }
     );
-    const status = await deps.store.getWorkflowRunStatus(workflowRun.id);
+    const status = await readRunStatusAtBoundary(deps.store, workflowRun.id, 'loop-wait-resume');
     if (status === 'paused') {
       return {
         state: 'running',
@@ -4609,7 +4660,7 @@ async function executeLoopGroupBody(
   // sourced from getDagResumeSnapshot's #2726/#2732 bounded-rows + spill/rehydrate
   // read), keyed by that full step name. Re-key to the bare body id so
   // substituteLoopPrevRefs finds them exactly as it would mid-loop.
-  if (isLoopResume) {
+  if (isLoopResume || interruptedResume) {
     const restoredLoopPrevOutputs = new Map<string, NodeOutput>();
     const bodyNodesById = new Map(bodyNodes.map(n => [n.id, n]));
     for (const id of directBodyIds) {
@@ -4817,7 +4868,7 @@ async function executeLoopGroupBody(
     const iterationStart = Date.now();
 
     // Between-iteration status check (paused tolerated — mirrors executeLoopNode).
-    const runStatus = await deps.store.getWorkflowRunStatus(workflowRun.id);
+    const runStatus = await readRunStatusAtBoundary(deps.store, workflowRun.id, 'loop-iteration');
     if (!shouldContinueStreamingForStatus(runStatus)) {
       const effectiveStatus = runStatus ?? 'deleted';
       getLog().info(
@@ -4973,7 +5024,7 @@ async function executeLoopGroupBody(
     // executeLoopNode's between-iteration tolerance — but a terminal/cancelled state
     // means the loop must stop now, skipping snapshot/completion handling for this
     // iteration. Re-check before proceeding.
-    const postBodyStatus = await deps.store.getWorkflowRunStatus(workflowRun.id);
+    const postBodyStatus = await readRunStatusAtBoundary(deps.store, workflowRun.id, 'loop-body');
     // null (run row gone / deleted) is a stop condition too — treat it as 'deleted'.
     if (!shouldContinueStreamingForStatus(postBodyStatus)) {
       const effectiveStatus = postBodyStatus ?? 'deleted';
@@ -5696,6 +5747,12 @@ async function executeLoopNode(
     );
     return failLoopNode(errorMsg, { failureKind: 'config' });
   }
+  let admissionHeldUntil = 0;
+  const onAdmission: SendQueryOptions['onAdmission'] = event => {
+    resolvedOptions?.onAdmission?.(event);
+    admissionHeldUntil =
+      event.state === 'waiting' ? Infinity : event.state === 'admitted' ? Date.now() : 0;
+  };
 
   // A continuation after an interactive gate is the same invocation: it keeps the
   // invocation (and its checkout start) the paused attempt recorded.
@@ -6113,6 +6170,7 @@ async function executeLoopNode(
           const iterationOptions: SendQueryOptions | undefined = {
             ...resolvedOptions,
             abortSignal: iterationAbortController.signal,
+            onAdmission,
           };
 
           const pass = structuredOutputPass(reaskAttempt, resumeSessionId, false);
@@ -6184,10 +6242,15 @@ async function executeLoopNode(
                 watchdogResets.observe(type, resetAt);
               },
               () =>
-                streamHasActiveWork(
-                  providerEvents,
-                  aiClient.getCapabilities().backgroundWork === 'reported',
-                  effectiveIdleTimeout
+                Math.max(
+                  streamHasActiveWork(
+                    providerEvents,
+                    aiClient.getCapabilities().backgroundWork === 'reported',
+                    effectiveIdleTimeout
+                  )
+                    ? Infinity
+                    : 0,
+                  admissionHeldUntil
                 ),
               shouldStopStream
             )) {

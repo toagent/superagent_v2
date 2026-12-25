@@ -47,7 +47,7 @@ const TICK = Symbol('WATCHDOG_TICK');
  * @param timeoutMs - Maximum idle time in milliseconds before terminating
  * @param onTimeout - Optional callback invoked when idle timeout fires (before return)
  * @param onTimerReset - Optional observer invoked with the value and exact reset timestamp
- * @param isWorkLive - Runtime-reported live work suspends the silence watchdog
+ * @param heldUntil - Runtime-reported admission hold end timestamp suspends the silence watchdog
  * @param shouldStop - Checks operator cancellation during silence and aborts the producer
  */
 export async function* withIdleTimeout<T>(
@@ -55,7 +55,7 @@ export async function* withIdleTimeout<T>(
   timeoutMs: number,
   onTimeout?: () => void,
   onTimerReset?: (value: T, resetAt: number) => void,
-  isWorkLive?: () => boolean,
+  heldUntil?: () => boolean | number,
   shouldStop?: () => Promise<boolean>
 ): AsyncGenerator<T> {
   let nextAbandoned = false;
@@ -80,7 +80,12 @@ export async function* withIdleTimeout<T>(
         const settled = await Promise.race([nextPromise, tick]);
         clearTimeout(timer);
         // Wall-clock time beyond the scheduled delay was spent suspended.
-        idleMs += Math.max(0, Math.min(Date.now() - tickStartedAt, tickMs));
+        const hold = heldUntil?.() ?? 0;
+        const holdUntil = hold === true ? Infinity : hold === false ? 0 : hold;
+        const silentSince = Math.max(tickStartedAt, holdUntil);
+        if (silentSince > tickStartedAt) idleMs = 0;
+        const tickEndedAt = Math.min(Date.now(), tickStartedAt + tickMs);
+        idleMs += Math.max(0, tickEndedAt - silentSince);
 
         if (settled !== TICK) {
           result = settled;
@@ -89,7 +94,7 @@ export async function* withIdleTimeout<T>(
           // The caller aborts the producer; do not await return behind its pending next.
           nextPromise.catch(() => undefined);
           return;
-        } else if (!isWorkLive?.() && idleMs >= timeoutMs) {
+        } else if (idleMs >= timeoutMs) {
           nextAbandoned = true;
           // Prevent unhandled rejection when the subprocess is aborted via onTimeout
           nextPromise.catch((_err: unknown) => {

@@ -40,6 +40,12 @@ const CLASS_BY_VARIANT: Record<StringVariant, ProviderFailureClass> = {
   other: 'unknown',
 };
 
+const SPEND_LIMIT_VARIANTS = new Set([
+  'apiKeySpendLimitExceeded',
+  'projectSpendLimitExceeded',
+  'organizationSpendLimitExceeded',
+]);
+
 function isStringVariant(info: string): info is StringVariant {
   return Object.hasOwn(CLASS_BY_VARIANT, info);
 }
@@ -84,6 +90,7 @@ export function classifyTurnError(
   }
   if (typeof info === 'object' && info !== null) {
     const [variant] = Object.keys(info);
+    if (variant && SPEND_LIMIT_VARIANTS.has(variant)) return { failureClass: 'quota_exhausted' };
     if (variant && HTTP_VARIANTS.has(variant)) {
       return { failureClass: classOfHttpStatus(httpStatusOf(info, variant)) };
     }
