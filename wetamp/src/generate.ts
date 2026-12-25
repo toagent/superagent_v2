@@ -1204,6 +1204,36 @@ export function buildWorkflow(
     const loopDiff = `diff-${m.id}`;
     const loopReview = `review-${m.id}`;
     const loopGate = `gate-${m.id}`;
+    const handoffOutputFormat = {
+      type: 'object',
+      properties: {
+        attempt: { type: 'string' },
+        handoff: { type: 'string' },
+        replay: { type: 'boolean' },
+        run_fix: { type: 'string' },
+        round: { type: 'integer' },
+        physical_round: { type: 'integer' },
+        delta_base: { type: 'string' },
+        context_ledger: { type: 'string' },
+        accept_log: { type: 'string' },
+        previous_diff_hash: { type: 'string' },
+        persisted_fix: { type: 'string' },
+        context_pack_path: { type: 'string' },
+      },
+      required: [
+        'attempt',
+        'handoff',
+        'replay',
+        'run_fix',
+        'round',
+        'physical_round',
+        'delta_base',
+        'context_ledger',
+        'accept_log',
+        'previous_diff_hash',
+        'persisted_fix',
+      ],
+    };
     const dynamicAcceptOutputFormat = {
       ...acceptOutputFormat,
       properties: {
@@ -1256,8 +1286,13 @@ export function buildWorkflow(
             ])
           ),
           previous_verdict: `$LOOP_PREV.${loopGate}.output.verdict`,
+          previous_ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
+          previous_head: `$LOOP_PREV.${loopGate}.output.reviewed_head`,
+          previous_diff_hash: `$LOOP_PREV.${loopGate}.output.reviewed_diff_hash`,
+          previous_accept_log: `$LOOP_PREV.${loopDiff}.output.log`,
           previous_fix: `$LOOP_PREV.${loopFix}.output`,
         }),
+        output_format: handoffOutputFormat,
       });
     }
     loopNodes.push({
@@ -1277,8 +1312,8 @@ export function buildWorkflow(
               ...(m.packages.length === 1 ? { resume_context: '1' } : {}),
               milestone: m.id,
               round: `$${handoff}.output.round`,
-              ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
-              accept_log: `$LOOP_PREV.${loopDiff}.output.log`,
+              ledger: `$${handoff}.output.context_ledger`,
+              accept_log: `$${handoff}.output.accept_log`,
               briefs,
               hints: join(gen, 'hints'),
             },
@@ -1316,7 +1351,7 @@ export function buildWorkflow(
           ...(!fake
             ? {
                 round: `$${handoff}.output.round`,
-                artifact_round: `$${handoff}.output.physical_round`,
+                artifact_round: `$${handoff}.output.round`,
               }
             : {}),
           coder: ref.optionalValue(conditionalOutput<CoderOutput | ''>(loopFix), ''),

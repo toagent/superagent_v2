@@ -83,7 +83,7 @@ export function reviewRoundLimit(policy: ReviewEffortPolicy): number {
 const env = (k: string): string => process.env[`INPUTS_${k}`] ?? '';
 
 /** loop_group 的 iteration 是唯一动态轮次来源，旧静态节点仍可通过 tag 兼容。 */
-const engineLoopIteration = (): number => {
+export const engineLoopIteration = (): number => {
   try {
     const value = JSON.parse(process.env.ARCHON_NODE_EXECUTION ?? '') as {
       invocation?: { loopPath?: { iteration?: unknown }[] };
@@ -97,23 +97,106 @@ const engineLoopIteration = (): number => {
   }
 };
 
-/** Retry resumes the same loop_group invocation. Count rounds from the fresh attempt boundary. */
-export const logicalLoopIteration = (milestone: string): number => {
-  const physical = engineLoopIteration();
-  if (!physical || !env('ARCHON')) return physical;
-  const events = runEvents();
-  let attempt = -1;
-  events.forEach((event, index) => {
-    if (event.step_name === `attempt-${milestone}` && event.event_type === 'node_completed')
-      attempt = index;
-  });
-  if (attempt < 0) return physical;
-  const handoff = `review-loop-${milestone}.handoff-${milestone}`;
-  const rounds = events
-    .slice(attempt + 1)
-    .filter(event => event.step_name === handoff && event.event_type === 'node_completed').length;
-  return rounds + 1;
+export interface LogicalLoopState {
+  logicalRound: number;
+  physicalRound: number;
+  replay: boolean;
+  attemptStartPhysical: number;
+}
+
+const loopOutput = (event: RunEvent): Record<string, unknown> | undefined => {
+  const data = event.data as { structured_output?: unknown; node_output?: unknown } | undefined;
+  const raw = data?.structured_output ?? data?.node_output;
+  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
+  if (typeof raw !== 'string') return undefined;
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 };
+
+const eventPhysicalRound = (event: RunEvent): number => {
+  const iteration = event.data?.invocation?.loopPath?.at(-1)?.iteration;
+  return typeof iteration === 'number' && Number.isInteger(iteration) && iteration > 0
+    ? iteration
+    : 0;
+};
+
+/** Derive a loop round from immutable event history and the current physical iteration. */
+export const logicalLoopStateFromEvents = (
+  events: RunEvent[],
+  milestone: string,
+  physicalRound: number
+): LogicalLoopState => {
+  const lastAttemptIdx = events.reduce(
+    (index, event, current) =>
+      event.step_name === `attempt-${milestone}` && event.event_type === 'node_completed'
+        ? current
+        : index,
+    -1
+  );
+  const hasPriorLoop = events
+    .slice(0, Math.max(0, lastAttemptIdx))
+    .some(event => event.step_name?.startsWith(`review-loop-${milestone}.`));
+  if (!physicalRound || !hasPriorLoop)
+    return {
+      logicalRound: physicalRound,
+      physicalRound,
+      replay: false,
+      attemptStartPhysical: physicalRound,
+    };
+
+  const failedPhysical =
+    events
+      .slice(0, Math.max(0, lastAttemptIdx))
+      .map(event => ({ event, physical: eventPhysicalRound(event) }))
+      .reverse()
+      .find(({ event, physical }) => {
+        if (event.step_name !== `review-loop-${milestone}.gate-${milestone}` || !physical)
+          return false;
+        const output = loopOutput(event);
+        return (
+          output?.reason === 'finding_stuck' ||
+          (output?.decision as Record<string, unknown> | undefined)?.reason === 'finding_stuck'
+        );
+      })?.physical ?? 0;
+  const firstHandoffPhysical =
+    events
+      .slice(lastAttemptIdx + 1)
+      .map(event => ({ event, physical: eventPhysicalRound(event) }))
+      .find(
+        ({ event, physical }) =>
+          physical > 0 &&
+          event.event_type === 'node_completed' &&
+          (event.step_name === `review-loop-${milestone}.handoff-${milestone}` ||
+            event.step_name === `review-loop-${milestone}.loop_iteration_started`)
+      )?.physical ?? 0;
+  const attemptStartPhysical = failedPhysical || firstHandoffPhysical || physicalRound;
+  const replay = physicalRound < attemptStartPhysical;
+  return {
+    logicalRound: replay ? 1 : physicalRound - attemptStartPhysical + 1,
+    physicalRound,
+    replay,
+    attemptStartPhysical,
+  };
+};
+
+/** Retry resumes the same loop_group invocation while crash recovery keeps the original physical round. */
+export const logicalLoopState = (milestone: string): LogicalLoopState => {
+  const physicalRound = engineLoopIteration();
+  if (!physicalRound || !env('ARCHON'))
+    return {
+      logicalRound: physicalRound,
+      physicalRound,
+      replay: false,
+      attemptStartPhysical: physicalRound,
+    };
+  return logicalLoopStateFromEvents(runEvents(), milestone, physicalRound);
+};
+
+export const logicalLoopIteration = (milestone: string): number =>
+  logicalLoopState(milestone).logicalRound;
 
 export const loopIteration = (): number => {
   const physical = engineLoopIteration();
@@ -284,7 +367,8 @@ const artifacts = process.env.ARTIFACTS_DIR ?? '';
 export const artifactJsonPath = (value: string): string | undefined => {
   try {
     const path = realpathSync(value);
-    return dirname(path) === realpathSync(artifacts) && basename(path).endsWith('.json')
+    const root = realpathSync(artifacts);
+    return (path === root || path.startsWith(root + '/')) && basename(path).endsWith('.json')
       ? path
       : undefined;
   } catch {
@@ -1903,7 +1987,7 @@ async function acceptOnce(
           ),
           prior_ledger:
             dynamicRound === 1
-              ? ''
+              ? env('CONTEXT_LEDGER') || env('CONTEXT_LEDGER_FALLBACK') || ''
               : join(
                   artifacts,
                   `gate-${env('MILESTONE')}-r${tag.startsWith('diff-resync-') ? 'resync' : ''}${String(dynamicRound - 1)}.ledger.json`
@@ -3760,18 +3844,25 @@ function gate(): void {
   const risk = effectiveRisk(env('RISK'), rechecks);
   const m = env('MILESTONE');
   const gatePrefix = `gate-${m}-r`;
-  const priorLedgers = readdirSync(artifacts)
-    .filter(
-      file => file.startsWith(gatePrefix) && /^\d+\.json$/.test(file.slice(gatePrefix.length))
-    )
-    .flatMap(file => {
-      const gate = JSON.parse(readFileSync(join(artifacts, file), 'utf8')) as {
+  const priorLedgerFiles = [
+    ...readdirSync(artifacts)
+      .filter(
+        file => file.startsWith(gatePrefix) && /^\d+\.json$/.test(file.slice(gatePrefix.length))
+      )
+      .map(file => ({ dir: artifacts, file })),
+    ...(existsSync(join(artifacts, 'attempts')) ? readdirSync(join(artifacts, 'attempts')) : [])
+      .filter(file => /^stuck-a.+-gate-.+-r\d+\.json$/.test(file) && file.includes(`gate-${m}-r`))
+      .map(file => ({ dir: join(artifacts, 'attempts'), file })),
+  ];
+  const priorLedgers = priorLedgerFiles
+    .flatMap(({ dir, file }) => {
+      const gate = JSON.parse(readFileSync(join(dir, file), 'utf8')) as {
         decision?: { reason?: unknown };
       };
       if (gate.decision?.reason !== 'finding_stuck') return [];
       const ledgerFile = file.replace(/\.json$/, '.ledger.json');
-      if (!existsSync(join(artifacts, ledgerFile))) return [];
-      const value = JSON.parse(readFileSync(join(artifacts, ledgerFile), 'utf8')) as Ledger;
+      if (!existsSync(join(dir, ledgerFile))) return [];
+      const value = JSON.parse(readFileSync(join(dir, ledgerFile), 'utf8')) as Ledger;
       const used = value.review_rounds_used?.[m];
       return typeof used === 'number' && Number.isSafeInteger(used) && used > 0
         ? [{ value, used, file }]

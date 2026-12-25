@@ -7,6 +7,7 @@ import {
   realpathSync,
   statSync,
   writeFileSync,
+  renameSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Plan } from '../../../src/plan';
@@ -23,8 +24,8 @@ import {
   projectEnvironment,
   type Accept,
   type Ledger,
-  loopIteration,
-  logicalLoopIteration,
+  engineLoopIteration,
+  logicalLoopState,
   persistedFix,
 } from './sa-check';
 
@@ -404,67 +405,202 @@ if (import.meta.main) {
         : process.argv.slice(2);
     if (!counter || !gen) throw new Error('context: attempt arguments missing');
     const contextNode = process.env.INPUTS_CONTEXT_NODE;
-    const iteration = contextNode?.startsWith('fix-')
-      ? logicalLoopIteration(contextNode.slice(4))
-      : loopIteration();
+    const physicalRound = engineLoopIteration();
+    const inputRound = Number(process.env.INPUTS_ROUND ?? 0);
+    const milestone = contextNode?.startsWith('fix-') ? contextNode.slice(4) : '';
+    const loopState = milestone ? logicalLoopState(milestone) : undefined;
+    const logicalRound = contextNode?.startsWith('fix-')
+      ? inputRound > 0
+        ? inputRound
+        : (loopState?.logicalRound ?? physicalRound)
+      : inputRound > 0
+        ? inputRound
+        : physicalRound;
+    const persistedStep = `review-loop-${milestone}.${contextNode ?? ''}`;
+    const persistedCurrent =
+      contextNode?.startsWith('fix-') && physicalRound > 0
+        ? persistedFix(persistedStep, physicalRound)
+        : null;
+    const persistedNext =
+      contextNode?.startsWith('fix-') && physicalRound > 0
+        ? persistedFix(persistedStep, physicalRound + 1)
+        : null;
+    const iteration = logicalRound;
     const suffix =
       iteration && reviewId && !/-r\d+$/.test(reviewId) ? `-r${String(iteration)}` : '';
     const review = reviewId && reviewId + suffix;
     const gate = gateId && gateId + suffix;
     const attempt = String(readAttempt(counter));
     const artifacts = process.env.ARTIFACTS_DIR ?? '';
+    let archivedLedger = '';
+    let archivedAcceptLog = '';
+    let archivedHead = '';
+    let archivedDiffHash = '';
+    let handoffLedger = '';
+    let handoffAcceptLog = '';
+    let handoffDeltaBase = '';
+    let handoffDiffHash = '';
+    let packPath: string | undefined;
+    const readJson = (path: string): Record<string, unknown> | undefined => {
+      try {
+        return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+    };
+    if (artifacts && milestone && Number(attempt) > 0 && logicalRound === 1) {
+      const attemptsDir = join(artifacts, 'attempts');
+      mkdirSync(attemptsDir, { recursive: true });
+      const marker = join(attemptsDir, `archived-before-a${attempt}-${milestone}.json`);
+      if (!existsSync(marker)) {
+        const gates = readdirSync(artifacts)
+          .filter(
+            file => /^gate-.+-r\d+\.json$/.test(file) && file.startsWith(`gate-${milestone}-r`)
+          )
+          .map(file => ({ file, round: Number(/r(\d+)\.json$/.exec(file)?.[1] ?? 0) }))
+          .sort((a, b) => b.round - a.round);
+        const latest = gates.at(0);
+        const latestRound = latest?.round ?? 0;
+        const latestValue = latest ? readJson(join(artifacts, latest.file)) : undefined;
+        const copy = (from: string, to: string) => {
+          if (existsSync(from)) {
+            mkdirSync(dirname(to), { recursive: true });
+            writeFileSync(to, readFileSync(from));
+          }
+        };
+        if (latestValue) {
+          archivedHead =
+            typeof latestValue.reviewed_head === 'string' ? latestValue.reviewed_head : '';
+          archivedDiffHash =
+            typeof latestValue.reviewed_diff_hash === 'string'
+              ? latestValue.reviewed_diff_hash
+              : '';
+          const ledgerFile =
+            typeof latestValue.ledger_file === 'string'
+              ? latestValue.ledger_file
+              : `gate-${milestone}-r${String(latestRound)}.ledger.json`;
+          const ledgerSource =
+            artifactJsonPath(ledgerFile) ??
+            (existsSync(ledgerFile) ? ledgerFile : join(artifacts, basename(ledgerFile)));
+          if (existsSync(ledgerSource)) {
+            archivedLedger = join(attemptsDir, `prior-a${attempt}-${milestone}.ledger.json`);
+            copy(ledgerSource, archivedLedger);
+          }
+          const logSource = join(artifacts, `diff-${milestone}-r${String(latestRound)}.log`);
+          if (existsSync(logSource)) {
+            archivedAcceptLog = join(attemptsDir, `prior-a${attempt}-${milestone}.accept.log`);
+            copy(logSource, archivedAcceptLog);
+          }
+        }
+        for (const { file } of gates) {
+          const value = readJson(join(artifacts, file));
+          if (
+            value?.decision &&
+            (value.decision as Record<string, unknown>).reason === 'finding_stuck'
+          ) {
+            copy(join(artifacts, file), join(attemptsDir, `stuck-a${attempt}-${file}`));
+            copy(
+              join(artifacts, file.replace(/\.json$/, '.ledger.json')),
+              join(attemptsDir, `stuck-a${attempt}-${file.replace(/\.json$/, '.ledger.json')}`)
+            );
+          }
+        }
+        const before = join(attemptsDir, `before-a${attempt}`);
+        mkdirSync(before, { recursive: true });
+        for (const file of readdirSync(artifacts)) {
+          if (new RegExp(`^(?:gate|diff)-${milestone}-r\\d+[.]`).test(file))
+            renameSync(join(artifacts, file), join(before, file));
+        }
+        writeFileSync(
+          marker,
+          JSON.stringify({
+            attempt,
+            milestone,
+            archivedLedger,
+            archivedAcceptLog,
+            archivedHead,
+            archivedDiffHash,
+          })
+        );
+      } else {
+        const markerValue = readJson(marker);
+        archivedLedger =
+          typeof markerValue?.archivedLedger === 'string' ? markerValue.archivedLedger : '';
+        archivedAcceptLog =
+          typeof markerValue?.archivedAcceptLog === 'string' ? markerValue.archivedAcceptLog : '';
+        archivedHead =
+          typeof markerValue?.archivedHead === 'string' ? markerValue.archivedHead : '';
+        archivedDiffHash =
+          typeof markerValue?.archivedDiffHash === 'string' ? markerValue.archivedDiffHash : '';
+      }
+    }
     const priorGate = ((): Record<string, unknown> => {
-      if (!artifacts || !contextNode?.startsWith('fix-')) return {};
-      const milestone = contextNode.slice(4);
+      if (!artifacts || !milestone) return {};
       const files = readdirSync(artifacts)
-        .filter(file => /^gate-.+-r\d+\.json$/.test(file))
-        .filter(file => file.startsWith(`gate-${milestone}-r`))
+        .filter(file => /^gate-.+-r\d+\.json$/.test(file) && file.startsWith(`gate-${milestone}-r`))
         .sort(
           (a, b) => Number(/r(\d+)\.json$/.exec(a)?.[1]) - Number(/r(\d+)\.json$/.exec(b)?.[1])
         );
       const latest = files.at(-1);
-      if (!latest) return {};
-      try {
-        return JSON.parse(readFileSync(join(artifacts, latest), 'utf8')) as Record<string, unknown>;
-      } catch {
-        return {};
-      }
+      return latest ? (readJson(join(artifacts, latest)) ?? {}) : {};
     })();
-    let packPath: string | undefined;
     if (
       process.env.INPUTS_PREVIOUS_VERDICT !== undefined &&
       contextNode?.startsWith('fix-') &&
       iteration
     ) {
-      const step = `review-loop-${contextNode.slice(4)}.${contextNode}`;
+      const step = `review-loop-${milestone}.${contextNode}`;
       let previousVerdict = process.env.INPUTS_PREVIOUS_VERDICT || '';
       if (!previousVerdict && iteration > 1) {
-        const priorGate = join(
-          artifacts,
-          `gate-${contextNode.slice(4)}-r${String(iteration - 1)}.json`
-        );
-        if (existsSync(priorGate)) {
-          const prior = JSON.parse(readFileSync(priorGate, 'utf8')) as { verdict?: unknown };
-          previousVerdict = typeof prior.verdict === 'string' ? prior.verdict : '';
-        }
+        const prior = readJson(join(artifacts, `gate-${milestone}-r${String(iteration - 1)}.json`));
+        previousVerdict = typeof prior?.verdict === 'string' ? prior.verdict : '';
       }
-      if (iteration > 1 && previousVerdict !== 'fix')
+      const saved = persistedCurrent ?? persistedNext;
+      const replay =
+        Boolean(loopState?.replay) ||
+        (!persistedCurrent && Boolean(persistedNext)) ||
+        Boolean(persistedCurrent && persistedFix(step, physicalRound + 1));
+      if (iteration > 1 && previousVerdict !== 'fix' && !saved && !replay)
         throw new Error('fix: previous gate did not request repair');
-      const saved = iteration > 1 ? persistedFix(step, iteration) : null;
-      const replay = !!persistedFix(step, iteration + 1);
+      const contextLedger =
+        iteration === 1 && Number(attempt) > 0
+          ? archivedLedger
+          : (process.env.INPUTS_PREVIOUS_LEDGER ??
+            (typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : ''));
+      const acceptLog =
+        iteration === 1 && Number(attempt) > 0
+          ? archivedAcceptLog
+          : (process.env.INPUTS_PREVIOUS_ACCEPT_LOG ??
+            (existsSync(join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`))
+              ? join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`)
+              : ''));
+      const deltaBase =
+        iteration === 1 && Number(attempt) > 0
+          ? archivedHead
+          : (process.env.INPUTS_PREVIOUS_HEAD ??
+            (typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : ''));
+      const previousDiffHash =
+        iteration === 1 && Number(attempt) > 0
+          ? archivedDiffHash
+          : (process.env.INPUTS_PREVIOUS_DIFF_HASH ??
+            (typeof priorGate.reviewed_diff_hash === 'string' ? priorGate.reviewed_diff_hash : ''));
+      handoffLedger = contextLedger;
+      handoffAcceptLog = acceptLog;
+      handoffDeltaBase = deltaBase;
+      handoffDiffHash = previousDiffHash;
       if ((iteration === 1 && attempt === '0') || saved || replay) {
         console.log(
           JSON.stringify({
             attempt,
             replay,
-            run_fix: false,
+            run_fix: 'false',
             round: iteration,
-            physical_round: loopIteration(),
-            delta_base: typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : '',
-            context_ledger: typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : '',
-            previous_diff_hash:
-              typeof priorGate.reviewed_diff_hash === 'string' ? priorGate.reviewed_diff_hash : '',
-            persisted_fix: saved ?? '',
+            physical_round: physicalRound,
+            delta_base: deltaBase,
+            context_ledger: contextLedger,
+            accept_log: acceptLog,
+            previous_diff_hash: previousDiffHash,
+            persisted_fix: saved ? JSON.stringify(saved) : '',
             handoff: '',
           })
         );
@@ -497,7 +633,7 @@ if (import.meta.main) {
       const pointer = review
         ? (read(reviewPointer) as { path: string; attempt?: number } | 'unknown')
         : 'unknown';
-      const context =
+      let context =
         pointer === 'unknown' ? 'unknown' : (read(pointer.path) as RoleContext | 'unknown');
       const completedGate = gate
         ? (read(join(artifacts, `${gate}.json`)) as
@@ -521,6 +657,27 @@ if (import.meta.main) {
             publishedReview(artifacts, context.refs.head, head)));
       if (review && !completedReview) {
         if (pointer === 'unknown') throw new Error('context: missing prepared review');
+        if (pointer.attempt !== Number(attempt)) {
+          const current = read(join(artifacts, `diff-${milestone}-r${String(iteration)}.json`));
+          if (current !== 'unknown' && context !== 'unknown') {
+            const acceptance = current as Accept;
+            context = roleContext({
+              gen,
+              artifacts,
+              node: review,
+              cwd: process.cwd(),
+              base: context.refs.base,
+              head,
+              deltaBase: context.refs.delta_base,
+              acceptance,
+              patch: acceptance.patch,
+              delta: acceptance.delta,
+              environment: environmentIdentity(projectEnvironment(process.env)),
+            });
+            const path = freezeContext(artifacts, context);
+            writeFileSync(reviewPointer, JSON.stringify({ path, attempt: Number(attempt) }));
+          }
+        }
         if (context === 'unknown' || context.node !== review || context.refs.head !== head)
           throw new Error('context: stale review refs');
         if (context.carry_over === 'unknown') throw new Error('context: missing carry-over');
@@ -696,17 +853,13 @@ if (import.meta.main) {
           ? {
               handoff,
               replay: false,
-              run_fix: true,
+              run_fix: 'true',
               round: iteration,
-              physical_round: loopIteration(),
-              delta_base:
-                typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : '',
-              context_ledger:
-                typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : '',
-              previous_diff_hash:
-                typeof priorGate.reviewed_diff_hash === 'string'
-                  ? priorGate.reviewed_diff_hash
-                  : '',
+              physical_round: physicalRound,
+              delta_base: handoffDeltaBase,
+              context_ledger: handoffLedger,
+              accept_log: handoffAcceptLog,
+              previous_diff_hash: handoffDiffHash,
               persisted_fix: '',
             }
           : {}),

@@ -173,20 +173,26 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
     getCapabilities: () => ({ ...base.getCapabilities(), sessionFork: true }),
     async *sendQuery(prompt: string, cwd: string, _resume?: string, options?: SendQueryOptions) {
       const local = options?.nodeConfig?.nodeId ?? '';
-      const scriptedRound =
-        f.spec.id === 'S17' && /^(review|fix)-m1$/.test(local)
-          ? Number(options?.env?.INPUTS_ROUND ?? 0)
-          : 0;
-      const s17ReviewRound =
-        f.spec.id === 'S17' && local === 'review-m1' ? ((f.agentCalls?.[local] ?? 0) % 3) + 1 : 0;
-      const id =
-        s17ReviewRound > 0
-          ? `${local}-r${String(s17ReviewRound)}`
-          : scriptedRound > 0
-            ? `${local}-r${String(scriptedRound)}`
-            : /^(review|fix)-(?:resync-)?m1$/.test(local)
-              ? `${local}-r${String((f.agentCalls?.[local] ?? 0) + (local.startsWith('fix-') ? 2 : 1))}`
-              : local;
+      const promptRound =
+        /(?:review|diff|gate)-(?:resync-)?m1-r(\d+)/.exec(prompt)?.[1] ??
+        /(?:第|round\s*)(\d+)\s*轮?/i.exec(prompt)?.[1];
+      const retryFixRound =
+        local === 'fix-m1' && /prior-a\d+-m1\.ledger\.json/.test(prompt) ? '1' : undefined;
+      const fixArtifactRound = /(?:gate|diff)-(?:resync-)?m1-r(\d+)\.(?:ledger\.json|log)/.exec(
+        prompt
+      )?.[1];
+      const scriptedRound = Number(
+        options?.env?.INPUTS_ROUND ??
+          (local === 'fix-m1'
+            ? (retryFixRound ??
+              (fixArtifactRound
+                ? String(Number(fixArtifactRound) + 1)
+                : promptRound
+                  ? String(Number(promptRound) + 1)
+                  : '0'))
+            : (promptRound ?? '0'))
+      );
+      const id = scriptedRound > 0 ? `${local}-r${String(scriptedRound)}` : local;
       if (id !== local) (f.agentCalls ??= {})[local] = (f.agentCalls?.[local] ?? 0) + 1;
       const agentCall = ((f.agentCalls ??= {})[id] = (f.agentCalls?.[id] ?? 0) + 1);
       ((f.agentPrompts ??= {})[id] ??= []).push(prompt);

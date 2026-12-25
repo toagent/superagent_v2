@@ -88,12 +88,30 @@ test.each([false, true])(
       expect(retried.terminal[omit ? 'failed' : 'completed']).toEqual([first.runId]);
       expect(existsSync(join(retried.artifactsDir, 'publish-m1.json'))).toBe(!omit);
       const ledger = JSON.parse(
-        readFileSync(join(retried.artifactsDir, 'gate-m1-r3.ledger.json'), 'utf8')
+        readFileSync(join(retried.artifactsDir, `gate-m1-r${omit ? 3 : 1}.ledger.json`), 'utf8')
       );
       expect(
         ledger[omit ? 'blocking' : 'closed'].map((entry: { id: string }) => entry.id)
       ).toContain('B');
       expect(ledger.review_rounds_used?.m1).toBe(omit ? 6 : 3);
+      const reviewEvents = retried.events.filter(
+        event =>
+          event.event_type === 'node_completed' &&
+          /^review-loop-m1\.review-m1$/.test(event.step_name ?? '')
+      );
+      expect(reviewEvents).toHaveLength(omit ? 6 : 4);
+      if (omit) {
+        const retriedGate = JSON.parse(
+          readFileSync(join(retried.artifactsDir, 'gate-m1-r3.json'), 'utf8')
+        );
+        expect(
+          retriedGate.decision.evidence.filter((line: string) => line.startsWith('B r'))
+        ).toEqual([
+          'B r4: omitted; remains open',
+          'B r5: omitted; remains open',
+          'B r6: omitted; remains open',
+        ]);
+      }
     } finally {
       restore(f);
     }

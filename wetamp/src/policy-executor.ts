@@ -39,6 +39,7 @@ import {
   reviewRoundLimit,
   budgetUsage,
   effectiveRisk,
+  logicalLoopStateFromEvents,
 } from '../templates/.archon/scripts/sa-check';
 import {
   readPolicyAttempts,
@@ -153,19 +154,24 @@ function runtimeExecution(
           e.event_type === 'node_started' &&
           (e.step_name === node || e.step_name?.endsWith(`.${node}`))
       );
-    const loopRound = (
+    const physicalRound = (
       startedEvent?.data as { invocation?: { loopPath?: { iteration?: unknown }[] } } | undefined
     )?.invocation?.loopPath?.at(-1)?.iteration;
     const qualified = startedEvent?.step_name ?? node;
+    const milestone = /^(?:review|fix)-(.+)$/.exec(node)?.[1] ?? '';
+    const logicalState = logicalLoopStateFromEvents(
+      events,
+      milestone,
+      typeof physicalRound === 'number' ? physicalRound : 0
+    );
+    const logicalRound = Number(options.env?.INPUTS_ROUND ?? 0) || logicalState.logicalRound;
     dynamic =
-      typeof loopRound === 'number' &&
-      Number.isInteger(loopRound) &&
-      loopRound > 0 &&
+      logicalRound > 0 &&
       /^(review|fix)-/.test(node) &&
       (qualified.includes('review-loop-') ||
         qualified.includes('resync-review-') ||
         !/-r\d+$/.test(node));
-    if (dynamic) contract = executionContract(node, Number(loopRound));
+    if (dynamic) contract = executionContract(node, logicalRound);
     else if (Object.hasOwn(table, node) && !qualified.startsWith('integrate-')) contract = node;
     resync = dynamic ? qualified.includes('resync-review-') : contract !== node;
     route = executionForNode(table, contract, tiers);
