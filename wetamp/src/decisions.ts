@@ -1,14 +1,8 @@
+import { withStateTransaction } from './state-db';
+import { stateAsks, syncAsks } from './state-import';
 import { approvalContextSchema } from '@archon/workflows/schemas/workflow-run';
 import { getRun, archonJson, lock, reportRunRevisions, type RunView } from './archon';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import {
@@ -56,20 +50,45 @@ export class DecisionStore {
     mkdirSync(root, { recursive: true, mode: 0o700 });
     chmodSync(root, 0o700);
   }
-  transaction<T>(fn: (state: DecisionState) => T): T {
+  transaction<T>(
+    fn: (state: DecisionState) => T,
+    changed?: Record<string, { status: string } | undefined>
+  ): T {
     const guard = lock(join(this.root, 'state.lock'));
     if (!guard.ok) throw new DecisionError('决策状态忙，请重读');
     try {
       const file = join(this.root, 'state.json');
-      const state: DecisionState = existsSync(file)
-        ? (JSON.parse(readFileSync(file, 'utf8')) as DecisionState)
-        : { receipts: [] };
-      const result = fn(state);
-      const temporary = file + '.tmp';
-      writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-      chmodSync(temporary, 0o600);
-      renameSync(temporary, file);
-      return result;
+      return withStateTransaction(
+        db => {
+          const row = db
+            .query('SELECT state_json FROM decision_states WHERE root=?')
+            .get(this.root) as { state_json: string } | null;
+          const state = JSON.parse(
+            row?.state_json ?? (existsSync(file) ? readFileSync(file, 'utf8') : '{"receipts":[]}')
+          ) as DecisionState;
+          const result = fn(state);
+          if (changed) {
+            syncAsks(db);
+            const asks = stateAsks<{ status: string }>(db);
+            for (const [key, ask] of Object.entries(changed)) {
+              if (!ask || ask.status === asks[key].status) continue;
+              if (!['pending', 'unknown'].includes(asks[key].status))
+                throw new DecisionError('提问状态已改变');
+              asks[key].status = ask.status;
+            }
+            const path = join(home().sa, 'asks.json');
+            writeAtomic(path, JSON.stringify(asks, null, 2) + '\n', 0o600);
+            syncAsks(db, path);
+          }
+          db.run('INSERT OR REPLACE INTO decision_states VALUES (?,?)', [
+            this.root,
+            JSON.stringify(state),
+          ]);
+          writeAtomic(file, JSON.stringify(state), 0o600);
+          return result;
+        },
+        join(this.root, '..', 'state.db')
+      );
     } finally {
       guard.release();
     }
@@ -345,10 +364,10 @@ export const latestFailover = <T extends { status?: string }>(
     .at(0);
 export function failoverDecisions(): Decision[] {
   try {
-    const asks = JSON.parse(readFileSync(join(home().sa, 'asks.json'), 'utf8')) as Record<
-      string,
-      { status?: string; context?: { reason?: string } }
-    >;
+    const asks = withStateTransaction(db => {
+      syncAsks(db);
+      return stateAsks<{ status?: string; context?: { reason?: string } }>(db);
+    });
     const entry = latestFailover(asks, ['pending', 'unknown']);
     if (!entry) return [];
     const [key] = entry,
@@ -431,10 +450,13 @@ export function applyCoordIntents(
             if (error !== staleAsk) throw error;
           }
       }
-      store.transaction(state => {
-        const current = state.receipts.find(r => r.id === receipt.id);
-        if (current?.stage === 'intent') current.stage = accepted ? 'accepted' : 'rejected';
-      });
+      store.transaction(
+        state => {
+          const current = state.receipts.find(r => r.id === receipt.id);
+          if (current?.stage === 'intent') current.stage = accepted ? 'accepted' : 'rejected';
+        },
+        accepted ? asks : undefined
+      );
     } catch {
       actions.push({
         run_id: 'coord',

@@ -9,7 +9,6 @@ import {
   decisionVerdict,
   evidenceGates,
   ledgers,
-  loadAsks,
   print,
 } from './cli-classify';
 import { WETAMP } from './config';
@@ -207,18 +206,42 @@ export function summarize(pairs: Pair[], includeConsolidation = true): Record<st
 /** 全部登记 run 的计数摘要与用量台账（F-22，见 report.ts）。 */
 export function report(engine?: { commit: string; baselineDays: number }): Record<string, unknown> {
   // F-02：坏 ledger 不进报表计算，单列在 unreadable，其余照常。
-  const all = ledgers();
+  const { importState, stateAsks } = load('./state-import') as typeof import('./state-import');
+  const { openStateDb } = load('./state-db') as typeof import('./state-db');
+  const { reportRuns } = load('./archon') as typeof import('./archon');
+  importState();
+  const db = openStateDb();
+  const { all, decisions, snapshot } = (() => {
+    try {
+      return db.transaction(() => ({
+        all: (
+          db
+            .query(
+              `SELECT ledger_json FROM runs WHERE run_id NOT IN (SELECT run_id FROM unreadable_ledgers WHERE error!='')
+        UNION ALL SELECT json_object('run_id',run_id,'error',error) FROM unreadable_ledgers WHERE error!=''`
+            )
+            .all() as { ledger_json: string }[]
+        ).map(row => JSON.parse(row.ledger_json) as Ledger | { run_id: string; error: string }),
+        decisions: stateAsks(db),
+        snapshot: process.env.SA_ARCHON_BIN
+          ? undefined
+          : reportRuns(reportSince(), '9999-12-31T23:59:59.999Z', { history: !engine, state: db }),
+      }))();
+    } finally {
+      db.close();
+    }
+  })();
   const { buildReport } = load('./report') as typeof import('./report');
   const r = buildReport(
     all.flatMap(l => ('error' in l ? [] : [l])),
     engine,
-    { humanDecisions: !engine }
+    { humanDecisions: !engine, snapshot }
   );
   if (engine) return { ...r, unreadable_ledgers: all.filter(l => 'error' in l).length };
   const bad = all.flatMap(l => ('error' in l ? [`${l.run_id}: ${l.error}`] : []));
   return {
     ...r,
-    decisions: loadAsks(),
+    decisions,
     human_decisions: {
       ...(r.human_decisions as DecisionInbox),
       unknown: [

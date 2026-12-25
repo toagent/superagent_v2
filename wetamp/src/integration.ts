@@ -13,7 +13,9 @@ import { lock, QUERY_TIMEOUT_MS } from './archon';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
 import type { PublishReceipt, PublishResult, SyncResult } from './contract';
 import { readJson } from './ledger';
+import { mergirafMergeConfig } from './mergiraf';
 
+export { mergirafMergeConfig } from './mergiraf';
 export type { PublishReceipt, PublishResult, SyncResult } from './contract';
 
 /** Fixed codes are safe for intervention persistence; diagnostics stay in message. */
@@ -312,7 +314,7 @@ export function sync(
       head: before,
     };
 
-  const mergeArgs = ['merge', '--no-edit', targetTip];
+  const mergeArgs = [...mergirafMergeConfig(), 'merge', '--no-edit', targetTip];
   const merged = gitResult(worktree, mergeArgs);
   if (merged.exitCode !== 0) {
     const mergeHead = gitResult(worktree, ['rev-parse', '--quiet', '--verify', 'MERGE_HEAD']);

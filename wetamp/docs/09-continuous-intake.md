@@ -6,9 +6,8 @@ intake 持久化原生会话输入、Task 合同与 run 绑定。元帅解释自
 
 ## 原生 hooks
 
-`install-hooks` 把受管 intake handlers 合并到 Claude Code 和 Codex 的
-`UserPromptSubmit`、`SessionStart`，保留其他原生设置与 hooks。安装由操作者从干净且已提交的
-checkout 执行。
+Claude Code 和 Codex 通过 `UserPromptSubmit`、`SessionStart` 接入原生 intake。
+`agy` 和其他客户端通过 `superagent intake` CLI 显式提交，参见 [命令参考](agent.md)。
 
 只捕获满足以下条件的会话：
 
@@ -29,41 +28,13 @@ resume card；派生 session 不生成。
 
 `receive` 只持久化输入，`apply` 接收输入并原子应用 actions：
 
-```json
-{
-  "input": {
-    "source": "codex",
-    "session": "session-id",
-    "message": "turn-id",
-    "text": "项目需求",
-    "repo": "/absolute/project/path",
-    "actor": "operator",
-    "owner": "commander"
-  },
-  "actions": [
-    {
-      "kind": "create",
-      "ref": "task",
-      "brief": "问题、价值、时机、结果与不变量",
-      "acceptance": "验收",
-      "group": "delivery"
-    }
-  ]
-}
-```
-
-```bash
-superagent intake receive /scratch/payload.json
-superagent intake apply /scratch/payload.json
-superagent intake list --repo /absolute/project/path
-superagent intake show task-id --repo /absolute/project/path
-superagent intake input codex session-id turn-id --repo /absolute/project/path
-```
+输入以 source、session、message 标识，携带 text、repo、actor 和 owner。
+`apply` 另需按 group 组织的 `actions` 数组。
 
 相同 source、session、message 与 payload 返回原回执；身份相同但内容不同会报冲突。不同 turn
 中的相同文字是不同输入。`apply` 有 pending 或 rejected 动作时退出 3，已受理的独立 group
-仍保留。state 位于 `$SUPERAGENT_HOME/intake/<repo-sha256>/state.json`；损坏或 schema 不支持
-时明确失败，不重建为空。短锁忙可用同一 payload 重试。
+仍保留。v2.0.0 将输入与 Task 绑定统一存入 `state.db`。
+当前检出的 intake 仍使用仓库独立的 `state.json`，损坏时明确失败，锁忙时可用原请求重试。
 
 动作合同：
 
@@ -91,13 +62,6 @@ completed；DeliveryDecision 有真实 evidence；映射覆盖全部义务；全
 verified。部分覆盖、取消意图、缺映射或证据 unknown 都不能证明完成。Task 不复制 Run 状态机。
 
 ## 有界恢复与 backlog
-
-```bash
-superagent intake context 4096 --repo /absolute/project/path
-superagent intake context 4096 '<next>' --repo /absolute/project/path
-superagent intake resume 4096 --repo /absolute/project/path
-superagent intake backlog --repo /absolute/project/path
-```
 
 context 返回 tasks、inputs、coverage、next 与 truncated。游标绑定 repo、读取上界和绝对位置；
 持续追加不会重启当前遍历。条目过大时降为 id/key 指针，用 show 或 input 读取正文。游标失效、

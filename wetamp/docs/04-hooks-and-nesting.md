@@ -11,30 +11,10 @@ hooks 只守两类动作：凭据或隐私读取，以及不可逆破坏。能�
 
 ## 安装
 
-默认安装：
-
-```bash
-wetamp/scripts/install.sh
-```
-
-它登记 controller、维护 Archon 配置与模型别名，并渲染 launchd 模板；不修改 provider
-hooks。远端 worker 安装：
-
-```bash
-wetamp/scripts/install.sh --remote-hooks
-```
-
-该模式把受管 `UserPromptSubmit`、`SessionStart` 与动作护栏 handler 合并进 Claude Code 和
-Codex 原生配置，并安装 `~/.local/bin/superagent` worker 入口。安装过程：
-
-1. 读取现有 JSON，验证形状；
-2. 只替换带 superagent marker 的条目；
-3. 保留其他 hooks、MCP 和 provider 字段；
-4. 锁内写临时文件、保留备份、原子 rename；
-5. 写入 install ledger 的 role、入口和受管路径。
-
-输入损坏、目标为 symlink 或权限不满足时明确失败，不覆盖原文件。重复安装不复制条目。
-安装是操作者动作，应从干净且已提交的 checkout 执行。
+默认执行 `wetamp/scripts/install.sh` 登记 controller、配置别名并渲染 launchd 模板。
+`wetamp/scripts/install.sh --remote-hooks` 安装 worker 入口与受管 hooks，
+锁内备份并原子更新，保留其他条目。Claude Code 和 Codex 支持输入捕获与动作检查。
+终端 `agy` 和 Orca 对话版 Neon 共用动作护栏与 `gemini` 控制台，原样继承环境。
 
 ## 动作护栏
 
@@ -55,8 +35,11 @@ scope diff、风险路径检测和交付验收。测试通过只证明已送入 
 ## Provider 与子进程
 
 Archon prompt 节点通过原生 provider 启动 agent，保留 provider 身份和认证合同。Claude Code
-订阅通过 Claude Agent SDK；其他 provider 上的 Anthropic 模型不能冒充该身份。Codex 和
-Claude 的模型、effort 与路由只从 `tiers.json` 渲染。
+订阅通过 Claude Agent SDK；其他 provider 上的 Anthropic 模型不能冒充该身份。Codex、Claude 和 `agy` 使用
+`tiers.json` 默认值与 `~/.superagent/model-routing.json` 用户覆写。新派发即时生效。
+
+v2.0.0 的 `ProviderDispatchMiddleware` 在派发前处理模型与会话选择，
+`WorkspaceLifecycleHook` 在工作区创建和回收时管理检出资源。
 
 派生编码、修复和评审节点不得再委派。worker role 在入口处拒绝 run 等控制面动作，但允许
 `--version`、`--help` 和只读诊断；controller 才能启动与处置 run。`job exec` 统一登记 plan
@@ -66,12 +49,11 @@ Claude 的模型、effort 与路由只从 `tiers.json` 渲染。
 
 `UserPromptSubmit` 只捕获已登记主检出的输入。`SessionStart` 恢复有界 Task 指针，并为 Claude 和 Codex 元帅分配
 `${SUPERAGENT_HOME:-$HOME/.superagent}/scratch` 下的会话目录。目录名包含客户端和会话 ID 的 20 位十六进制摘要，完整 ID 保存在 `.owner.json`。
-worktree、派生节点、评审、worker 与未登记项目不捕获。hook 输出包含 key、brief、owner 和
-pending 指针，不包含原始消息正文。
+`maintenance-tick` 的 scratch 回收覆盖该目录和系统临时目录下的旧根，
+只回收 owner 已退出且无非终态 plan 引用的目录。
 
-捕获只持久化输入，不启动、取消或批准 run。元帅通过 typed intake 动作解释消息；无法绑定
-session 时返回 advisory，不借用其他 owner 身份。具体合同见
-[`09-continuous-intake.md`](09-continuous-intake.md)。
+输入捕获只保存消息，由元帅显式提交动作。绑定与恢复规则见
+[持续输入](09-continuous-intake.md)。
 
 ## 验证
 

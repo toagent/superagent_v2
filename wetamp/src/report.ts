@@ -755,15 +755,12 @@ export function reviewWhitelistReport(ls: Ledger[], since = '') {
 export function buildReport(
   ls: Ledger[],
   engine?: { commit: string; baselineDays: number },
-  options: { humanDecisions?: boolean } = {}
+  options: { humanDecisions?: boolean; snapshot?:ReturnType<typeof reportRuns> } = {}
 ): Record<string, unknown> {
   const since = reportSince();
   const decisionLedgers = ls;
-  const batch = process.env.SA_ARCHON_BIN && process.env.SA_ARCHON_BIN !== '' ? null : reportRuns(since, '9999-12-31T23:59:59.999Z');
-  const decisionBatch =
-    options.humanDecisions && batch && since
-      ? new Map([...reportRuns('', since, { includeProviderEvents: false }), ...batch])
-      : batch;
+  const decisionBatch = process.env.SA_ARCHON_BIN ? null : options.snapshot ?? reportRuns(since, '9999-12-31T23:59:59.999Z',{history:options.humanDecisions});
+  const batch = decisionBatch && since && options.humanDecisions ? new Map([...decisionBatch].filter(([,run])=>(run.started_at ?? '') >= since)) : decisionBatch;
   if (batch && since) ls = ls.filter(l => archonRunIds(l).some(id => batch.has(id)));
   const views = new Map<string, RunView & { events: Event[] }>();
   const view = (id: string, source = batch) => {
@@ -771,7 +768,7 @@ export function buildReport(
     const run = source?.get(id);
     if (!run) throw new Error(`run ${id} outside report window or missing`);
     const result = { ...run, nodes: buildNodeSummaries(run.events) };
-    if (source === batch) views.set(id, result);
+    views.set(id, result);
     return result;
   };
   const jobs = readJobs();
@@ -792,26 +789,35 @@ export function buildReport(
     }
   });
   const pairs = pairsOf(ls, batch);
-  const decisionPairs = options.humanDecisions
-    ? decisionLedgers === ls && decisionBatch === batch
-      ? pairs
-      : pairsOf(decisionLedgers, decisionBatch)
-    : [];
+  const decisionPairs = options.humanDecisions && decisionBatch && since
+    ? pairsOf(decisionLedgers.filter(l=>{
+        const run=decisionBatch.get(l.archon_run_id);
+        return !run || run.status==='paused';
+      }), decisionBatch)
+    : pairs;
   const pairRuns = new Map(
     pairs.map(({ ledger, run }) => [JSON.stringify([ledger.repo, ledger.archon_run_id]), run])
   );
   const evidenceFor = (repo: string) =>
     intakeEvidence(repo, (id, cwd) => {
       const key = JSON.stringify([cwd, id]);
-      if (!pairRuns.has(key)) return getRun(id, cwd);
+      if (!pairRuns.has(key)) return batch ? view(id) : getRun(id, cwd);
       const run = pairRuns.get(key);
       if (run instanceof Error) throw run;
       if (!run) throw new Error(`run ${id} missing from report snapshot`);
       return run;
     });
+  const measured = new Set<string>();
+  const graphs = new Map<string, ReturnType<typeof capturedGraph>>();
+  const graphFor = (run:RunView, workflow:string)=>{
+    const key=JSON.stringify([workflow,(run.metadata as Record<string,unknown>|undefined)?.workflow_source]);
+    if(!graphs.has(key)) graphs.set(key,capturedGraph(run,workflow));
+    return graphs.get(key);
+  };
   for (const l of ls) {
     const events: Event[] = [];
-    const reportPlan = planOf(l) as {
+    const plan = planOf(l);
+    const reportPlan = plan as {
       packages?: { accept?: { cmd: string }[] }[];
     } | null;
     const acceptCommands = reportPlan?.packages?.flatMap(p => p.accept?.map(c => c.cmd) ?? []) ?? [];
@@ -819,13 +825,14 @@ export function buildReport(
       try {
         const j = batch ? view(id) : archonJson(['workflow', 'get', id, '--verbose', '--events'], cwdOf(l));
         const rows = (j.events ?? []) as Event[];
+        measured.add(id);
         const timing = providerTiming(id, rows, acceptCommands);
         timings[`${l.run_id}/${id}`] = timing;
         attempts.push(...timing);
         events.push(...rows.map(e => ({ ...e, workflow_run_id: e.workflow_run_id ?? id })));
-        const graph = capturedGraph(j as RunView, l.workflow);
+        const graph = graphFor(j as RunView, l.workflow);
         paths[`${l.run_id}/${id}`] = criticalPath(j as unknown as RunView, rows, graph);
-        measurement[`${l.run_id}/${id}`] = measurementOf(j as RunView, rows, planOf(l), timing, graph, paths[`${l.run_id}/${id}`] as ReturnType<typeof criticalPath>);
+        measurement[`${l.run_id}/${id}`] = measurementOf(j as RunView, rows, plan, timing, graph, paths[`${l.run_id}/${id}`] as ReturnType<typeof criticalPath>);
       } catch (e) {
         timings[`${l.run_id}/${id}`] = 'unknown';
         paths[`${l.run_id}/${id}`] = { status: 'unknown', reason: 'unreadable_generation' };
@@ -833,11 +840,11 @@ export function buildReport(
         unreadable.push(`${l.run_id}/${id}: ${tail((e as Error).message, 200)}`);
       }
     }
-    calls.push(...callsOf(l.run_id, events, planOf(l)));
+    calls.push(...callsOf(l.run_id, events, plan));
   }
-  for (const [id, run] of batch ?? []) if (!Object.keys(measurement).some(k => k.endsWith(`/${id}`))) {
+  for (const [id, run] of batch ?? []) if (!measured.has(id)) {
     const timing = providerTiming(id, run.events); timings[id] = timing; attempts.push(...timing);
-    const graph = capturedGraph(run, run.workflow_name);
+    const graph = graphFor(run, run.workflow_name);
     paths[id] = criticalPath(run, run.events, graph);
     measurement[id] = measurementOf(run, run.events, null, timing, graph, paths[id] as ReturnType<typeof criticalPath>);
     calls.push(...callsOf(id, run.events, null));

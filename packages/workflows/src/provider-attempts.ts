@@ -1,6 +1,7 @@
 // generate.ts copies this file verbatim into run directories; only node: built-ins and type imports are allowed.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { createRequire } from 'node:module';
 import type { ProviderFailureClass, TokenUsage } from '@archon/provider-contract';
 
 const dispatchProviders = ['codex', 'claude', 'agy'] as const;
@@ -101,11 +102,57 @@ export function readPolicyAttempts(artifacts: string): PolicyAttempt[] {
     return typed;
   });
 }
+// The generated wrapper runs in Bun, outside the workspace module tree.
+export function indexPolicyAttempts(
+  artifacts: string,
+  attempts: PolicyAttempt[],
+  mirror?: () => void,
+  path?: string
+): void {
+  const home = process.env.SUPERAGENT_HOME;
+  if (!home && !path) return mirror?.();
+  const { DatabaseSync: databaseSync } = createRequire(import.meta.url)(
+    'node:sqlite'
+  ) as typeof import('node:sqlite');
+  const db = new databaseSync(path ?? join(home ?? '', 'state.db'));
+  try {
+    db.exec(`PRAGMA busy_timeout=5000;
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS policy_attempts (
+        run_id TEXT NOT NULL, node TEXT NOT NULL, attempt_id TEXT NOT NULL,
+        provider TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+        tokens_json TEXT, failure TEXT, reassignment_json TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (run_id,node,attempt_id));
+      BEGIN IMMEDIATE`);
+    const insert = db.prepare(
+      "INSERT INTO policy_attempts(run_id,node,attempt_id,provider,model,status,tokens_json,failure,reassignment_json,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,node,attempt_id) DO UPDATE SET provider=excluded.provider,model=excluded.model,status=excluded.status,tokens_json=excluded.tokens_json,failure=excluded.failure,reassignment_json=excluded.reassignment_json,updated_at=excluded.updated_at WHERE policy_attempts.status='started' OR excluded.status!='started'"
+    );
+    for (const a of attempts)
+      insert.run(
+        basename(artifacts),
+        a.node,
+        a.id,
+        a.provider,
+        a.model,
+        a.status,
+        JSON.stringify(a.tokens) ?? null,
+        a.failure ?? null,
+        JSON.stringify(a.reassignment) ?? null,
+        new Date().toISOString()
+      );
+    mirror?.();
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
 export function writePolicyAttempts(artifacts: string, attempts: PolicyAttempt[]): void {
   const file = attemptFile(artifacts),
     tmp = `${file}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(attempts) + '\n', { flag: 'wx' });
-  renameSync(tmp, file);
+  indexPolicyAttempts(artifacts, attempts, () => {
+    renameSync(tmp, file);
+  });
 }
 
 /** Shared observation thresholds for dispatch and the portable delivery gate. */

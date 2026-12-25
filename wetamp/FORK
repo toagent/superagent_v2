@@ -147,6 +147,7 @@ packages/workflows/src/executor-shared.test.ts
 packages/workflows/src/executor-shared.ts
 packages/workflows/src/executor.test.ts
 packages/workflows/src/executor.ts
+packages/workflows/src/store.ts
 packages/workflows/src/loader.ts
 packages/workflows/src/provider-events.test.ts
 packages/workflows/src/provider-events.ts
