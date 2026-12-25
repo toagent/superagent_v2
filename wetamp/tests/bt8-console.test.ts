@@ -18,7 +18,7 @@ import {
   WEB_BUILD_FLAGS,
   type WebState,
 } from '../src/web/server';
-import { WETAMP } from '../src/config';
+import { assertSQLite, WETAMP } from '../src/config';
 import { tmp } from './helpers';
 const saved = { ...process.env };
 afterEach(() => {
@@ -187,6 +187,38 @@ test('observer loader blocks native dotenv reload, including override:true in AR
   const out = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
   expect(JSON.parse(out)).toEqual({ host: '127.0.0.1', dsn: false, adapter: false });
+});
+test('config import leaves dotenv uncached before observerEnv while assertSQLite stays lazy', async () => {
+  const root = tmp(),
+    archon = join(root, 'archon'),
+    repo = join(root, 'repo');
+  mkdirSync(archon);
+  mkdirSync(join(repo, '.archon'), { recursive: true });
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: archon });
+  const childEnv = consoleEnv();
+  process.env.DATABASE_URL = 'synthetic';
+  writeFileSync(join(archon, '.env'), 'HOST=0.0.0.0\nDATABASE_URL=\n');
+  expect(() => assertSQLite(repo, archon)).not.toThrow();
+  writeFileSync(join(repo, '.archon/.env'), 'DATABASE_URL=synthetic\n');
+  expect(() => assertSQLite(repo, archon)).toThrow('SQLite-only');
+  const code =
+    'await import(process.argv[1]); await import(process.argv[2]); const { loadArchonEnv } = await import(process.argv[3]); loadArchonEnv(process.argv[4]); console.log(JSON.stringify({ host: process.env.HOST, dsn: !!process.env.DATABASE_URL }));';
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      '--no-env-file',
+      '-e',
+      code,
+      join(WETAMP, 'src/config.ts'),
+      join(WETAMP, 'src/web/archon.ts'),
+      createRequire(import.meta.url).resolve('@archon/paths/env-loader'),
+      repo,
+    ],
+    { cwd: root, env: childEnv, stdout: 'pipe', stderr: 'pipe' }
+  );
+  const out = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  expect(JSON.parse(out)).toEqual({ host: '127.0.0.1', dsn: false });
 });
 test('M2-07 fingerprint drift or a dead loaded job restarts the launchd console', async () => {
   const root = tmp();

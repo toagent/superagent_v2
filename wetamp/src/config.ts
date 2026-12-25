@@ -16,7 +16,6 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import { parse as parseDotenv } from 'dotenv';
 import type { Pkg } from './plan';
 import { QUERY_TIMEOUT_MS } from './archon';
 import {
@@ -100,8 +99,15 @@ export function home(): { sa: string; archon: string } {
 /** Match Archon's env precedence without printing or applying credential values. */
 export function assertSQLite(repo: string, archonHome = process.env.ARCHON_HOME): void {
   let database = process.env.DATABASE_URL;
+  let parseDotenv: ((text: string) => Record<string, string>) | undefined;
   for (const path of [archonHome && join(archonHome, '.env'), join(repo, '.archon', '.env')]) {
     if (!path || !existsSync(path)) continue;
+    // Lazy-load dotenv so importing config before observerEnv() does not pre-cache dotenv/lib/main.js.
+    parseDotenv ??= (
+      createRequire(Bun.resolveSync('@archon/paths/env-loader', import.meta.dir))('dotenv') as {
+        parse: (text: string) => Record<string, string>;
+      }
+    ).parse;
     const vars = parseDotenv(readFileSync(path, 'utf8'));
     if ('DATABASE_URL' in vars) database = vars.DATABASE_URL;
   }
