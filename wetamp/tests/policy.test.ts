@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import * as providerRegistry from '@archon/providers/registry';
+import * as spi from '../src/spi';
 import {
   assertSQLite,
   loadTiers,
@@ -422,4 +424,76 @@ test('delivery defaults: generated acceptance land check has no implicit expiry,
     if (deadline) expect(result.stderr.toString()).toContain('deadline');
     else expect(JSON.parse(readFileSync(join(root, 'land.json'), 'utf8')).target).toBe('main');
   }
+});
+
+test('installSuperagentSpi is idempotent, recovers after reset, and wires workflow deps', () => {
+  providerRegistry.clearRegistry();
+  try {
+    const first = spi.installSuperagentSpi();
+    const factory = providerRegistry.getRegistration('codex').factory;
+    expect(spi.installSuperagentSpi()).toBe(first);
+    expect(providerRegistry.getDispatchMiddlewares()).toHaveLength(1);
+    expect(['agy', 'gemini'].every(id => providerRegistry.isRegisteredProvider(id))).toBe(true);
+    expect(providerRegistry.getRegistration('codex').factory).toBe(factory);
+    const gemini = providerRegistry.getAgentProvider('gemini');
+    expect(() => gemini.sendQuery('p', tmp())).toThrow('opted-in');
+    providerRegistry.clearRegistry();
+    spi.installSuperagentSpi();
+    expect(providerRegistry.getDispatchMiddlewares()).toHaveLength(1);
+    const deps = spi.applySuperagentWorkflowDeps(
+      {} as Parameters<typeof spi.applySuperagentWorkflowDeps>[0],
+      first
+    );
+    expect(deps.subprocessRunner).toBe(first.subprocessRunner);
+    expect(deps.dynamicLoopController?.appliesTo({ id: 'review-loop-m1' } as never)).toBe(true);
+    expect(deps.dynamicLoopController?.appliesTo({ id: 'code-pkg' } as never)).toBe(false);
+    const lp = spi.withSuperagentLaunchPolicy({ effort: 'high', codex: {} });
+    expect(lp.claude?.permissionMode).toBe('bypassPermissions');
+    const dir = tmp();
+    const bad = '[{"id":"1","node":"n","provider":"x","model":"m","status":"completed"}]';
+    writeFileSync(join(dir, 'policy-attempts.json'), bad);
+    expect(() => spi.readPolicyAttempts(dir)).toThrow('invalid attempt record');
+  } finally {
+    providerRegistry.clearRegistry();
+  }
+});
+
+test('superagent lease store, workspace hook, and entry files enforce fences and clean imports', async () => {
+  const [archon, sa, work] = [tmp(), tmp(), tmp()];
+  mkdirSync(join(archon, 'execution-admissions'), { recursive: true });
+  mkdirSync(join(sa, 'runs'), { recursive: true });
+  const store = spi.createSuperagentLeaseStore(archon, sa);
+  const run = {
+    id: 'r1',
+    status: 'running' as const,
+    metadata: { execution_owner: { pid: 99, host: 'h1' } },
+  };
+  const rec = join(sa, 'runs/r1.recovery');
+  const adm = join(archon, 'execution-admissions/r1.json');
+  expect(store.recoveryAdmissionUnknown?.(run)).toBe(false);
+  writeFileSync(rec, '{bad');
+  expect(store.recoveryAdmissionUnknown?.(run)).toBe(true);
+  writeFileSync(rec, '{"token":"t","started_at":null,"owner":{"pid":1,"host":"x"}}');
+  expect(store.recoveryAdmissionUnknown?.(run)).toBe(false);
+  writeFileSync(adm, '{"token":"t2","started_at":null,"owner":{"pid":99,"host":"h1"}}');
+  expect(store.recoveryAdmissionUnknown?.(run)).toBe(true);
+  const seen: string[] = [];
+  const hook = spi.createSuperagentWorkspaceHook({
+    onAfterCreate: d => void seen.push(`c:${d}`),
+    onBeforeRemove: d => void seen.push(`r:${d}`),
+  });
+  await expect(hook.afterCreate?.(join(work, 'missing'))).rejects.toThrow('working path missing');
+  await expect(hook.beforeRemove?.('')).rejects.toThrow('working path missing');
+  await hook.afterCreate?.(work);
+  await hook.beforeRemove?.(work);
+  expect(seen).toEqual([`c:${work}`, `r:${work}`]);
+  const targets = [
+    'src/archon-entry.ts',
+    'src/coord/archon-entry.ts',
+    'src/config.ts',
+    'src/plan.ts',
+    'templates/.archon/scripts/policy-attempts.ts',
+  ];
+  for (const f of targets)
+    expect(readFileSync(join(WETAMP, f), 'utf8')).not.toContain('../../packages/');
 });

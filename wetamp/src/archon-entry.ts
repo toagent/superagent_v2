@@ -1,5 +1,5 @@
-import { installPolicyExecutor } from './policy-executor';
+import { installSuperagentSpi } from './spi';
 
-installPolicyExecutor();
+installSuperagentSpi();
 // Detached re-invocations preserve argv[1], so resume uses the same execution boundary.
-await import('../../packages/cli/src/cli');
+await import('@archon/cli/cli');

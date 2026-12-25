@@ -5,37 +5,34 @@ import { parseArgs } from 'node:util';
 import { caller, coord, repoScope, runScope, same, type Scope } from './index';
 import { getRun } from '../archon';
 import { WETAMP } from '../config';
-import { cliArgOptions } from '../../../packages/cli/src/args';
+import { cliArgOptions } from '@archon/cli/args';
 const shared = createRequire(import.meta.url)('../../hooks/coord.cjs') as {
   archonMutation: (args: string[]) => boolean;
 };
 
 async function wake(id: string): Promise<number> {
   // Reuse native cursor/CAS, provider configuration and continuation reporting; only narrow the due-run source.
-  await import('../../../packages/paths/src/strip-cwd-env-boot');
-  const { loadCliEnv } = await import('../../../packages/cli/src/load-cli-env');
+  await import('@archon/paths/strip-cwd-env-boot');
+  const { loadCliEnv } = await import('@archon/cli/load-cli-env');
   await loadCliEnv(process.cwd());
-  const { installPolicyExecutor } = await import('../policy-executor');
-  installPolicyExecutor();
+  const { applySuperagentWorkflowDeps, installSuperagentSpi } = await import('../spi');
+  installSuperagentSpi();
   const providers = await import('@archon/providers/in-process');
   providers.registerBuiltinProviders();
   providers.registerCommunityProviders();
-  const { getPluginsPath } = await import('../../../packages/paths/src');
-  const { loadProviderPlugins } =
-    await import('../../../packages/core/src/providers/load-provider-plugins');
+  const { getPluginsPath } = await import('@archon/paths');
+  const { loadProviderPlugins } = await import('@archon/core/providers/load-provider-plugins');
   for (const registration of await loadProviderPlugins(getPluginsPath()))
     providers.registerProvider(registration);
-  const { setPlatformPolicies } = await import('../../../packages/core/src/platforms/registry');
-  const { defaultPlatformPolicies } =
-    await import('../../../packages/adapters/src/platform-policies');
-  const { loadPlatformPolicies } =
-    await import('../../../packages/core/src/platforms/chat-plugins');
+  const { setPlatformPolicies } = await import('@archon/core/platforms/registry');
+  const { defaultPlatformPolicies } = await import('@archon/adapters/platform-policies');
+  const { loadPlatformPolicies } = await import('@archon/core/platforms/chat-plugins');
   setPlatformPolicies(await loadPlatformPolicies(getPluginsPath(), defaultPlatformPolicies));
-  const { createSqlWorkflowHost } = await import('../../../packages/core/src/workflows/sql-host');
-  const { createCliWorkflowDeps } = await import('../../../packages/cli/src/utils/workflow-deps');
+  const { createSqlWorkflowHost } = await import('@archon/core/workflows/sql-host');
+  const { createCliWorkflowDeps } = await import('@archon/cli/utils/workflow-deps');
   const { workflowContinuationCommand } =
-    await import('../../../packages/cli/src/commands/workflow-continuations');
-  const host = createSqlWorkflowHost(createCliWorkflowDeps()),
+    await import('@archon/cli/commands/workflow-continuations');
+  const host = createSqlWorkflowHost(applySuperagentWorkflowDeps(createCliWorkflowDeps())),
     store = host.deps.store;
   const list = store.listDueWorkflowContinuations.bind(store);
   host.deps.store = {
@@ -46,7 +43,7 @@ async function wake(id: string): Promise<number> {
   try {
     return await workflowContinuationCommand(host, 'wake', [], { json: true });
   } finally {
-    const { closeDatabase } = await import('../../../packages/core/src/db/connection');
+    const { closeDatabase } = await import('@archon/core/db/connection');
     await closeDatabase();
   }
 }

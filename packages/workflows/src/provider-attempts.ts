@@ -1,21 +1,28 @@
-// generate.ts copies this file verbatim into run directories; only node: built-ins and type imports are allowed.
+// Self-contained provider attempt ledger; only node: built-ins and type imports are allowed.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { ProviderFailureClass, TokenUsage } from '@archon/provider-contract';
 
-const dispatchProviders = ['codex', 'claude', 'agy'] as const;
-export type DispatchProvider = (typeof dispatchProviders)[number];
-const attemptProviders = [...dispatchProviders, 'gemini'] as const;
+export type DispatchProvider = string;
+
+export interface PolicyAttemptOptions {
+  allowedProviders?: readonly string[];
+  dispatchProviders?: readonly string[];
+  indexPath?: string | null;
+}
 
 /** One run has one engine owner; its provider wrapper writes before dispatch and after settlement. */
-export interface PolicyAttempt {
+export interface PolicyAttempt<
+  AttemptProvider extends string = string,
+  Dispatch extends string = DispatchProvider,
+> {
   id: string;
   node: string;
-  provider: (typeof attemptProviders)[number];
+  provider: AttemptProvider;
   model: string;
   resolved?: string;
-  rerouted_models?: string[]; // Codex tracking reservation; absent on untracked legacy attempts.
+  rerouted_models?: string[]; // Optional provider reroute tracking reservation; absent on untracked legacy attempts.
   status: 'started' | 'completed' | 'failed';
   tokens?: TokenUsage;
   failure?: ProviderFailureClass;
@@ -23,8 +30,8 @@ export interface PolicyAttempt {
   cooldown_until?: number;
   reassignment?: {
     node: string;
-    from: DispatchProvider;
-    to: DispatchProvider;
+    from: Dispatch;
+    to: Dispatch;
   } & (
     | { reason: 'vendor_failure'; failure: ProviderFailureClass }
     | { reason: 'vendor_unavailable' }
@@ -35,6 +42,8 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const amount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const matchesProvider = (value: unknown, allowed?: readonly string[]): boolean =>
+  typeof value === 'string' && value.length > 0 && (!allowed || allowed.includes(value));
 export function validAttemptTokens(tokens: unknown): boolean {
   return (
     tokens === undefined ||
@@ -47,7 +56,7 @@ export function validAttemptTokens(tokens: unknown): boolean {
         (amount(tokens.cacheWrite) && tokens.cacheWrite <= tokens.input)))
   );
 }
-function validAttempt(value: unknown): boolean {
+function validAttempt(value: unknown, options?: PolicyAttemptOptions): boolean {
   if (
     !record(value) ||
     typeof value.id !== 'string' ||
@@ -56,7 +65,7 @@ function validAttempt(value: unknown): boolean {
     !value.node ||
     typeof value.model !== 'string' ||
     !value.model ||
-    !attemptProviders.some(provider => value.provider === provider) ||
+    !matchesProvider(value.provider, options?.allowedProviders) ||
     !['started', 'completed', 'failed'].includes(String(value.status)) ||
     (value.resolved !== undefined && (typeof value.resolved !== 'string' || !value.resolved)) ||
     (value.rerouted_models !== undefined &&
@@ -73,20 +82,24 @@ function validAttempt(value: unknown): boolean {
     (reassignment === undefined ||
       (record(reassignment) &&
         typeof reassignment.node === 'string' &&
-        dispatchProviders.some(provider => reassignment.from === provider) &&
-        dispatchProviders.some(provider => reassignment.to === provider) &&
+        matchesProvider(reassignment.from, options?.dispatchProviders) &&
+        matchesProvider(reassignment.to, options?.dispatchProviders) &&
         (reassignment.reason === 'vendor_unavailable' ||
           ((reassignment.reason === undefined || reassignment.reason === 'vendor_failure') &&
             typeof reassignment.failure === 'string' &&
             reassignment.failure.length > 0))))
   );
 }
-export function readPolicyAttempts(artifacts: string): PolicyAttempt[] {
+export function readPolicyAttempts(
+  artifacts: string,
+  options?: PolicyAttemptOptions
+): PolicyAttempt[] {
   const file = attemptFile(artifacts);
   if (!existsSync(file)) return [];
   const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
   if (!Array.isArray(value)) throw new Error('policy-attempts: expected an array');
-  if (!value.every(validAttempt)) throw new Error('policy-attempts: invalid attempt record');
+  if (!value.every(item => validAttempt(item, options)))
+    throw new Error('policy-attempts: invalid attempt record');
   return value.map(attempt => {
     const typed = attempt as PolicyAttempt;
     if (record(attempt) && record(attempt.reassignment) && !attempt.reassignment.reason) {
@@ -102,19 +115,30 @@ export function readPolicyAttempts(artifacts: string): PolicyAttempt[] {
     return typed;
   });
 }
+let attemptIndexResolver: (() => string | undefined) | undefined;
+export const configureAttemptIndexPath = (resolver?: () => string | undefined): void => {
+  attemptIndexResolver = resolver;
+};
+const resolveAttemptIndexPath = (explicit?: string | null): string | undefined =>
+  explicit !== undefined
+    ? (explicit ?? undefined)
+    : attemptIndexResolver
+      ? attemptIndexResolver()
+      : (process.env.ARCHON_ATTEMPT_INDEX_DB ??
+        (process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'state.db') : undefined));
 // The generated wrapper runs in Bun, outside the workspace module tree.
 export function indexPolicyAttempts(
   artifacts: string,
   attempts: PolicyAttempt[],
   mirror?: () => void,
-  path?: string
+  path?: string | null
 ): void {
-  const home = process.env.SUPERAGENT_HOME;
-  if (!home && !path) return mirror?.();
+  const indexPath = resolveAttemptIndexPath(path);
+  if (!indexPath) return mirror?.();
   const { DatabaseSync: databaseSync } = createRequire(import.meta.url)(
     'node:sqlite'
   ) as typeof import('node:sqlite');
-  const db = new databaseSync(path ?? join(home ?? '', 'state.db'));
+  const db = new databaseSync(indexPath);
   try {
     db.exec(`PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
@@ -146,13 +170,22 @@ export function indexPolicyAttempts(
     db.close();
   }
 }
-export function writePolicyAttempts(artifacts: string, attempts: PolicyAttempt[]): void {
+export function writePolicyAttempts(
+  artifacts: string,
+  attempts: PolicyAttempt[],
+  options?: Pick<PolicyAttemptOptions, 'indexPath'>
+): void {
   const file = attemptFile(artifacts),
     tmp = `${file}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(attempts) + '\n', { flag: 'wx' });
-  indexPolicyAttempts(artifacts, attempts, () => {
-    renameSync(tmp, file);
-  });
+  indexPolicyAttempts(
+    artifacts,
+    attempts,
+    () => {
+      renameSync(tmp, file);
+    },
+    options?.indexPath
+  );
 }
 
 /** Shared observation thresholds for dispatch and the portable delivery gate. */

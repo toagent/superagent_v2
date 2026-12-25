@@ -3,8 +3,9 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
-import { WETAMP, assertSQLite, usesNeonCoder, type Console } from './config';
-import type { PolicyBudget } from '../../packages/workflows/src/provider-attempts';
+import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020';
+import { assertSQLite, usesNeonCoder, type Console } from './config';
+import type { PolicyBudget } from './spi/policy-attempts';
 import { GENERATED_OUTPUT_PATHS, type Plan as PlanInput } from './plan-types.generated';
 import planSchema from '../schemas/plan.schema.json';
 export { GENERATED_OUTPUT_PATHS };
@@ -55,21 +56,7 @@ export interface Milestone {
   review: boolean;
 }
 
-interface AjvError {
-  instancePath: string;
-  message?: string;
-}
-interface Validate {
-  (data: unknown): boolean;
-  errors?: AjvError[] | null;
-}
-type AjvCtor = new (opts: Record<string, unknown>) => { compile(schema: unknown): Validate };
-
-// ajv 复用 @archon/workflows 已有依赖（不新增包）；date-time 由下方手动校验。
-const Ajv2020 = createRequire(join(WETAMP, '..', 'packages', 'workflows', 'package.json'))(
-  'ajv/dist/2020'
-) as { default: AjvCtor };
-let validator: Validate | undefined;
+let validator: ValidateFunction | undefined;
 
 export const scratch = createRequire(import.meta.url)('../hooks/scratch.cjs') as {
   scratchRoots: () => string[];
@@ -101,11 +88,11 @@ export function validatePlan(data: unknown, roots = writeRoots()): Plan {
     typeof data.budget === 'object'
   )
     Reflect.deleteProperty(data.budget, 'enforcement');
-  validator ??= new Ajv2020.default({ allErrors: true, validateFormats: false }).compile(
+  const validate = (validator ??= new Ajv2020({ allErrors: true, validateFormats: false }).compile(
     planSchema
-  );
-  if (!validator(data)) {
-    const errs = (validator.errors ?? []).map(e => `${e.instancePath || '/'} ${e.message ?? ''}`);
+  ));
+  if (!validate(data)) {
+    const errs = (validate.errors ?? []).map(e => `${e.instancePath || '/'} ${e.message ?? ''}`);
     throw new Error(`plan invalid: ${errs.join('; ')}`);
   }
   const input = data as PlanInput;

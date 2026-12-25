@@ -15,6 +15,7 @@ import {
   budgetReason,
   type DispatchProvider,
   type PolicyAttempt,
+  type PolicyAttemptOptions,
   type PolicyBudget,
 } from './provider-attempts';
 /** These are execution constants, not a second set of operator configuration knobs. */
@@ -30,23 +31,26 @@ interface BudgetUsage {
   weighted_tokens: number;
   reserve: number;
 }
-export interface DispatchCandidate {
-  provider: DispatchProvider;
+export interface DispatchCandidate<Provider extends DispatchProvider = DispatchProvider> {
+  provider: Provider;
   model: string;
 }
 
-export interface DispatchExecution<Candidate extends DispatchCandidate> {
+export interface DispatchExecution<
+  Candidate extends DispatchCandidate,
+  AttemptProvider extends string = Candidate['provider'],
+> {
   node: string;
   candidates: Candidate[];
   artifacts: string;
   budget: PolicyBudget;
-  usage(attempts: PolicyAttempt[]): BudgetUsage;
-  provider: DispatchProvider;
+  usage(attempts: PolicyAttempt<AttemptProvider, Candidate['provider']>[]): BudgetUsage;
+  provider: Candidate['provider'];
   sendQuery: IAgentProvider['sendQuery'];
   sendQueryFor?(candidate: Candidate): IAgentProvider['sendQuery'];
   available?(candidate: Candidate): boolean;
   onSettled?(
-    attempt: PolicyAttempt,
+    attempt: PolicyAttempt<AttemptProvider, Candidate['provider']>,
     failure?: ProviderFailure
   ): Promise<ProviderWarning | undefined>;
   options(candidate: Candidate): SendQueryOptions;
@@ -54,17 +58,44 @@ export interface DispatchExecution<Candidate extends DispatchCandidate> {
   requestedModel?: string;
   requiresExactSession?: boolean;
   preserveCandidateOrder?: boolean;
+  warningPrefix?: string;
+  tracksReroutes?: (provider: DispatchProvider) => boolean;
+  attemptOptions?: PolicyAttemptOptions;
+}
+
+export interface PolicyDispatchDefaults {
+  warningPrefix: string;
+  tracksReroutes: (provider: DispatchProvider) => boolean;
+}
+const dispatchDefaults: PolicyDispatchDefaults = {
+  warningPrefix: 'superagent',
+  tracksReroutes: provider => provider === 'codex',
+};
+export function configurePolicyDispatchDefaults(overrides: Partial<PolicyDispatchDefaults>): void {
+  if (overrides.warningPrefix !== undefined)
+    dispatchDefaults.warningPrefix = overrides.warningPrefix;
+  if (overrides.tracksReroutes !== undefined)
+    dispatchDefaults.tracksReroutes = overrides.tracksReroutes;
 }
 
 /** One execution boundary consumes only typed failure classes; provider prose never selects a route. */
-export async function* executePolicy<Candidate extends DispatchCandidate>(
-  execution: DispatchExecution<Candidate>,
+export async function* executePolicy<
+  Candidate extends DispatchCandidate,
+  AttemptProvider extends string = Candidate['provider'],
+>(
+  execution: DispatchExecution<Candidate, AttemptProvider>,
   prompt: string,
   cwd: string,
   resume?: string
 ): AsyncGenerator<MessageChunk> {
+  const warnCode = (name: string): string =>
+    `${execution.warningPrefix ?? dispatchDefaults.warningPrefix}.${name}`;
+  const tracksReroutes = execution.tracksReroutes ?? dispatchDefaults.tracksReroutes;
   const now = execution.now ?? Date.now;
-  const attempts = readPolicyAttempts(execution.artifacts);
+  const attempts = readPolicyAttempts(
+    execution.artifacts,
+    execution.attemptOptions
+  ) as PolicyAttempt<AttemptProvider, Candidate['provider']>[];
   const usage: TokenUsage[] = [];
   const accounted = (
     result: ResultChunk,
@@ -122,7 +153,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     if (!isAvailable(candidate)) {
       yield {
         type: 'warning',
-        code: 'superagent.vendor_skipped',
+        code: warnCode('vendor_skipped'),
         message: JSON.stringify({
           node: execution.node,
           provider: candidate.provider,
@@ -156,23 +187,23 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     const options = execution.options(candidate);
     if (options.abortSignal?.aborted) throw new Error('policy execution aborted');
     const over = budgetObservation(true);
-    if (over) yield { type: 'warning', code: 'superagent.budget_observed', message: over };
-    const attempt: PolicyAttempt = {
+    if (over) yield { type: 'warning', code: warnCode('budget_observed'), message: over };
+    const attempt: PolicyAttempt<AttemptProvider, Candidate['provider']> = {
       id: crypto.randomUUID(),
       node: execution.node,
-      provider: candidate.provider,
+      provider: candidate.provider as AttemptProvider,
       ...(reassignment ? { reassignment } : {}),
       model: candidate.model,
       status: 'started',
       // persist tracking with the reservation, before any provider code can execute.
-      ...(candidate.provider === 'codex' ? { rerouted_models: [] } : {}),
+      ...(tracksReroutes(candidate.provider) ? { rerouted_models: [] } : {}),
     };
     attempts.push(attempt);
-    writePolicyAttempts(execution.artifacts, attempts); // Reserve even if the process dies mid-turn.
+    writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions); // Reserve even if the process dies mid-turn.
     if (reassignment) {
       yield {
         type: 'warning',
-        code: 'superagent.vendor_failover',
+        code: warnCode('vendor_failover'),
         message: JSON.stringify(reassignment),
       };
       previousProvider = candidate.provider;
@@ -180,13 +211,15 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     options.onModelRerouted = (model): void => {
       attempt.rerouted_models ??= [];
       if (model && !attempt.rerouted_models.includes(model)) attempt.rerouted_models.push(model);
-      writePolicyAttempts(execution.artifacts, attempts);
+      writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
     };
     let result: ResultChunk | undefined,
       settled = false,
       toolObserved = false;
     const turnUsage: TokenUsage[] = [];
-    const recordUsage = (): Pick<PolicyAttempt, 'provider' | 'model' | 'tokens'> | undefined => {
+    const recordUsage = ():
+      | Pick<PolicyAttempt<AttemptProvider, Candidate['provider']>, 'provider' | 'model' | 'tokens'>
+      | undefined => {
       const tokens = mergeTokenUsage(turnUsage);
       if (validAttemptTokens(tokens)) {
         attempt.tokens = tokens;
@@ -228,11 +261,11 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       attempt.status = 'failed';
       const invalidUsage = recordUsage();
       attempt.resolved = result?.resolvedModel?.id;
-      writePolicyAttempts(execution.artifacts, attempts);
+      writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
       if (invalidUsage)
         createLogger('workflow.policy-dispatch').warn(
           invalidUsage,
-          'superagent.invalid_attempt_usage'
+          warnCode('invalid_attempt_usage')
         );
       throw error; // An untyped throw cannot justify switching models.
     }
@@ -264,11 +297,11 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
         ? MODEL_FAILURE_COOLDOWN_MS[failureClass as keyof typeof MODEL_FAILURE_COOLDOWN_MS]
         : undefined;
     if (cooldown !== undefined) attempt.cooldown_until = now() + cooldown;
-    writePolicyAttempts(execution.artifacts, attempts);
+    writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
     if (invalidUsage)
       yield {
         type: 'warning',
-        code: 'superagent.invalid_attempt_usage',
+        code: warnCode('invalid_attempt_usage'),
         message: JSON.stringify(invalidUsage),
       };
     const settledWarning = await execution.onSettled?.(attempt, failure);
@@ -279,7 +312,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     if (observed)
       yield {
         type: 'warning',
-        code: 'superagent.budget_observed',
+        code: warnCode('budget_observed'),
         message: observed,
       };
     if (execution.requiresExactSession && (failure !== undefined || result.isError)) {
@@ -299,7 +332,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     last = result;
     yield {
       type: 'warning',
-      code: 'superagent.policy_fallback',
+      code: warnCode('policy_fallback'),
       message: JSON.stringify({
         node: execution.node,
         model: candidate.model,

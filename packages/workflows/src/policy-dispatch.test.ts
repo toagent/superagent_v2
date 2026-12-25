@@ -332,3 +332,22 @@ test('BYPASS_CAPACITY exhausted thresholds warn through fallback and successful 
     { input: 8, output: 2 },
   ]);
 });
+
+test('policy dispatch honors custom warningPrefix, tracksReroutes, and attemptOptions', async () => {
+  const s = setup();
+  s.execution.warningPrefix = 'custom';
+  s.execution.tracksReroutes = p => p === 'claude';
+  s.execution.attemptOptions = { allowedProviders: ['codex', 'claude'], indexPath: null };
+  const chunks = await collect(executePolicy(s.execution, 'p', '/scratch'));
+  const codes = chunks.filter(c => c.type === 'warning').map(c => c.code);
+  expect(codes).toContain('custom.policy_fallback');
+  expect(codes).toContain('custom.vendor_failover');
+  expect(readPolicyAttempts(s.artifacts).map(a => 'rerouted_models' in a)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+  expect(() => readPolicyAttempts(s.artifacts, { allowedProviders: ['codex'] })).toThrow(
+    'invalid attempt record'
+  );
+});

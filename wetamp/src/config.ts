@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
+import { parse as parseDotenv } from 'dotenv';
 import type { Pkg } from './plan';
 import { QUERY_TIMEOUT_MS } from './archon';
 import {
@@ -25,7 +26,7 @@ import {
   readClaudeHealth,
   type ClaudeHealth,
 } from './claude-health';
-import type { DispatchProvider } from '../../packages/workflows/src/provider-attempts';
+import type { DispatchProvider } from './spi/policy-attempts';
 
 export const CONSOLES = ['claude', 'codex', 'gemini'] as const;
 export type Console = (typeof CONSOLES)[number];
@@ -98,13 +99,10 @@ export function home(): { sa: string; archon: string } {
 
 /** Match Archon's env precedence without printing or applying credential values. */
 export function assertSQLite(repo: string, archonHome = process.env.ARCHON_HOME): void {
-  const { parse } = createRequire(join(WETAMP, '..', 'packages/paths/package.json'))('dotenv') as {
-    parse: (text: string) => Record<string, string>;
-  };
   let database = process.env.DATABASE_URL;
   for (const path of [archonHome && join(archonHome, '.env'), join(repo, '.archon', '.env')]) {
     if (!path || !existsSync(path)) continue;
-    const vars = parse(readFileSync(path, 'utf8'));
+    const vars = parseDotenv(readFileSync(path, 'utf8'));
     if ('DATABASE_URL' in vars) database = vars.DATABASE_URL;
   }
   if (database)

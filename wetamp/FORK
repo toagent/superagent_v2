@@ -207,7 +207,6 @@ packages/isolation/package.json
 packages/isolation/src/spi/workspace-lifecycle-hook.ts
 packages/isolation/src/spi/index.ts
 packages/core/package.json
-packages/core/package.json
 packages/core/src/workflows/sqlite-lease-store.ts
 packages/cli/package.json
 packages/cli/src/workflow-projection.ts

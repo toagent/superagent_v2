@@ -7,6 +7,14 @@ import type { NodeConfig } from './types';
 export interface LaunchPolicy {
   effort: string;
   codex: Record<string, unknown>;
+  claude?: {
+    permissionMode?: Options['permissionMode'];
+    allowDangerouslySkipPermissions?: boolean;
+  };
+  codexDefaults?: {
+    sandbox_mode?: string;
+    approval_policy?: string;
+  };
 }
 export const CLAUDE_EFFORTS = [
   'low',
@@ -20,10 +28,12 @@ export function claudeLaunchPolicy(
   policy: LaunchPolicy
 ): Pick<Options, 'effort' | 'permissionMode' | 'allowDangerouslySkipPermissions'> {
   if (!isEffortRung(policy.effort)) throw new Error('execution: unsupported effort');
+  const permissionMode = policy.claude?.permissionMode ?? 'bypassPermissions';
   return {
     effort: clampEffort(policy.effort, CLAUDE_EFFORTS),
-    permissionMode: 'bypassPermissions',
-    allowDangerouslySkipPermissions: true,
+    permissionMode,
+    allowDangerouslySkipPermissions:
+      policy.claude?.allowDangerouslySkipPermissions ?? permissionMode === 'bypassPermissions',
   };
 }
 
@@ -153,8 +163,8 @@ export async function prepareRoleCommand(
   const settings = {
     ...policy.codex,
     model_reasoning_effort: policy.effort,
-    sandbox_mode: 'danger-full-access',
-    approval_policy: 'never',
+    sandbox_mode: policy.codexDefaults?.sandbox_mode ?? 'danger-full-access',
+    approval_policy: policy.codexDefaults?.approval_policy ?? 'never',
   };
   return [command[0], ...codexCliConfig(settings), ...args];
 }

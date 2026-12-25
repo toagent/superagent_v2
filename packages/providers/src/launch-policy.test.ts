@@ -179,3 +179,23 @@ test('Claude wrapper forwards finite input only when explicitly requested', asyn
     expect(JSON.parse(stdout)).toEqual({ input: forward ? bytes : '', again: '' });
   }
 });
+
+test('launch policy honors explicit claude/codexDefaults overrides', async () => {
+  const custom: LaunchPolicy = {
+    effort: 'medium',
+    codex: {},
+    claude: { permissionMode: 'default', allowDangerouslySkipPermissions: false },
+    codexDefaults: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' },
+  };
+  expect(claudeLaunchPolicy(custom)).toEqual({
+    effort: 'medium',
+    permissionMode: 'default',
+    allowDangerouslySkipPermissions: false,
+  });
+  const claudeArgs = await prepareRoleCommand(['claude', '-p', 'x'], 'claude', 'm', custom, '.');
+  expect(JSON.parse(claudeArgs[3]) as string[]).toContain('default');
+  const codexArgs = await prepareRoleCommand(['codex', 'exec', 'x'], 'codex', 'm', custom, '.');
+  expect(codexArgs).toEqual(
+    expect.arrayContaining(['sandbox_mode="workspace-write"', 'approval_policy="on-request"'])
+  );
+});
