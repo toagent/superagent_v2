@@ -4309,6 +4309,25 @@ describe('explicit continuation (supervise-tick, archon stub)', () => {
     expect(existsSync(join(s.root, 'gen/attempts/.packages/core'))).toBe(false);
     expect(existsSync(join(s.root, 'gen/attempts/m1'))).toBe(false);
   });
+  test('scope retry with a hint re-enters the package gate instead of reusing the held node', () => {
+    const blockers = ['scope conflict'];
+    const needs = [{ cap: 'scope_decision', why: 'conflict', minimal_ask: 'choose scope' }];
+    const result = gate('coder_needs');
+    Object.assign(result.decision, { blockers, needs });
+    const s = held('code-core', { 'code-core.json': { ...result, milestone: 'm1' } });
+    appendFileSync(
+      join(s.root, 'gen/.archon/workflows/sa-sa1/sa-sa1.yaml'),
+      '  - id: package-attempt-core\n'
+    );
+    const status = JSON.parse(captured(() => main(['status', 'sa1', '--json'])).out);
+    expect(status.state).toBe('held:scope');
+    expect(
+      captured(() => main(['decide', 'sa1', 'retry', '--pkg', 'core', '--hint', 'narrow scope']))
+        .code
+    ).toBe(0);
+    expect(readFileSync(join(s.root, 'gen/hints/core.md'), 'utf8')).toBe('narrow scope\n');
+    expect(readFileSync(join(s.root, 'gen/attempts/.packages/core'), 'utf8')).toBe('1');
+  });
   test('decide stays refused when an earlier failure has no structured control artifact', () => {
     held('package-attempt-core');
     const status = JSON.parse(captured(() => main(['status', 'sa1', '--json'])).out);

@@ -4,7 +4,7 @@ import { dirname, join, normalize } from 'node:path';
 import { GENERATED_OUTPUT_PATHS, type Plan } from './plan';
 import { reasonOf } from './reasons';
 import { debtSnapshot } from './debt';
-import { invalidScopePath } from '../templates/.archon/scripts/env-precheck';
+import { acceptanceExecutable, invalidScopePath } from '../templates/.archon/scripts/env-precheck';
 
 const REPEAT_FAILURE_REASONS = new Set([
   'scope_violation',
@@ -210,6 +210,11 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
     const write = pkg.scope.write, commands = pkg.accept.map(check => check.cmd);
     const prefix = `[${pkg.id}] `;
     if (!commands[0]?.trim()) blocking.push(`${prefix}accept[0] 缺少命令`);
+    else {
+      const executable = acceptanceExecutable(repo, commands[0]);
+      if (executable !== undefined)
+        blocking.push(`${prefix}accept[0] 缺少可执行文件：${executable}`);
+    }
     for (const path of [...write, ...(pkg.scope.read_hint ?? [])].filter(path => invalidScopePath(path, repo)))
       blocking.push(`${prefix}scope 路径不合法：${path}`);
     if (!pkg.non_goals?.length) missingNonGoals.push(pkg.id);

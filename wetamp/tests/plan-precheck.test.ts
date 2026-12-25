@@ -54,6 +54,15 @@ test('empty acceptance and unsafe scope paths block plan precheck', () => {
   ]);
 });
 
+test('missing acceptance executable blocks plan precheck before provider work', () => {
+  const root = fixture();
+  const result = planPrecheck(
+    plan(root, ['wetamp/src/foo.ts'], ['bun-not-installed run check']),
+    root
+  );
+  expect(result.blocking).toContain('[core] accept[0] 缺少可执行文件：bun-not-installed');
+});
+
 test('generator inputs require registered outputs; non-engine repos are skipped', () => {
   const root = fixture(),
     subject = plan(root, ['wetamp/schemas/plan.schema.json'], ['bun run type-check']);

@@ -3993,7 +3993,7 @@ async function executeScriptNode(
         },
         scopeWait ? { kind: 'continued' } : { kind: 'started', stepName }
       );
-      await recordDerivedExecution({ logDir }, suspended);
+      await recordNodeState({ store: deps.store, logDir }, suspended);
       return serializeNodeOutput(suspended);
     }
     // See executeBashNode: a contract failure (#2453) stays outside subprocess classification.
@@ -4027,19 +4027,30 @@ async function executeScriptNode(
       'dag_node_failed'
     );
 
-    return recordNodeState(
-      { store: deps.store, logDir },
-      finishNodeExecution(
-        execution,
-        {
-          status: 'failed',
-          error: errorMsg,
-          failureKind: contractFailure ? 'output_contract' : isTimeout ? 'timeout' : 'exec_failed',
-          ...(contractFailure ? { retryable: false as const } : {}),
-        },
-        { output: { text: '' } }
-      )
+    const failed = finishNodeExecution(
+      execution,
+      {
+        status: 'failed',
+        error: errorMsg,
+        failureKind: contractFailure ? 'output_contract' : isTimeout ? 'timeout' : 'exec_failed',
+        ...(contractFailure ? { retryable: false as const } : {}),
+      },
+      { output: { text: '' } }
     );
+    if (scopeWait) {
+      const cleared = await deps.store.clearWorkflowWaitContext(workflowRun.id, scopeWait, {
+        stepName,
+        execution: failed,
+        result: {
+          status: 'satisfied',
+          waited_ms: Math.max(0, Date.now() - Date.parse(scopeWait.waitingSince)),
+        },
+      });
+      if (!cleared.cleared) throw new Error(`Script node '${node.id}' lost its scope wait cursor`);
+      await recordDerivedNodeState({ logDir }, node, cleared.nodeEvent);
+      return serializeNodeOutput(failed);
+    }
+    return recordNodeState({ store: deps.store, logDir }, failed);
   }
 
   const output = certified.output;
