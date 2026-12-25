@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'n
 import { readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { integrationLockPath, publish, sync, type PublishRun } from '../src/integration';
+import { mergirafMergeConfig } from '../src/mergiraf';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
 import { gitRepo, sh, tmp } from './helpers';
 
@@ -145,32 +146,98 @@ test('sync reports the pid holding a worktree index lock without moving it', asy
       expect(existsSync(guardedLock)).toBe(true);
     });
   }
+}, 15_000);
+
+const withEnv = <T>(patch: Record<string, string | undefined>, fn: () => T): T => {
+  const prev = Object.fromEntries(Object.keys(patch).map(k => [k, process.env[k]]));
+  const put = (e: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(e))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  };
+  put(patch);
+  try {
+    return fn();
+  } finally {
+    put(prev);
+  }
+};
+const tsSrc = (imp: string, body = '') =>
+  `import { ${imp} } from './a';\nexport class Svc {\n  keep() { return a; }\n${body}}\n`;
+const cleanEnv = { SA_DISABLE_MERGIRAF: undefined, SA_MERGIRAF_BIN: undefined };
+const seedTs = (f: ReturnType<typeof fixture>) => {
+  commit(f.target, 'mod.ts', tsSrc('a'));
+  sync(f.worktree, f.targetSpec);
+  commit(f.target, 'mod.ts', tsSrc('a, c', '  right() { return c; }\n'));
+  commit(f.worktree, 'mod.ts', tsSrc('a, b', '  left() { return b; }\n'));
+};
+
+test('sync resolves adjacent TypeScript AST edits via mergiraf without polluting target repo', () => {
+  const f = fixture();
+  seedTs(f);
+  const result = withEnv({ ...cleanEnv, SUPERAGENT_HOME: join(f.root, 'sa-home') }, () => {
+    const cfg = mergirafMergeConfig();
+    expect(cfg).toEqual(mergirafMergeConfig());
+    expect(cfg[1]).toContain(join(f.root, 'sa-home', 'cache', 'mergiraf-'));
+    return sync(f.worktree, f.targetSpec);
+  });
+  expect(result.status).toBe('merged');
+  const merged = readFileSync(join(f.worktree, 'mod.ts'), 'utf8');
+  expect(merged).toContain('left()');
+  expect(merged).toContain('right()');
+  expect(merged).not.toContain('<<<<<<<');
+  for (const dir of [f.target, f.worktree]) {
+    const attrs = sh('git rev-parse --path-format=absolute --git-path info/attributes', dir).trim();
+    expect(existsSync(join(dir, '.gitattributes')) || existsSync(attrs)).toBe(false);
+    expect(sh('git status --porcelain', dir)).toBe('');
+  }
 });
 
-test('sync returns conflicts without invoking mergiraf and leaves the worktree clean', () => {
-  const f = fixture();
-  commit(f.target, 'README.md', 'target\n');
-  commit(f.worktree, 'README.md', 'run\n');
-  const bin = join(f.root, 'bin');
-  mkdirSync(bin);
-  const solver = join(bin, 'mergiraf');
-  const marker = join(f.root, 'mergiraf-called');
-  writeFileSync(solver, `#!/bin/sh\nprintf called > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
-  const path = process.env.PATH;
-  process.env.PATH = `${bin}:${path ?? ''}`;
-  let result: ReturnType<typeof sync>;
-  try {
-    result = sync(f.worktree, f.targetSpec);
-  } finally {
-    process.env.PATH = path ?? '';
-    if (path === undefined) delete process.env.PATH;
+test('sync returns conflicts on real semantic clashes and unsupported extensions cleanly', () => {
+  for (const [file, base, left, right] of [
+    ['conflict.ts', 'export const V = 1;\n', 'export const V = 2;\n', 'export const V = 3;\n'],
+    ['README.md', '', 'target\n', 'run\n'],
+  ] as const) {
+    const f = fixture();
+    if (base) {
+      commit(f.target, file, base);
+      sync(f.worktree, f.targetSpec);
+    }
+    commit(f.target, file, left);
+    commit(f.worktree, file, right);
+    const env = { ...cleanEnv, SUPERAGENT_HOME: join(f.root, 'sa-home') };
+    const res = withEnv(env, () => sync(f.worktree, f.targetSpec));
+    expect(res).toMatchObject({ status: 'conflict', files: [file] });
+    expect(sh('git status --porcelain', f.worktree)).toBe('');
+    expect(existsSync(join(f.worktree, '.git/MERGE_HEAD'))).toBe(false);
   }
-  expect(result.status).toBe('conflict');
-  if (result.status !== 'conflict') throw new Error('expected conflict');
-  expect(result.files).toEqual(['README.md']);
-  expect(sh('git status --porcelain', f.worktree)).toBe('');
-  expect(existsSync(join(f.worktree, '.git/MERGE_HEAD'))).toBe(false);
-  expect(existsSync(marker)).toBe(false);
+});
+
+test('sync and mergirafMergeConfig fall back cleanly when disabled, missing, or broken', () => {
+  const f = fixture();
+  const [broken, stub, badHome] = ['broken', 'stub', 'file'].map(n => join(f.root, n));
+  writeFileSync(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const stubSrc = '#!/bin/sh\n[ "$1" = --version ] && echo 0.20.0 || echo "*.ts merge=mergiraf"\n';
+  writeFileSync(stub, stubSrc, { mode: 0o755 });
+  writeFileSync(badHome, 'x');
+  for (const env of [
+    { PATH: '', SA_DISABLE_MERGIRAF: '1' },
+    { PATH: process.env.PATH, SA_DISABLE_MERGIRAF: '1' },
+    { PATH: '', SA_MERGIRAF_BIN: join(f.root, 'missing') },
+    { PATH: '', SA_MERGIRAF_BIN: broken },
+    { PATH: process.env.PATH, SUPERAGENT_HOME: badHome },
+  ])
+    expect(mergirafMergeConfig(env)).toEqual([]);
+  const custom = { PATH: '', SA_MERGIRAF_BIN: stub, SUPERAGENT_HOME: join(f.root, 'sa') };
+  expect(mergirafMergeConfig(custom)[5]).toContain(stub);
+  seedTs(f);
+  withEnv({ PATH: '/usr/bin:/bin', SA_DISABLE_MERGIRAF: '1', SA_MERGIRAF_BIN: undefined }, () => {
+    expect(sync(f.worktree, f.targetSpec)).toMatchObject({ status: 'conflict', files: ['mod.ts'] });
+    expect(sh('git status --porcelain', f.worktree)).toBe('');
+    const plain = fixture();
+    commit(plain.target, 'other.txt', 'ok\n');
+    expect(sync(plain.worktree, plain.targetSpec).status).toBe('merged');
+  });
 });
 
 test('publish advances the target with CAS and writes its receipt', () => {

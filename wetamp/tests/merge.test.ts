@@ -252,3 +252,33 @@ test('20 composed 中断后重验，未通过则保持父检出只对齐远端',
   expect((await f.run({ accept: ['false'] })).exit).toBe(1);
   f.check(u, f.t0, u);
 });
+
+// prettier-ignore
+test('21 mergiraf 自动消解同文件邻接语法伪冲突，真实冲突仍拒绝并零污染', async () => {
+  const saved = { SUPERAGENT_HOME: process.env.SUPERAGENT_HOME, SA_DISABLE_MERGIRAF: process.env.SA_DISABLE_MERGIRAF, SA_MERGIRAF_BIN: process.env.SA_MERGIRAF_BIN };
+  const tsSrc = (imp: string, body = '') => `import { ${imp} } from './a';\nexport class Svc {\n  keep() { return a; }\n${body}}\n`;
+  const setupPair = (base: string, remoteText: string, taskText: string) => {
+    const f = fixture(), clone = join(f.root, 'remote-ts');
+    f.commit(f.p, 'mod.ts', base); f.git(f.p, 'push -q origin main'); f.git(f.s, 'merge --no-edit -q main');
+    f.git(f.root, `clone -q ${quote(f.remote)} ${quote(clone)}`);
+    f.git(clone, 'config user.name t && git config user.email t@l');
+    const u = f.commit(clone, 'mod.ts', remoteText); f.git(clone, 'push -q origin main');
+    return { f, u, taskHead: f.commit(f.s, 'mod.ts', taskText) };
+  };
+  try {
+    delete process.env.SA_DISABLE_MERGIRAF; delete process.env.SA_MERGIRAF_BIN;
+    const ok = setupPair(tsSrc('a'), tsSrc('a, c', '  right() { return c; }\n'), tsSrc('a, b', '  left() { return b; }\n'));
+    process.env.SUPERAGENT_HOME = join(ok.f.root, 'sa-home');
+    expect((await ok.f.run()).exit).toBe(0);
+    const merged = fs.readFileSync(join(ok.f.p, 'mod.ts'), 'utf8');
+    expect(merged).toContain('left()'); expect(merged).toContain('right()'); expect(merged).not.toContain('<<<<<<<');
+    expect(fs.existsSync(join(ok.f.p, '.gitattributes')) || fs.existsSync(ok.f.git(ok.f.p, 'rev-parse --path-format=absolute --git-path info/attributes'))).toBe(false);
+    ok.f.check(ok.f.head(ok.f.p), ok.f.head(ok.f.p), ok.u);
+    const bad = setupPair('export const V = 1;\n', 'export const V = 2;\n', 'export const V = 3;\n');
+    const r2 = await bad.f.run();
+    expect(r2.exit).toBe(3); expect(JSON.stringify(r2.value)).toContain('mod.ts');
+    bad.f.check(bad.u, bad.taskHead, bad.u);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}, 15_000);
