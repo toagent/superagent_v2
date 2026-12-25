@@ -244,12 +244,12 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
   try {
     return db.transaction(() => {
       const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('../../packages/workflows/src/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
-        'SELECT * FROM remote_agent_workflow_runs WHERE julianday(started_at) >= julianday(?) AND julianday(started_at) < julianday(?)'
+        'SELECT * FROM remote_agent_workflow_runs WHERE started_at >= ? AND started_at < ?'
       ).all(since || '0001-01-01', until);
       const excludeEvents = `AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
       const rows = db.query<Omit<import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string }, [string, string]>(
         `SELECT e.* FROM remote_agent_workflow_events e JOIN remote_agent_workflow_runs r
-         ON r.id = e.workflow_run_id WHERE julianday(r.started_at) >= julianday(?) AND julianday(r.started_at) < julianday(?)
+         ON r.id = e.workflow_run_id WHERE r.started_at >= ? AND r.started_at < ?
          ${excludeEvents}
          ORDER BY e.workflow_run_id, e.event_order, e.created_at, e.rowid`
       ).all(since || '0001-01-01', until);
