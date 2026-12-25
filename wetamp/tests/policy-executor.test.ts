@@ -8,7 +8,7 @@ import type {
   MessageChunk,
   ResultChunk,
   SendQueryOptions,
-} from '../../packages/providers/src/types';
+} from '@archon/provider-contract';
 import { codexDescriptor } from '@archon/providers';
 import {
   executePolicy,

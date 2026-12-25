@@ -125,7 +125,7 @@ function hashInputs(root: string, paths: string[], seed = ''): string {
 /** Hash generation-time snapshots; execution-time reads through WETAMP do not require adopt. */
 // prettier-ignore
 export const engineHash = (root = WETAMP, policyHash = snapshotPolicy(loadTiers(join(root, 'tiers.json'))).hash): string => hashInputs(root, [
-  '../packages/workflows/src/provider-attempts.ts',
+  'src/spi/policy-attempts.ts',
   'templates/.archon', 'src/generate.ts', 'src/reasons.ts', 'src/config.ts', 'src/claude-health.ts', 'src/plan.ts',
   ...GENERATED_ENGINE_SCRIPTS.map(script => `scripts/${script}`),
   'schemas/output.schema.json', 'templates/brief.md', 'tiers.json',
@@ -1904,7 +1904,7 @@ export function generate(
     copyOwnerWritable(join(engineWetamp, 'scripts', script), join(dir, '.archon/scripts', script));
   // Freeze the engine-owned receipt reader into portable generated workflows.
   copyOwnerWritable(
-    join(engineWetamp, '../packages/workflows/src/provider-attempts.ts'),
+    join(engineWetamp, 'src/spi/policy-attempts.ts'),
     join(dir, '.archon/scripts/policy-attempts.ts')
   );
   writeFileSync(join(dir, '.archon/scripts/reasons.json'), JSON.stringify(REASONS, null, 2) + '\n');

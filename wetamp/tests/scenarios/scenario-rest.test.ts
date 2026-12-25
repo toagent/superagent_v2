@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { hostname } from 'node:os';
 import { fixturePlan, gitRepo, sh, tmp, trackTestChild } from '../helpers';
-import { resetDatabase } from '../../../packages/core/src/db/connection';
-import { failWorkflowRun, getWorkflowRun } from '../../../packages/core/src/db/workflows';
+import { resetDatabase } from '@archon/core/db/connection';
+import { failWorkflowRun, getWorkflowRun } from '@archon/core/db/workflows';
 import {
   artifactsOf,
   classifyRun,
@@ -21,14 +21,14 @@ import {
   ledgerPath,
   main,
 } from '../../src/cli';
-import { createWorkflowStore } from '../../../packages/core/src/workflows/store-adapter';
+import { createWorkflowStore } from '@archon/core/workflows/store-adapter';
 import * as archonModule from '../../src/archon';
 import * as coordModule from '../../src/coord';
 import { integrationLockPath } from '../../src/integration';
 import { generate } from '../../src/generate';
 import type { Plan } from '../../src/plan';
-import { descriptor } from '../../../packages/provider-contract/src/fixtures/test-provider/main';
 import {
+  descriptor,
   expectOutcome,
   expectPublishedGate,
   restore,

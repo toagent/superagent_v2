@@ -15,7 +15,7 @@ import {
 } from '../src/land';
 import { coord, repoScope, runScope, type Identity, type RunRef } from '../src/coord';
 import { classifyRun, decisionQuestion, holdOf, type Ledger } from '../src/cli';
-import { inputEnvVars, type ShellInputContext } from '../../packages/workflows/src/dag-executor';
+import { inputEnvVars, type ShellInputContext } from '@archon/workflows/dag-executor';
 import { fixtureEnv, gitRepo, tmp } from './helpers';
 
 test('1.0.0 gate hash bindings remain readable by publish', () => {
@@ -39,6 +39,14 @@ test('1.0.0 gate hash bindings remain readable by publish', () => {
   );
   expect(gateHashes('1', env)).toEqual(['legacy-sha', 'carried-sha']);
   expect(gateHashes('2', env)).toEqual([]);
+});
+
+test('gateHashes accepts single loop_group terminal hashes without mixing resync', () => {
+  expect(gateHashes('2', { INPUTS_GATE_SHA256: 'g2' })).toEqual(['g2']);
+  expect(gateHashes('resync1', { INPUTS_RESYNC_GATE_SHA256: 'r1' })).toEqual(['r1']);
+  expect(gateHashes('resync1', { INPUTS_GATE_SHA256: 'g2' })).toEqual([]);
+  expect(gateHashes('1', { INPUTS_RESYNC_GATE_SHA256: 'r1' })).toEqual([]);
+  expect(gateHashes('1', { INPUTS_GATE_1_SHA256: 'g1', INPUTS_GATE_SHA256: 'g1' })).toEqual(['g1']);
 });
 
 // prettier-ignore

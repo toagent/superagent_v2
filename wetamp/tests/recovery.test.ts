@@ -788,8 +788,8 @@ test('real Archon CAS/new-owner barrier fences two complete recover CLI processe
     gen
   );
   const driver = join(root, 'archon-driver.ts');
-  const dbSource = join(WETAMP, '../packages/core/src/db/workflows.ts');
-  const cliSource = join(WETAMP, '../packages/cli/src/cli.ts');
+  const dbSource = Bun.resolveSync('@archon/core/db/workflows', import.meta.dir);
+  const cliSource = Bun.resolveSync('@archon/cli/cli', import.meta.dir);
   writeFileSync(
     driver,
     `import {spyOn} from 'bun:test';

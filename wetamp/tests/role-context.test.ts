@@ -10,8 +10,8 @@ import { contextPack, prepareContext, roleContext } from '../templates/.archon/s
 import {
   buildExecNodeEnvironment,
   EXEC_NODE_ENVIRONMENT_NAMES,
-} from '../../packages/workflows/src/exec-environment';
-import { newNodeInvocation, startNodeExecution } from '../../packages/workflows/src/node-execution';
+} from '@archon/workflows/exec-environment';
+import { newNodeInvocation, startNodeExecution } from '@archon/workflows/node-execution';
 import { NODE_CONTRACT_ENV } from '../templates/.archon/scripts/sa-check';
 import { alreadySandboxed, gitRepo, fixtureEnv, sh, tmp } from './helpers';
 
@@ -100,7 +100,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   plan.packages[1].scope.write = ['src/client/view.ts', 'docs/guide.md'];
   cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
   cpSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+    join(WETAMP, 'src/spi/policy-attempts.ts'),
     join(gen, '.archon/scripts/policy-attempts.ts')
   );
   writeFileSync(join(gen, '.archon/scripts/reasons.json'), '[]');
@@ -380,10 +380,7 @@ test('native Archon scripts share context identity without shell startup or .env
     workflows = join(gen, '.archon/workflows/native-context');
   mkdirSync(workflows, { recursive: true });
   cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
-  cpSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
-    join(scripts, 'policy-attempts.ts')
-  );
+  cpSync(join(WETAMP, 'src/spi/policy-attempts.ts'), join(scripts, 'policy-attempts.ts'));
   const plan = JSON.parse(
     readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
   ) as Plan;

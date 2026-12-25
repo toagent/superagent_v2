@@ -254,11 +254,6 @@ describe('B1-POLICY frozen routing', () => {
     for (const script of GENERATED_ENGINE_SCRIPTS)
       copyFileSync(join(WETAMP, 'scripts', script), join(root, 'scripts', script));
     writeFileSync(join(root, 'tiers.json'), JSON.stringify(fixtureTiers()));
-    mkdirSync(join(root, '../packages/workflows/src'), { recursive: true });
-    copyFileSync(
-      join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
-      join(root, '../packages/workflows/src/provider-attempts.ts')
-    );
     const before = engineHash(root);
     writeFileSync(join(root, 'tiers.json'), JSON.stringify(tiers));
     expect(engineHash(root)).not.toBe(before);
@@ -529,6 +524,6 @@ test('superagent lease store, workspace hook, and entry files enforce fences and
     'src/plan.ts',
     'templates/.archon/scripts/policy-attempts.ts',
   ];
-  for (const f of targets)
-    expect(readFileSync(join(WETAMP, f), 'utf8')).not.toContain('../../packages/');
+  const forbidden = ['..', '..', 'packages', ''].join('/');
+  for (const f of targets) expect(readFileSync(join(WETAMP, f), 'utf8')).not.toContain(forbidden);
 });

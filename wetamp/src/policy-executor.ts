@@ -1,15 +1,15 @@
-import { Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import type {
-  IAgentProvider,
-  MessageChunk,
-  ResultChunk,
-  SendQueryOptions,
-} from '../../packages/providers/src/types';
-import { buildProviderSubprocessEnv } from '../../packages/provider-contract/src';
-import { isEffortRung } from '../../packages/provider-contract/src/effort';
+import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
+import {
+  buildProviderSubprocessEnv,
+  isEffortRung,
+  type IAgentProvider,
+  type MessageChunk,
+  type ResultChunk,
+  type SendQueryOptions,
+} from '@archon/provider-contract';
 import {
   getRegistration,
   InvalidProviderRunConfigError,
@@ -40,7 +40,12 @@ import {
   budgetUsage,
   effectiveRisk,
 } from '../templates/.archon/scripts/sa-check';
-import { readPolicyAttempts } from '../templates/.archon/scripts/policy-attempts';
+import {
+  readPolicyAttempts,
+  SUPERAGENT_ATTEMPT_PROVIDERS,
+  SUPERAGENT_DISPATCH_PROVIDERS,
+  superagentAttemptIndexPath,
+} from './spi/policy-attempts';
 import { geminiCapabilities, reviewWithGemini, type GeminiReview } from './gemini-review';
 import { settledRoleResult } from './gemini-role';
 import { validateStructuredOutput } from '@archon/workflows/structured-output';
@@ -85,6 +90,11 @@ export async function* executePolicy(
       ...execution,
       budget: execution.budget,
       usage: attempts => budgetUsage(execution.events(), execution.floor, attempts),
+      attemptOptions: execution.attemptOptions ?? {
+        allowedProviders: SUPERAGENT_ATTEMPT_PROVIDERS,
+        dispatchProviders: SUPERAGENT_DISPATCH_PROVIDERS,
+        indexPath: superagentAttemptIndexPath(),
+      },
     },
     prompt,
     cwd,
@@ -113,7 +123,7 @@ function runtimeExecution(
   const table = readExecutionTable(join(dir, 'execution.json'), plan, tiers);
   const archonHome = process.env.ARCHON_HOME;
   if (!archonHome) throw new Error('policy: ARCHON_HOME missing');
-  const db = new Database(join(archonHome, 'archon.db'), { readonly: true });
+  const db = openSqliteLeaseDatabase(archonHome);
   let run: RunRow, events: Events;
   let route: ReturnType<typeof executionForNode>, resync: boolean;
   let authors: string[] = [];

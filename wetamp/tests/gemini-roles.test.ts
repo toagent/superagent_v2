@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ClaudeProvider, CodexProvider } from '@archon/providers/in-process';
 import { getRegistration, parseProviderRunModel } from '@archon/providers';
-import { loadWorkflowRunConfigFile } from '../../packages/core/src/config/run-config';
+import { loadWorkflowRunConfigFile } from '@archon/core/config/run-config';
 import { buildWorkflow, generate } from '../src/generate';
 import * as archon from '../src/archon';
 import { loadTiers, snapshotPolicy } from '../src/config';
@@ -159,7 +159,7 @@ test('plan draft CLI returns one JSON receipt when native fallback logs', async 
   expect(Bun.spawnSync(['git', 'init', '-q', repo]).exitCode).toBe(0);
   writeFileSync(brief, '规划回执测试');
   const plan = planFor(repo), preload = join(dir, 'native-fixture.ts');
-  const providers = join(import.meta.dir, '../../packages/providers/src');
+  const providers = dirname(Bun.resolveSync('@archon/providers', import.meta.dir));
   const sdk = JSON.stringify(Bun.resolveSync('@anthropic-ai/claude-agent-sdk', providers));
   writeFileSync(preload, `
     import { AppServerConnection } from ${JSON.stringify(join(providers, 'codex/app-server.ts'))};

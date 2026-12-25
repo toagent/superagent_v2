@@ -86,7 +86,9 @@ let subprocessOutputModule: Promise<typeof import('@archon/workflows/subprocess-
 // prettier-ignore
 const subprocessOutput = async (): Promise<typeof import('@archon/workflows/subprocess-output')> => {
   if (subprocessOutputModule) return subprocessOutputModule;
-  const path = [resolve(import.meta.dir, '../../../../packages/workflows/src/subprocess-output.ts'), process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'engine/current/packages/workflows/src/subprocess-output.ts') : '', (() => { try { return resolve(dirname(dirname(realpathSync(join(dirname(env('PLAN')), 'archon')))), '../packages/workflows/src/subprocess-output.ts'); } catch { return ''; } })()].find(candidate => candidate && existsSync(candidate));
+  const bases = [import.meta.dir, process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'engine/current/wetamp') : '', (() => { try { return dirname(dirname(realpathSync(join(dirname(env('PLAN')), 'archon')))); } catch { return ''; } })()].filter(Boolean);
+  let path = '';
+  for (const base of bases) { try { path = Bun.resolveSync('@archon/workflows/subprocess-output', base); break; } catch { /* Try next engine root. */ } }
   if (!path) throw new Error('engine subprocess-output.ts unavailable');
   subprocessOutputModule = import(pathToFileURL(path).href) as Promise<typeof import('@archon/workflows/subprocess-output')>;
   return subprocessOutputModule;
@@ -2782,7 +2784,7 @@ interface RunEvent {
     attempt?: { id?: string };
     timing?: { durationMs?: number };
     structured_output?: { attempt?: string };
-    event?: import('../../../../packages/provider-contract/src/events').ProviderEvent;
+    event?: import('@archon/provider-contract').ProviderEvent;
     hook_event?: string;
     exit_code?: number;
     binding?: Binding;

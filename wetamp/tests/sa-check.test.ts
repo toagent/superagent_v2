@@ -101,7 +101,7 @@ import {
   writePolicyAttempts,
 } from '../templates/.archon/scripts/policy-attempts';
 import { executePolicy } from '@archon/workflows/policy-dispatch';
-import Ajv2020 from '../../packages/workflows/node_modules/ajv/dist/2020';
+import Ajv2020 from 'ajv/dist/2020';
 
 test.each(['relative', 'absolute'])(
   'ENV_PRECHECK tracked hooks resolve %s paths and only require declared hooks',
@@ -2129,7 +2129,7 @@ function auxiliaryFixture(
   // Runtime sibling import of sa-check.ts; type-only imports are erased and need no copy.
   writeFileSync(
     join(root, 'policy-attempts.ts'),
-    readFileSync(join(import.meta.dir, '../../packages/workflows/src/provider-attempts.ts'))
+    readFileSync(join(import.meta.dir, '../src/spi/policy-attempts.ts'))
   );
   if (hook) sh(`git config core.hooksPath '${join(repo, '.git/hooks')}'`, repo);
   if (hook)
@@ -2555,7 +2555,7 @@ describe('sa-check script', () => {
     const portable = join(root, 'installed');
     cpSync(join(import.meta.dir, '../templates/.archon/scripts'), portable, { recursive: true });
     cpSync(
-      join(import.meta.dir, '../../packages/workflows/src/provider-attempts.ts'),
+      join(import.meta.dir, '../src/spi/policy-attempts.ts'),
       join(portable, 'policy-attempts.ts')
     );
     const accept = () =>
@@ -4607,7 +4607,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
         '--no-env-file',
         '-e',
         `import { stripCwdEnv } from ${JSON.stringify(
-          join(import.meta.dir, '../../packages/paths/src/strip-cwd-env.ts')
+          Bun.resolveSync('@archon/paths/strip-cwd-env', import.meta.dir)
         )}; stripCwdEnv(${JSON.stringify(root)}); console.log(JSON.stringify(process.env));`,
       ],
       { env: claudeEnv, stdout: 'pipe', stderr: 'pipe' }
@@ -4710,7 +4710,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const scripts = join(root, 'scripts');
     cpSync(join(import.meta.dir, '../templates/.archon/scripts'), scripts, { recursive: true });
     cpSync(
-      join(import.meta.dir, '../../packages/workflows/src/provider-attempts.ts'),
+      join(import.meta.dir, '../src/spi/policy-attempts.ts'),
       join(scripts, 'policy-attempts.ts')
     );
     const legacy = join(scripts, 'sa-check.ts');
@@ -4740,7 +4740,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const scripts = join(root, 'scripts');
     cpSync(join(import.meta.dir, '../templates/.archon/scripts'), scripts, { recursive: true });
     cpSync(
-      join(import.meta.dir, '../../packages/workflows/src/provider-attempts.ts'),
+      join(import.meta.dir, '../src/spi/policy-attempts.ts'),
       join(scripts, 'policy-attempts.ts')
     );
     const legacy = join(scripts, 'sa-check.ts');

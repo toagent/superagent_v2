@@ -257,10 +257,16 @@ const nextCounter = (name: string): number => {
   return next;
 };
 
-export const gateHashes = (round: string, env: NodeJS.ProcessEnv = process.env): string[] =>
+const roundGateHashes = (round: string, env: NodeJS.ProcessEnv = process.env): string[] =>
   [false, true]
     .map(carried => env[gateHashInput(round, carried).env])
     .filter((value): value is string => Boolean(value));
+
+export const gateHashes = (round: string, env: NodeJS.ProcessEnv = process.env): string[] => {
+  const single =
+    env[round.startsWith('resync') ? 'INPUTS_RESYNC_GATE_SHA256' : 'INPUTS_GATE_SHA256'];
+  return [...new Set([...roundGateHashes(round, env), ...(single ? [single] : [])])];
+};
 
 // prettier-ignore
 const integrationSync = (): void => { reclaimAdmission(process.env.INPUTS_RUN ?? '', () => {
@@ -284,21 +290,7 @@ const integrationSync = (): void => { reclaimAdmission(process.env.INPUTS_RUN ??
 
 const lastGate = (milestone: string): Record<string, unknown> => {
   const artifacts = process.env.ARTIFACTS_DIR ?? '';
-  const record = (file: string): Record<string, unknown> | undefined => {
-    const round = /-r(\d+|resync\d+)\.json$/.exec(file)?.[1];
-    if (!round) throw new Error(`integration: invalid gate evidence name ${file}`);
-    const expected = gateHashes(round);
-    if (!expected.length) return undefined;
-    const path = join(artifacts, file),
-      bytes = readFileSync(path),
-      actual = createHash('sha256').update(bytes).digest('hex');
-    if (!expected.includes(actual)) throw new Error(`integration: gate evidence mismatch ${file}`);
-    const value: unknown = JSON.parse(bytes.toString('utf8'));
-    if (value === null || typeof value !== 'object' || Array.isArray(value))
-      throw new Error(`integration: invalid evidence ${path}`);
-    return value as Record<string, unknown>;
-  };
-  const selected = readdirSync(artifacts)
+  const files = readdirSync(artifacts)
     .filter(name => new RegExp(`^gate-${milestone}-r(?:\\d+|resync\\d+)\\.json$`).test(name))
     .sort((a, b) => {
       const rank = (name: string): number =>
@@ -306,8 +298,29 @@ const lastGate = (milestone: string): Record<string, unknown> => {
           ? 1_000_000 + Number(/rresync(\d+)/.exec(name)?.[1])
           : Number(/r(\d+)/.exec(name)?.[1]);
       return rank(a) - rank(b);
-    })
-    .map(file => ({ file, value: record(file) }))
+    });
+  const record = (file: string, isLastInGroup: boolean): Record<string, unknown> | undefined => {
+    const round = /-r(\d+|resync\d+)\.json$/.exec(file)?.[1];
+    if (!round) throw new Error(`integration: invalid gate evidence name ${file}`);
+    const specific = roundGateHashes(round);
+    const expected = gateHashes(round);
+    if (!expected.length) return undefined;
+    const path = join(artifacts, file),
+      bytes = readFileSync(path),
+      actual = createHash('sha256').update(bytes).digest('hex');
+    if (!expected.includes(actual)) {
+      if (!specific.length && !isLastInGroup) return undefined;
+      throw new Error(`integration: gate evidence mismatch ${file}`);
+    }
+    const value: unknown = JSON.parse(bytes.toString('utf8'));
+    if (value === null || typeof value !== 'object' || Array.isArray(value))
+      throw new Error(`integration: invalid evidence ${path}`);
+    return value as Record<string, unknown>;
+  };
+  const lastNormal = files.filter(f => !f.includes('-rresync')).at(-1);
+  const lastResync = files.filter(f => f.includes('-rresync')).at(-1);
+  const selected = files
+    .map(file => ({ file, value: record(file, file === lastNormal || file === lastResync) }))
     .filter(
       (entry): entry is { file: string; value: Record<string, unknown> } =>
         entry.value?.verdict === 'pass'

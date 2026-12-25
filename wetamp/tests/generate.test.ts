@@ -53,25 +53,25 @@ import {
   executionTable,
 } from '../src/execution';
 import { attemptPath } from '../templates/.archon/scripts/sa-check';
-import { evaluateCondition } from '../../packages/workflows/src/condition-evaluator';
+import { evaluateCondition } from '@archon/workflows/condition-evaluator';
 import {
   inputEnvVars,
   resolveNodeBindings,
   substituteNodeOutputRefs,
   type ShellInputContext,
-} from '../../packages/workflows/src/dag-executor';
+} from '@archon/workflows/dag-executor';
 import {
   collectLoopGroupSinkWarnings,
   parseWorkflow,
   validateDagStructure,
-} from '../../packages/workflows/src/loader';
-import { dagNodeSchema, type DagNode } from '../../packages/workflows/src/schemas';
-import { isInlineScript } from '../../packages/workflows/src/executor-shared';
+} from '@archon/workflows/loader';
+import { dagNodeSchema, type DagNode } from '@archon/workflows/schemas/dag-node';
+import { isInlineScript } from '@archon/workflows/executor-shared';
 import type { CoderOutput } from '../src/contract';
 import { REASONS } from '../src/reasons';
 import reasonMirror from '../templates/.archon/scripts/reasons.json';
 import { integrationLockTimeout, integrationNodeTimeout } from '../src/integration';
-import { loadWorkflowRunConfigFile } from '../../packages/core/src/config/run-config';
+import { loadWorkflowRunConfigFile } from '@archon/core/config/run-config';
 import { installPolicyExecutor } from '../src/policy-executor';
 
 const MAX_ROUNDS = reviewRoundLimit(snapshotPolicy(loadTiers()));
@@ -148,7 +148,7 @@ test('CONTEXT_PACK runtime code/repair/fix read fresh bounded source through sta
   };
   fs.cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
   fs.copyFileSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+    join(WETAMP, 'src/spi/policy-attempts.ts'),
     join(gen, '.archon/scripts/policy-attempts.ts')
   );
   fs.writeFileSync(join(gen, 'plan.json'), JSON.stringify(p));
@@ -646,7 +646,7 @@ test('completed review context replay keeps stale refs fail-closed only for unfi
     counter = join(gen, 'attempt');
   fs.cpSync(join(WETAMP, 'templates/.archon'), join(artifacts, '.archon'), { recursive: true });
   fs.copyFileSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+    join(WETAMP, 'src/spi/policy-attempts.ts'),
     join(artifacts, '.archon/scripts/policy-attempts.ts')
   );
   fs.writeFileSync(counter, '0');
@@ -923,11 +923,6 @@ test('SHIFT_LEFT_ACCEPT HF3 fingerprint is stable and changes with template byte
   for (const path of ['templates', 'src', 'schemas', 'bin', 'scripts'])
     fs.cpSync(join(WETAMP, path), join(root, path), { recursive: true });
   fs.copyFileSync(join(WETAMP, 'tiers.json'), join(root, 'tiers.json'));
-  fs.mkdirSync(join(root, '../packages/workflows/src'), { recursive: true });
-  fs.copyFileSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
-    join(root, '../packages/workflows/src/provider-attempts.ts')
-  );
   const hash = engineHash(root);
   expect(engineHash(root)).toBe(hash);
   const script = join(root, 'templates/.archon/scripts/sa-check.ts');
@@ -980,11 +975,6 @@ test('EV reflection and memory views are read live; lesson data is outside both 
   for (const path of ['templates', 'src', 'schemas', 'scripts'])
     fs.cpSync(join(WETAMP, path), join(root, path), { recursive: true });
   fs.copyFileSync(join(WETAMP, 'tiers.json'), join(root, 'tiers.json'));
-  fs.mkdirSync(join(root, '../packages/workflows/src'), { recursive: true });
-  fs.copyFileSync(
-    join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
-    join(root, '../packages/workflows/src/provider-attempts.ts')
-  );
   const workflow = engineHash(root),
     resident = residentHash(root);
   for (const path of ['src/memory-reflect.ts', 'src/web/memory.ts']) {
@@ -1310,7 +1300,7 @@ describe('buildWorkflow', () => {
     const gen = tmp();
     fs.cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
     fs.copyFileSync(
-      join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+      join(WETAMP, 'src/spi/policy-attempts.ts'),
       join(gen, '.archon/scripts/policy-attempts.ts')
     );
     const repo = gitRepo(tmp());
@@ -1427,7 +1417,7 @@ describe('buildWorkflow', () => {
     }
   });
   test('ACCT: short acceptance keeps the Archon subprocess default floor', () => {
-    const source = readFileSync(join(WETAMP, '../packages/workflows/src/dag-executor.ts'), 'utf8');
+    const source = readFileSync(Bun.resolveSync('@archon/workflows/dag-executor', WETAMP), 'utf8');
     const ms = Number(
       source.match(/const SUBPROCESS_DEFAULT_TIMEOUT = ([\d_]+);/)?.[1]?.replaceAll('_', '')
     );
@@ -1519,7 +1509,7 @@ describe('buildWorkflow', () => {
       recursive: true,
     });
     fs.copyFileSync(
-      join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+      join(WETAMP, 'src/spi/policy-attempts.ts'),
       join(source, '.archon/scripts/policy-attempts.ts')
     );
     const base = sh('git rev-parse HEAD', repo).trim();
@@ -1920,7 +1910,7 @@ describe('buildWorkflow', () => {
       const gen = gitRepo(tmp());
       fs.cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
       fs.copyFileSync(
-        join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+        join(WETAMP, 'src/spi/policy-attempts.ts'),
         join(gen, '.archon/scripts/policy-attempts.ts')
       );
       fs.mkdirSync(join(gen, 'attempts'));
@@ -2295,7 +2285,7 @@ describe('renderBrief', () => {
     });
     fs.cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
     fs.copyFileSync(
-      join(WETAMP, '../packages/workflows/src/provider-attempts.ts'),
+      join(WETAMP, 'src/spi/policy-attempts.ts'),
       join(gen, '.archon/scripts/policy-attempts.ts')
     );
     fs.writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
@@ -2447,7 +2437,7 @@ test(
       [join(source, 'templates/.archon/scripts/fixture.ts'), 'script'],
       [join(source, 'scripts/browser-slot.sh'), '#!/bin/sh'],
       [join(source, 'scripts/heavy-slot.sh'), '#!/bin/sh'],
-      [join(snapshot, 'packages/workflows/src/provider-attempts.ts'), 'export {};'],
+      [join(source, 'src/spi/policy-attempts.ts'), 'export {};'],
       [join(source, 'capabilities.json'), '[]'],
     ] as const;
     for (const [path, content] of sources) {

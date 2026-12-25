@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readPolicyAttempts, writePolicyAttempts } from '@archon/workflows/provider-attempts';
+import { readPolicyAttempts, writePolicyAttempts } from '../src/spi/policy-attempts';
 import { importState } from '../src/state-import';
 import { DecisionStore } from '../src/decisions';
 import { listStateAsks } from '../src/state-db';

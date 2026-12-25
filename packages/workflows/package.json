@@ -59,7 +59,9 @@
     "./provider-attempts": "./src/provider-attempts.ts",
     "./utils/duration": "./src/utils/duration.ts",
     "./workflow-source": "./src/workflow-source.ts",
-    "./exec-environment": "./src/exec-environment.ts"
+    "./exec-environment": "./src/exec-environment.ts",
+    "./condition-evaluator": "./src/condition-evaluator.ts",
+    "./executor-shared": "./src/executor-shared.ts"
   },
   "scripts": {
     "test": "bun run ../../scripts/package-tests.ts",

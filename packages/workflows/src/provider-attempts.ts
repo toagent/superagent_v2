@@ -124,8 +124,7 @@ const resolveAttemptIndexPath = (explicit?: string | null): string | undefined =
     ? (explicit ?? undefined)
     : attemptIndexResolver
       ? attemptIndexResolver()
-      : (process.env.ARCHON_ATTEMPT_INDEX_DB ??
-        (process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'state.db') : undefined));
+      : process.env.ARCHON_ATTEMPT_INDEX_DB;
 // The generated wrapper runs in Bun, outside the workspace module tree.
 export function indexPolicyAttempts(
   artifacts: string,

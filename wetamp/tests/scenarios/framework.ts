@@ -1,16 +1,9 @@
 import { expect, spyOn } from 'bun:test';
-import type {
-  IAgentProvider,
-  ProviderRegistry,
-  SendQueryOptions,
-} from '../../../packages/provider-contract/src';
+import type { IAgentProvider, ProviderRegistry, SendQueryOptions } from '@archon/provider-contract';
+import type { ProviderPluginDescriptor } from '@archon/provider-contract/plugin';
 import type { IWorkflowPlatform, WorkflowConfig, WorkflowDeps } from '@archon/workflows/deps';
 import type { IWorkflowStore } from '@archon/workflows/store';
 import { executeTestDagWorkflow, makeTestResolvedWorkflow } from '@archon/workflows/test-utils';
-import {
-  descriptor,
-  createProvider,
-} from '../../../packages/provider-contract/src/fixtures/test-provider/main';
 import {
   cpSync,
   existsSync,
@@ -23,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { fixturePlan, gitRepo, sh, tmp, trackTestChild } from '../helpers';
 import { engineHash, generate, type Continuation } from '../../src/generate';
@@ -33,11 +26,23 @@ import * as coordination from '../../src/coord';
 import * as archonModule from '../../src/archon';
 import type { Plan } from '../../src/plan';
 import { untilStatus } from '../../src/contract';
-import { liveSourceRoots } from '../../../packages/workflows/src/workflow-source';
-import { createWorkflowStore } from '../../../packages/core/src/workflows/store-adapter';
-import { resetDatabase } from '../../../packages/core/src/db/connection';
-import { cancelWorkflowRun, failWorkflowRun } from '../../../packages/core/src/db/workflows';
-import { createCodebase } from '../../../packages/core/src/db/codebases';
+import { liveSourceRoots } from '@archon/workflows/workflow-source';
+import { createWorkflowStore } from '@archon/core/workflows/store-adapter';
+import { resetDatabase } from '@archon/core/db/connection';
+import { cancelWorkflowRun, failWorkflowRun } from '@archon/core/db/workflows';
+import { createCodebase } from '@archon/core/db/codebases';
+
+const testProvider = (await import(
+  join(
+    dirname(Bun.resolveSync('@archon/provider-contract', import.meta.dir)),
+    'fixtures/test-provider/main.ts'
+  )
+)) as {
+  descriptor: ProviderPluginDescriptor;
+  createProvider: () => IAgentProvider;
+};
+export const { descriptor } = testProvider;
+const { createProvider } = testProvider;
 
 // prettier-ignore
 export type ScenarioId = 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6' | 'S7' | 'S8' | 'S9' | 'S10' | 'S12' | 'S13' | 'S14a' | 'S14b' | 'S14c' | 'S15' | 'S16' | 'S17' | 'S18' | 'S19' | 'S20' | 'S21';

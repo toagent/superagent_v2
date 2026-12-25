@@ -19,8 +19,8 @@ import {
   scenario,
 } from './framework';
 import { gitRepo, sh, tmp, trackTestChild } from '../helpers';
-import { createWorkflowStore } from '../../../packages/core/src/workflows/store-adapter';
-import { resetDatabase } from '../../../packages/core/src/db/connection';
+import { createWorkflowStore } from '@archon/core/workflows/store-adapter';
+import { resetDatabase } from '@archon/core/db/connection';
 import * as coordination from '../../src/coord';
 
 const SHIM = join(import.meta.dir, '../../bin/superagent-shim');
