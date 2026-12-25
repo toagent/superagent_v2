@@ -22,7 +22,7 @@ audit count 不一致时拒绝，现有 publication 保持不变。
 `project:<realpath plan.repo>`，domain 是 engineering。query 使用完整 goal 与 requirements；
 超过上限时明确 unavailable，不截断后猜语义。
 
-controller 校验 schema、checksum、fingerprint、新鲜度、scope、shareable 与 expiry。每包选择
+controller 校验 schema、checksum、fingerprint、新鲜度、scope、shareable 与 expiry。
 每包最多 5 条、12,000 字节，选择结果冻结到 `gen/learning.json`。
 编码、修复与评审 manifest 消费同一选择。经验是 data-only：适用条件、排除条件、期限和证据
 不能授予工具、权限或原则。publication 后续变化不重写在途 run。
@@ -41,12 +41,13 @@ project scope 和已有 claim；不能替换证据中的作者、模型或事实
 候选自报。重试身份不明确时拒绝。propose 与 evaluate 产出的 prepared 仅表示待审；晋升仍需
 可信控制面的独立证据与评审。
 
-`maintenance-tick` 继续收集 episode、更新 priors 和 fold-index，并处理引擎事故 handoff。
-逐 episode 反思已从定时维护移除。`maintenance.json` 的常规任务为 memory、gc、scratch。
-scratch 回收同时检查引擎主目录内的新根和系统临时目录内的旧根，仅回收 owner 已退出且没有非终态 plan 引用的会话目录。
-
 保留 `memory-reflect` workflow 及其回执。有效操作写入候选。空输出或无有效操作只记
 `rejected`，反思失败终态记 `degraded`。回执仍记录 episode 和用量。
+
+## 维护与 A/B 裁决
+
+`maintenance-tick` 收集 episode、更新 priors 和 fold-index，并处理引擎事故 handoff。
+常规任务为 memory、gc、[scratch](04-hooks-and-nesting.md#原生输入-hooks)，逐条反思由显式触发。
 带 `curated_at` 的项目及任务类型经验按 Wilson 95% 区间上界排序。匹配同一 run 的包
 用 run ID 哈希统一分配 20% 对照。将军 Markdown 每条经验正文最多 600 字节。
 终态采集按包核对已执行编码节点的 Markdown 与曝光回执，采用 `verify` 的首次验收结果。
@@ -56,6 +57,6 @@ scratch 回收同时检查引擎主目录内的新根和系统临时目录内的
 
 ## 完整性与恢复
 
-fingerprint 漂移时拒绝消费，不通过修改 fingerprint 或 assessment 恢复资格。需要重建时先保存
-可审计数据，再由 controller 建独立数据库，使用仍可核验的原始证据重新 evaluate、评审和
-promote。缺原证据的条目只保留为历史数据。verify 证明结构完整性和当前资格，不重新证明事实。
+fingerprint 漂移时拒绝消费，先保存审计数据，再由 controller 在独立库重建。
+用可核验原件重新 evaluate、评审和 promote。缺证据的条目仅留作历史。
+verify 证明结构完整性和当前资格，不重新证明事实。
