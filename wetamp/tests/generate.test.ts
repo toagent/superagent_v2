@@ -665,7 +665,7 @@ test('completed review context replay keeps stale refs fail-closed only for unfi
     })
   );
   fs.writeFileSync(
-    join(artifacts, 'review-m1-r1.context.json'),
+    join(artifacts, 'review-m1.context.json'),
     JSON.stringify({ path: frozen, attempt: 0 })
   );
   const node: N = {
@@ -677,7 +677,10 @@ test('completed review context replay keeps stale refs fail-closed only for unfi
     join(artifacts, 'gate-m1.json'),
     JSON.stringify({ reviewed_head: reviewedHead, verdict: 'pass' })
   );
+  expect(runAttempt(node, repo, artifacts).exitCode).toBe(0);
+  fs.writeFileSync(counter, '1');
   expect(runAttempt(node, repo, artifacts).exitCode).toBe(1);
+  fs.writeFileSync(counter, '0');
   sh('git -c user.name=t -c user.email=t@l commit --allow-empty -qm drift', repo);
   expect(runAttempt(node, repo, artifacts).exitCode).toBe(1);
 });
@@ -1098,7 +1101,7 @@ describe('buildWorkflow', () => {
       expect(nodes.find(n => n.id === 'review-loop-m1')?.depends_on).toEqual([
         'sync-review-m1-ready',
       ]);
-      expect(first?.depends_on).toEqual(['fix-m1']);
+      expect(first?.depends_on).toEqual(['fix-m1', 'handoff-m1']);
       expect(first?.with?.acceptance_evidence).toBe(`$ARTIFACTS_DIR/settle-${last}.json`);
       expect(first?.with?.prev).toBe('$LOOP_PREV.diff-m1.output.diff_hash');
     }
@@ -1231,12 +1234,12 @@ describe('buildWorkflow', () => {
     );
     expect(() => assertGeneratedWorkflow(workflow as Record<string, unknown>, false)).not.toThrow();
     const nodes = allNodesOf(workflow);
-    expect(nodes.find(n => n.id === 'handoff-m1')?.when).toBe(
-      "$LOOP_PREV.gate-m1.output.verdict == 'fix'"
+    expect(nodes.find(n => n.id === 'handoff-m1')?.with?.previous_verdict).toBe(
+      '$LOOP_PREV.gate-m1.output.verdict'
     );
     expect(nodes.find(n => n.id === 'fix-m1')).toMatchObject({
       depends_on: ['handoff-m1'],
-      when: "$LOOP_PREV.gate-m1.output.verdict == 'fix'",
+      when: "$handoff-m1.output.run_fix == 'true'",
     });
   });
   test('engine-stale adoption rejects checkpoint when reviewed_head or contract hash drifts', () => {
@@ -1759,8 +1762,11 @@ describe('buildWorkflow', () => {
     ).not.toContain('INPUTS_FAIL_CONFLICT=1');
     const resync = deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-review-m1')!;
     expect(resync.loop_group?.max_iterations).toBe(RESYNC_MAX_ROUNDS);
-    expect(resync.when).toBe("$resync-m1-ready.output.status == 'resolved'");
+    expect(resync.when).toBe(
+      "$resync-m1-ready.output.status == 'resolved' || $resync-m1-ready.output.status == 'merged'"
+    );
     expect(resync.loop_group?.nodes.map(n => n.id)).toEqual([
+      'handoff-resync-m1',
       'fix-resync-m1',
       'diff-resync-m1',
       'review-resync-m1',
@@ -2036,12 +2042,18 @@ describe('buildWorkflow', () => {
     expect(n('review-loop-m1')?.loop_group?.max_iterations).toBe(MAX_ROUNDS);
     const body = n('review-loop-m1')!.loop_group!.nodes;
     const find = (id: string) => body.find(node => node.id === id)!;
-    expect(find('fix-m1').when).toBe("$LOOP_PREV.gate-m1.output.verdict == 'fix'");
-    expect(find('handoff-m1').when).toBe(find('fix-m1').when);
-    expect(find('diff-m1').depends_on).toEqual(['fix-m1']);
+    expect(find('fix-m1').when).toBe("$handoff-m1.output.run_fix == 'true'");
+    const forward = structuredClone(build(false));
+    const first = allNodesOf(forward).find(node => node.id === 'diff-m1')!;
+    first.with!.delta_base = '$gate-m1.output.reviewed_head';
+    expect(() => assertGeneratedWorkflow(forward as Record<string, unknown>, false)).toThrow(
+      'diff-m1: non-upstream output reference gate-m1'
+    );
+    expect(find('diff-m1').with?.persisted_fix).toBe('$handoff-m1.output.persisted_fix');
+    expect(find('diff-m1').depends_on).toEqual(['fix-m1', 'handoff-m1']);
     expect(find('gate-m1')).toMatchObject({
       depends_on: ['diff-m1', 'review-m1'],
-      trigger_rule: 'all_done',
+      trigger_rule: 'none_failed_min_one_success',
       with: {
         C1: '$diff-m1.output.artifact_path',
         C1_SHA256: { from: '$diff-m1.output.artifact_sha256', if_skipped: '' },
@@ -2893,9 +2905,7 @@ test('role efficiency ignores declarations unless review_reason or the diff requ
       'sa-fix',
       'sa-review-delta',
     ]);
-    expect(nodes.find(n => n.id === 'fix-m1')?.when).toBe(
-      "$LOOP_PREV.gate-m1.output.verdict == 'fix'"
-    );
+    expect(nodes.find(n => n.id === 'fix-m1')?.when).toBe("$handoff-m1.output.run_fix == 'true'");
     expect(nodes.find(n => n.id === 'verify-core')?.with?.kind).toBe('accept');
     expect(nodes.find(n => n.id === 'settle-core')?.with?.kind).toBe('settle');
     expect(nodes.find(n => n.id === 'settle-core')?.with?.first).toEqual({

@@ -118,6 +118,8 @@ function runtimeExecution(
   const node = options.nodeConfig?.nodeId;
   if (!node) throw new Error('policy: node id missing');
   const gemini = provider === 'gemini';
+  let startedEvent: Events[number] | undefined;
+  let dynamic = false;
   let contract = executionContract(node);
   const tiers: Tiers = { tiers: {}, policy, routing: policy.routing };
   const table = readExecutionTable(join(dir, 'execution.json'), plan, tiers);
@@ -144,7 +146,7 @@ function runtimeExecution(
         .all(id)
         .map(e => ({ ...e, data: JSON.parse(e.data) as Events[number]['data'] }));
     events = readEvents(run.id);
-    const started = [...events]
+    startedEvent = [...events]
       .reverse()
       .find(
         e =>
@@ -152,27 +154,20 @@ function runtimeExecution(
           (e.step_name === node || e.step_name?.endsWith(`.${node}`))
       );
     const loopRound = (
-      started?.data as { invocation?: { loopPath?: { iteration?: unknown }[] } } | undefined
+      startedEvent?.data as { invocation?: { loopPath?: { iteration?: unknown }[] } } | undefined
     )?.invocation?.loopPath?.at(-1)?.iteration;
-    if (
+    const qualified = startedEvent?.step_name ?? node;
+    dynamic =
       typeof loopRound === 'number' &&
       Number.isInteger(loopRound) &&
       loopRound > 0 &&
-      /^(?:review|fix)(?:-resync)?-[^-]+$/.test(node)
-    )
-      contract = executionContract(node, loopRound);
-    // Keep frozen legacy aliases. A regular milestone named resync-* can also share
-    // a local id with a current integration node, whose engine start is qualified.
-    if (contract !== node && Object.hasOwn(table, node)) {
-      const exact = table[node];
-      if (
-        !node.endsWith(`-${exact.milestone}-r${String(exact.round)}`) ||
-        !started?.step_name?.startsWith('integrate-')
-      ) {
-        contract = node;
-      }
-    }
-    resync = contract !== node;
+      /^(review|fix)-/.test(node) &&
+      (qualified.includes('review-loop-') ||
+        qualified.includes('resync-review-') ||
+        !/-r\d+$/.test(node));
+    if (dynamic) contract = executionContract(node, Number(loopRound));
+    else if (Object.hasOwn(table, node) && !qualified.startsWith('integrate-')) contract = node;
+    resync = dynamic ? qualified.includes('resync-review-') : contract !== node;
     route = executionForNode(table, contract, tiers);
     if (
       gemini &&
@@ -206,12 +201,7 @@ function runtimeExecution(
     db.close();
   }
   // The engine has already announced this node; its dispatch reservation is written below.
-  let started = events.length - 1;
-  while (
-    started >= 0 &&
-    !(events[started].event_type === 'node_started' && events[started].step_name === node)
-  )
-    started--;
+  const started = startedEvent ? events.indexOf(startedEvent) : -1;
   if (started >= 0) events.splice(started, 1);
   const artifacts = join(run.output_root, 'artifacts', 'runs', run.id);
   if (route.role === 'review' || route.round > 1) {
@@ -219,7 +209,7 @@ function runtimeExecution(
     const prefix = resync ? 'diff-resync' : 'diff';
     const evidence = Array.from({ length: rounds }, (_, i) => {
       const tag =
-        resync && i === 0
+        resync && !dynamic && i === 0
           ? `final-accept-${route.milestone}`
           : `${prefix}-${route.milestone}-r${String(i + 1)}`;
       return JSON.parse(readFileSync(join(artifacts, `${tag}.json`), 'utf8')) as { risk?: string };

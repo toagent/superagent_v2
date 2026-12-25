@@ -137,7 +137,11 @@ function landReconciled(run: RunView, node: string): boolean {
 export const unknownEffects = (run: RunView): string[] =>
   engineUnknownEffects(run).filter(node =>
     authoredNodeId(node).startsWith('review-loop-')
-      ? false
+      ? !run.nodes?.some(
+          n =>
+            n.nodeId === `${node}.fix-${node.slice('review-loop-'.length)}` &&
+            n.state === 'completed'
+        )
       : authoredNodeId(node).startsWith('publish-')
         ? !publishRecoverable(run)
         : node.startsWith('deliver')

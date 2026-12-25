@@ -622,7 +622,7 @@ test('S4: two detached runs sharing one target each publish exactly once', async
           SCENARIO_SUFFIX: suffix,
           GIT_AUTHOR_DATE: suffix === 'a' ? '2000-01-01T00:00:00Z' : '2000-01-01T00:00:01Z',
           SCENARIO_RESULT: output,
-          SCENARIO_BLOCK_AFTER_COMPLETED_NODE: 'integrate-m1.final-accept-m1',
+          SCENARIO_BLOCK_AFTER_COMPLETED_NODE: 'integrate-m1.diff-resync-m1-r1',
           SCENARIO_BLOCK_MARKER: marker,
           SCENARIO_BLOCK_RELEASE: release,
           ...(holdPublish
@@ -793,7 +793,7 @@ test.each([
         terminal: 'completed',
         counts: {
           'integrate-m1.resolve-resync-m1': 1,
-          'integrate-m1.final-accept-m1': id === 'S18' ? 2 : 1,
+          'integrate-m1.diff-resync-m1-r1': id === 'S18' ? 2 : 1,
           'integrate-m1.review-resync-m1-r1': id === 'S18' ? 2 : 0,
           'integrate-m1.fix-resync-m1-r2': reviews > 1 ? 1 : 0,
           'integrate-m1.diff-resync-m1-r2': reviews > 1 ? 1 : 0,
@@ -829,7 +829,7 @@ test('S20: failed post-resync acceptance enters fix and then publishes', async (
     expectOutcome(f, result, {
       terminal: 'completed',
       counts: {
-        'integrate-m1.final-accept-m1': 1,
+        'integrate-m1.diff-resync-m1-r1': 1,
         'integrate-m1.fix-resync-m1-r2': 1,
         'integrate-m1.diff-resync-m1-r2': 1,
         'integrate-m1.publish-m1': 1,
@@ -878,7 +878,7 @@ test('S6/S13: acceptance regression and stale coordination ownership block publi
           result.events.some(
             event =>
               event.event_type === 'node_failed' &&
-              event.step_name === 'integrate-m1.final-accept-m1'
+              matchesStep(event, 'integrate-m1.diff-resync-m1-r1')
           )
         ).toBeTrue();
     } finally {
@@ -912,7 +912,7 @@ test('S8: changing diff evidence between review and gate fails closed', async ()
     });
     expect(
       result.events.some(
-        event => event.event_type === 'node_failed' && event.step_name === 'gate-m1-r1'
+        event => event.event_type === 'node_failed' && matchesStep(event, 'gate-m1-r1')
       )
     ).toBeTrue();
   } finally {
@@ -1051,7 +1051,7 @@ test('S10: resume after m1 publishes and m2 advances HEAD', async () => {
       'integrate-m2.publish-m2': 1,
     }))
       expect(
-        result.events.filter(e => e.event_type === 'node_completed' && e.step_name === step),
+        result.events.filter(e => e.event_type === 'node_completed' && matchesStep(e, step)),
         step
       ).toHaveLength(count);
   });
@@ -1099,7 +1099,7 @@ test('S14a: kill after durable fix completion, tick recovery, and publish withou
     expectOutcome(f, result, {
       terminal: 'completed',
       counts: {
-        'fix-m1-r2': 2,
+        'fix-m1-r2': 1,
         'review-m1-r2': 1,
         'gate-m1-r2': 1,
         'integrate-m1.publish-m1': 1,
@@ -1129,7 +1129,7 @@ test('S14b: killing a real executor during fix holds effects_unknown without rep
             { n: number },
             [string, string]
           >("select count(*) as n from remote_agent_workflow_events where workflow_run_id = ? and event_type = 'node_completed' and step_name = ?")
-          .get(state.runId, 'fix-m1-r2')?.n
+          .get(state.runId, 'review-loop-m1.fix-m1')?.n
       ).toBe(0);
     } finally {
       db.close();

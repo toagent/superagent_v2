@@ -173,7 +173,7 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
     getCapabilities: () => ({ ...base.getCapabilities(), sessionFork: true }),
     async *sendQuery(prompt: string, cwd: string, _resume?: string, options?: SendQueryOptions) {
       const local = options?.nodeConfig?.nodeId ?? '';
-      const id = /^(review|fix)-m1$/.test(local)
+      const id = /^(review|fix)-(?:resync-)?m1$/.test(local)
         ? `${local}-r${String((f.agentCalls?.[local] ?? 0) + (local.startsWith('fix-') ? 2 : 1))}`
         : local;
       if (id !== local) (f.agentCalls ??= {})[local] = (f.agentCalls?.[local] ?? 0) + 1;
@@ -500,6 +500,14 @@ export async function runInProcess(
       sh(`git merge --ff-only '${f.targetAdvanceAfterInitialSync}'`, f.target);
     }
     if (
+      f.spec.id === 'S10' &&
+      event.event_type === 'node_completed' &&
+      matchesStep(event, 'gate-m1-r2')
+    ) {
+      writeFileSync(join(f.target, 'm1-advance.txt'), 'new target\n');
+      sh('git add m1-advance.txt && git commit -qm advance-before-m1-delivery', f.target);
+    }
+    if (
       event.event_type === 'node_completed' &&
       matchesStep(event, 'gate-m1-r1') &&
       ['S18', 'S19', 'S20', 'S21'].includes(f.spec.id)
@@ -510,7 +518,7 @@ export async function runInProcess(
     }
     if (
       event.event_type === 'node_completed' &&
-      event.step_name === 'integrate-m1.gate-m1-rresync2' &&
+      matchesStep(event, 'integrate-m1.gate-m1-rresync2') &&
       f.spec.id === 'S18' &&
       !f.targetAdvancedAfterResync
     ) {
@@ -1074,7 +1082,18 @@ export function matchesStep(
   event: { event_type: string; step_name?: string | null; data?: Record<string, unknown> },
   node: string
 ): boolean {
-  const match = /^(gate|review|diff|fix)-(m\d+)-r(\d+)$/.exec(node);
+  const resync =
+    /^integrate-(m\d+)\.(gate|review|diff|fix)(?:-resync)?-m\d+-r(?:resync)?(\d+)$/.exec(node);
+  const iteration = (
+    event.data?.invocation as { loopPath?: { iteration: number }[] } | undefined
+  )?.loopPath?.at(-1)?.iteration;
+  if (resync)
+    return (
+      event.step_name ===
+        `integrate-${resync[1]}.resync-review-${resync[1]}.${resync[2]}-resync-${resync[1]}` &&
+      iteration === Number(resync[3])
+    );
+  const match = /^(gate|review-context|review|diff|fix)-(m\d+)-r(\d+)$/.exec(node);
   if (!match) return event.step_name === node;
   const invocation = event.data?.invocation as { loopPath?: { iteration: number }[] } | undefined;
   return (

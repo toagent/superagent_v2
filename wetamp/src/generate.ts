@@ -650,9 +650,7 @@ export function buildWorkflow(
         id: syncReady,
         depends_on: [syncId, ...(delivery && !fake ? [resolveDecision] : [])],
         trigger_rule: 'none_failed_min_one_success',
-        script: syncReadyScript(
-          `if (status === 'merged' && existsSync(process.env.ARTIFACTS_DIR + '/gate-${m.id}-rresync1.json')) status = 'resolved';`
-        ),
+        script: syncReadyScript(),
         runtime: 'bun',
         with: {
           target_tip: ref.required(syncHandle, 'target_tip'),
@@ -667,16 +665,45 @@ export function buildWorkflow(
     const resyncDiff = `diff-resync-${m.id}`;
     const resyncReview = `review-resync-${m.id}`;
     const resyncGate = `gate-resync-${m.id}`;
-    const resyncDiffHandle = output<AcceptOutput & { artifact_path: string }>(resyncDiff);
+    const resyncDiffHandle = output<
+      AcceptOutput & {
+        artifact_path: string;
+        round: number;
+        context_file: string;
+        prior_ledger: string;
+      }
+    >(resyncDiff);
     const resyncAcceptOutputFormat = {
       ...acceptOutputFormat,
       properties: {
         ...(acceptOutputFormat as { properties: Record<string, unknown> }).properties,
+        round: { type: 'integer' },
+        context_file: { type: 'string' },
+        prior_ledger: { type: 'string' },
+        review_eligible: { type: 'boolean' },
         artifact_path: { type: 'string' },
       },
     };
     const resyncReviewHandle = conditionalOutput<ReviewerOutput>(resyncReview);
+    const resyncHandoff = `handoff-resync-${m.id}`;
+    const resyncFixing = `$LOOP_PREV.${resyncGate}.output.verdict == 'fix'`;
     const resyncNodes: Node[] = [
+      ...(!fake
+        ? [
+            {
+              id: resyncHandoff,
+              when: resyncFixing,
+              ...attemptInputs(attemptPath(gen, resyncReview), '', '', '', {
+                context_node: resyncFix,
+                context_packages: m.packages.map(p => p.id),
+                handoff: '1',
+                work_keys: delivery ? ['resolution'] : [],
+                ...(delivery ? { work_resolution: ref.optionalValue(resolveHandle, null) } : {}),
+                previous_fix: `$LOOP_PREV.${resyncFix}.output`,
+              }),
+            },
+          ]
+        : []),
       {
         id: resyncFix,
         ...(fake
@@ -686,9 +713,10 @@ export function buildWorkflow(
               retry: { on_error: 'transient' },
               model: '@sa-coder',
               ...execution(resyncFix),
+              depends_on: [resyncHandoff],
               with: {
-                prior_work: `$LOOP_PREV.${resyncGate}.output.next_handoff`,
-                context_node: `$LOOP_PREV.${resyncGate}.output.next_context_pack`,
+                prior_work: `$${resyncHandoff}.output.handoff`,
+                context_node: resyncHandoff,
                 milestone: m.id,
                 round: `$LOOP_PREV.${resyncGate}.output.next_round`,
                 ledger: `$LOOP_PREV.${resyncGate}.output.ledger_file`,
@@ -697,7 +725,7 @@ export function buildWorkflow(
                 hints: join(gen, 'hints'),
               },
             }),
-        when: `$LOOP_PREV.${resyncGate}.output.verdict == 'fix'`,
+        when: resyncFixing,
         output_format: coderOutputFormat,
       },
       check(
@@ -711,7 +739,8 @@ export function buildWorkflow(
           sync_generation: ref.required(readyHandle, 'generation'),
           explicit_review: explicitReview ? '1' : '0',
           acceptance_evidence: `$ARTIFACTS_DIR/accepted-${m.id}.json`,
-          context_node: executionContract(resyncReview),
+          context_node: resyncReview,
+          context_ledger: `$LOOP_PREV.${resyncGate}.output.ledger_file`,
           context_pointer: resyncReview,
           context_counter: attemptPath(gen, resyncReview),
           tag: resyncDiff,
@@ -719,7 +748,8 @@ export function buildWorkflow(
           delta_base: ref.value(output<string>(resyncBase)),
           terminal: 'unless_resolved',
           sync_status: ref.required(readyHandle, 'status'),
-          ...(delivery && !fake ? { coder: ref.optionalValue(resolveHandle, '') } : {}),
+          coder: ref.optionalValue(conditionalOutput<CoderOutput | ''>(resyncFix), ''),
+          ...(delivery && !fake ? { resolution: ref.optionalValue(resolveHandle, '') } : {}),
         },
         {
           trigger_rule: 'all_done',
@@ -729,7 +759,7 @@ export function buildWorkflow(
       ),
       {
         id: resyncReview,
-        when: `$${resyncDiff}.output.disposition == 'advance' && $${resyncDiff}.output.review_required == 'true'`,
+        when: `$${resyncDiff}.output.review_eligible == 'true'`,
         ...(fake
           ? { bash: fakeLoopReview(`gate-${m.id}-rresync1`) }
           : {
@@ -740,13 +770,13 @@ export function buildWorkflow(
               with: {
                 milestone: m.id,
                 risk: ref.optional(resyncDiffHandle, 'risk', ''),
-                round: 1,
-                context: `$ARTIFACTS_DIR/${resyncReview}.context.json`,
+                round: ref.required(resyncDiffHandle, 'round'),
+                context: ref.required(resyncDiffHandle, 'context_file'),
                 briefs: m.packages.map(brief).join(' '),
                 accept_log: ref.optional(resyncDiffHandle, 'log', ''),
                 diff: ref.optional(resyncDiffHandle, 'delta', ''),
                 full_diff: ref.optional(resyncDiffHandle, 'patch', ''),
-                ledger: '',
+                ledger: ref.optional(resyncDiffHandle, 'prior_ledger', ''),
               },
             }),
         depends_on: [resyncDiff],
@@ -758,6 +788,7 @@ export function buildWorkflow(
         {
           kind: 'gate',
           review: explicitReview ? '1' : ref.optional(resyncDiffHandle, 'review_required', false),
+          round: ref.required(resyncDiffHandle, 'round'),
           review_node: resyncReview,
           R1: ref.optionalValue(resyncReviewHandle, null),
           C1: ref.required(resyncDiffHandle, 'artifact_path'),
@@ -773,13 +804,13 @@ export function buildWorkflow(
           ...ledger,
         },
         {
-          trigger_rule: 'all_done',
+          trigger_rule: 'none_failed_min_one_success',
         }
       ),
     ];
     integrationNodes.push({
       id: resyncGroup,
-      when: `$${syncReady}.output.status == 'resolved'`,
+      when: `$${syncReady}.output.status == 'resolved' || $${syncReady}.output.status == 'merged'`,
       depends_on: [syncReady],
       loop_group: {
         max_iterations: resyncMaxRounds,
@@ -813,9 +844,23 @@ export function buildWorkflow(
                   'artifact_sha256',
                   ''
                 ),
+                resync_round: ref.optional(
+                  conditionalOutput<{ rounds: number }>(resyncGroup),
+                  'rounds',
+                  0
+                ),
                 target_tip: ref.required(readyHandle, 'target_tip'),
                 review_explicit: explicitReview ? '1' : '0',
-                ...(explicitReview ? {} : {}),
+                review_outer: ref.optional(
+                  conditionalOutput<{ review_required: boolean }>(`review-loop-${m.id}`),
+                  'review_required',
+                  false
+                ),
+                review_resync: ref.optional(
+                  conditionalOutput<{ review_required: boolean }>(resyncGroup),
+                  'review_required',
+                  false
+                ),
               },
             }
           : {
@@ -1187,6 +1232,7 @@ export function buildWorkflow(
       loopNodes.push({
         id: handoff,
         ...attemptInputs(attemptPath(gen, m.id), '', '', '', {
+          ...ledger,
           context_node: loopFix,
           context_packages: m.packages.map(p => p.id),
           handoff: '1',
@@ -1206,9 +1252,9 @@ export function buildWorkflow(
               ],
             ])
           ),
+          previous_verdict: `$LOOP_PREV.${loopGate}.output.verdict`,
           previous_fix: `$LOOP_PREV.${loopFix}.output`,
         }),
-        when: fixing,
       });
     }
     loopNodes.push({
@@ -1234,13 +1280,13 @@ export function buildWorkflow(
               hints: join(gen, 'hints'),
             },
           }),
-      when: fixing,
+      when: fake ? fixing : `$${handoff}.output.run_fix == 'true'`,
       output_format: coderOutputFormat,
     });
     loopNodes.push(
       check(
         loopDiff,
-        [loopFix],
+        fake ? [loopFix] : [loopFix, handoff],
         {
           kind: 'accept',
           suspend_scope: '1',
@@ -1264,13 +1310,22 @@ export function buildWorkflow(
               }
             : {}),
           explicit_review: m.review ? '1' : '0',
+          coder: ref.optionalValue(conditionalOutput<CoderOutput | ''>(loopFix), ''),
+          ...(!fake
+            ? {
+                persisted_fix: `$${handoff}.output.persisted_fix`,
+                replay: `$${handoff}.output.replay`,
+              }
+            : {}),
+          delta_base: `$LOOP_PREV.${loopGate}.output.reviewed_head`,
+          context_ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
           prev: `$LOOP_PREV.${loopDiff}.output.diff_hash`,
           reviewed_diff_hash: `$LOOP_PREV.${loopGate}.output.reviewed_diff_hash`,
           acceptance_evidence: `$ARTIFACTS_DIR/${acceptancePrev}.json`,
           ...ledger,
         },
         {
-          trigger_rule: 'all_done',
+          trigger_rule: fake ? 'all_done' : 'none_failed_min_one_success',
           output_format: dynamicAcceptOutputFormat,
           ...acceptTimeout(m.packages, plan),
         }
@@ -1324,6 +1379,7 @@ export function buildWorkflow(
           ...(checkpoint
             ? { checkpoint_file: join(gen, 'review-checkpoints', `${m.id}.json`) }
             : {}),
+          ...(!fake ? { replay: `$${handoff}.output.replay` } : {}),
           review_node: loopReview,
           round: ref.required(loopDiffHandle, 'round'),
           R1: ref.optionalValue(conditionalOutput<ReviewerOutput>(loopReview), null),
@@ -1340,7 +1396,7 @@ export function buildWorkflow(
           ...ledger,
           next: last ? undefined : '1',
         },
-        { trigger_rule: 'all_done' }
+        { trigger_rule: 'none_failed_min_one_success' }
       )
     );
     nodes.push({
@@ -1390,14 +1446,6 @@ export function buildWorkflow(
 }
 
 export function assertGeneratedWorkflow(definition: Node, background = true): void {
-  const defined = new Set<string>();
-  const collect = (nodes: Node[]): void => {
-    for (const node of nodes) {
-      defined.add(String(node.id));
-      collect((node.loop_group as { nodes?: Node[] } | undefined)?.nodes ?? []);
-    }
-  };
-  collect(definition.nodes as Node[]);
   const assertReferenceClosure = (nodes: Node[], enclosing = new Set<string>()): void => {
     const byId = new Map(nodes.map(node => [String(node.id), node]));
     for (const node of nodes) {
@@ -1414,7 +1462,7 @@ export function assertGeneratedWorkflow(definition: Node, background = true): vo
         const source = typeof value === 'string' ? value : JSON.stringify(value);
         for (const match of source.matchAll(/\$([A-Za-z0-9_-]+)\.output(?:\.|\b)/g)) {
           const id = match[1];
-          if (id !== 'LOOP_PREV' && id !== 'INPUTS' && !upstream.has(id) && !defined.has(id))
+          if (id !== 'LOOP_PREV' && id !== 'INPUTS' && !upstream.has(id))
             throw new Error(`${String(node.id)}: non-upstream output reference ${id}`);
           const dependency = byId.get(id);
           if (
@@ -1435,7 +1483,7 @@ export function assertGeneratedWorkflow(definition: Node, background = true): vo
         }
       }
       const group = node.loop_group as { nodes?: Node[] } | undefined;
-      assertReferenceClosure(group?.nodes ?? [], new Set([...enclosing, ...byId.keys()]));
+      assertReferenceClosure(group?.nodes ?? [], upstream);
     }
   };
   const visit = (nodes: Node[]): void => {

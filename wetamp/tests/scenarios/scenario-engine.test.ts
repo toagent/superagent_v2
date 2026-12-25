@@ -1,3 +1,4 @@
+import { matchesStep } from './framework';
 import { expect, test } from 'bun:test';
 import {
   chmodSync,
@@ -150,8 +151,8 @@ exec "$S12_REAL_ARCHON" "$@"
     expect(runs.map(run => run?.status)).toEqual(['completed', 'completed', 'completed']);
     for (const run of runs) {
       const resumedEvents = (await store.listWorkflowEvents(run!.id)).slice(eventBaselines.get(run!.id));
-      expect(resumedEvents.filter(event => event.event_type === 'node_completed' && event.step_name === 'fix-m1-r2')).toHaveLength(0);
-      expect(resumedEvents.some(event => event.event_type === 'node_completed' && event.step_name === 'gate-m1-r2')).toBeTrue();
+      expect(resumedEvents.filter(event => event.event_type === 'node_completed' && matchesStep(event, 'fix-m1-r2'))).toHaveLength(0);
+      expect(resumedEvents.some(event => event.event_type === 'node_completed' && matchesStep(event, 'gate-m1-r2'))).toBeTrue();
       expect(resumedEvents.some(event => event.event_type === 'node_completed' && event.step_name === 'integrate-m1.publish-m1')).toBeTrue();
     }
     expect(runIds.map(id => JSON.parse(readFileSync(join(home, 'runs', `${id}.json`), 'utf8')).engine_snapshot)).toEqual([aPath, aPath, aPath]);

@@ -623,6 +623,16 @@ test('author evidence carries every canonical fix round from adopted runs', () =
 });
 
 test('P3 missing provider and node receipts reserve spend instead of counting zero', () => {
+  const starts = [
+    'review-loop-m1',
+    'review-loop-m1.handoff-m1',
+    'review-loop-m1.diff-m1',
+    'review-loop-m1.gate-m1',
+    'review-loop-m1.review-context-m1',
+    'review-loop-m1.review-m1',
+    'integrate-m1.resync-review-m1.fix-resync-m1',
+  ].map(step_name => ({ event_type: 'node_started', step_name }));
+  expect(budgetUsage(starts, 20)).toMatchObject({ launches: 2, weighted_tokens: 40 });
   expect(budgetUsage([{ event_type: 'node_started', step_name: 'code-core' }], 20)).toMatchObject({
     launches: 1,
     weighted_tokens: 20,
@@ -5445,6 +5455,8 @@ test.each([
   ];
   const permissions = permissionEvidence(events, ['a'], 'm1', MAX_ROUNDS);
   const high = category !== null && category !== 'diagnostic';
+  const qualified = events.map(event => ({ ...event, step_name: 'review-loop-m1.fix-m1' }));
+  expect(permissionEvidence(qualified, ['a'], 'm1', MAX_ROUNDS)).toHaveLength(high ? 1 : 0);
   expect(permissions.length).toBe(high ? 1 : 0);
   expect(disposition('{}', true, undefined, permissions, undefined, MAX_ROUNDS).disposition).toBe(
     high ? 'fail' : 'advance'

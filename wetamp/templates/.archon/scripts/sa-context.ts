@@ -23,6 +23,7 @@ import {
   type Accept,
   type Ledger,
   loopIteration,
+  persistedFix,
 } from './sa-check';
 
 /** Content-addressed evidence never changes when an attempt reuses its tag. */
@@ -47,6 +48,7 @@ export function roleContext(input: {
   deltaBase?: string;
   scopeBase?: string;
   acceptance?: Accept;
+  resync?: boolean;
   patch?: string;
   delta?: string;
   environment: string;
@@ -65,7 +67,10 @@ export function roleContext(input: {
   const packages = plan.packages.filter(p => execution.packages.includes(p.id));
   const incremental = execution.role === 'review' && execution.round > 1;
   const prior = read(
-    join(artifacts, `gate-${execution.milestone}-r${String(execution.round - 1)}.ledger.json`)
+    join(
+      artifacts,
+      `gate-${execution.milestone}-r${input.resync ? 'resync' : ''}${String(execution.round - 1)}.ledger.json`
+    )
   ) as Ledger | 'unknown';
   const carry =
     incremental && prior !== 'unknown'
@@ -405,6 +410,29 @@ if (import.meta.main) {
     let packPath: string | undefined;
     const contextNode = process.env.INPUTS_CONTEXT_NODE;
     const artifacts = process.env.ARTIFACTS_DIR ?? '';
+    if (
+      process.env.INPUTS_PREVIOUS_VERDICT !== undefined &&
+      contextNode?.startsWith('fix-') &&
+      iteration
+    ) {
+      const step = `review-loop-${contextNode.slice(4)}.${contextNode}`;
+      if (iteration > 1 && process.env.INPUTS_PREVIOUS_VERDICT !== 'fix')
+        throw new Error('fix: previous gate did not request repair');
+      const saved = iteration > 1 ? persistedFix(step, iteration) : null;
+      const replay = !!persistedFix(step, iteration + 1);
+      if (iteration === 1 || saved || replay) {
+        console.log(
+          JSON.stringify({
+            attempt,
+            replay,
+            run_fix: false,
+            persisted_fix: saved ?? '',
+            handoff: '',
+          })
+        );
+        process.exit(0);
+      }
+    }
     const resume = process.env.INPUTS_RESUME_CONTEXT === '1';
     if (!artifacts && (pkg || review || contextNode || process.env.INPUTS_HANDOFF === '1'))
       throw new Error('context: ARTIFACTS_DIR missing');
@@ -434,9 +462,7 @@ if (import.meta.main) {
       const context =
         pointer === 'unknown' ? 'unknown' : (read(pointer.path) as RoleContext | 'unknown');
       const completedGate = gate
-        ? ((read(join(artifacts, `${gate}-r1.json`)) !== 'unknown'
-            ? read(join(artifacts, `${gate}-r1.json`))
-            : read(join(artifacts, `${gate}.json`))) as
+        ? (read(join(artifacts, `${gate}.json`)) as
             | { reviewed_head?: string; verdict?: string }
             | 'unknown')
         : 'unknown';
@@ -447,12 +473,11 @@ if (import.meta.main) {
         gate &&
         pointer !== 'unknown' &&
         context !== 'unknown' &&
+        pointer.attempt === Number(attempt) &&
         context.node === review &&
         completedGate !== 'unknown' &&
         completedGate.reviewed_head === context.refs.head &&
-        (existsSync(join(artifacts, `${gate}-r1.json`)) ||
-          completedGate.verdict === undefined ||
-          context.refs.head === head ||
+        ((completedGate.verdict === 'pass' && context.refs.head === head) ||
           completedGate.verdict === 'fix' ||
           (completedGate.verdict === 'pass' &&
             publishedReview(artifacts, context.refs.head, head)));
@@ -503,7 +528,7 @@ if (import.meta.main) {
       } else if (contextNode || pkg) {
         const node =
           contextNode?.startsWith('fix-') && iteration
-            ? `${contextNode}-r${String(iteration)}`
+            ? `${contextNode.replace(/^fix-resync-/, 'fix-')}-r${String(iteration)}`
             : (contextNode ?? `code-${pkg}`);
         const pointer = contextNode?.startsWith('repair-')
           ? (read(join(artifacts, `${node}.context.json`)) as { path: string } | 'unknown')
@@ -515,7 +540,8 @@ if (import.meta.main) {
             ? { ...prepared, cwd: process.cwd() }
             : roleContext({
                 gen,
-                artifacts: artifacts,
+                artifacts,
+                resync: contextNode?.startsWith('fix-resync-'),
                 node,
                 cwd: process.cwd(),
                 base: git.stdout.toString().trim(),
@@ -626,7 +652,7 @@ if (import.meta.main) {
       JSON.stringify({
         attempt,
         ...(packPath !== undefined ? { context_pack_path: packPath } : {}),
-        ...(handoff ? { handoff } : {}),
+        ...(handoff ? { handoff, replay: false, run_fix: true, persisted_fix: '' } : {}),
       })
     );
   } catch (error) {

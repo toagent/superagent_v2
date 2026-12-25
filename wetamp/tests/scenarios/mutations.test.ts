@@ -264,11 +264,11 @@ const mutations: Mutation[] = [
   },
   {
     file: 'templates/.archon/scripts/sa-context.ts',
-    from: 'pointerName?.length ? pointerName : review',
-    to: "reviewId + '-r1'",
-    test: 'tests/scenarios/scenario-rest.test.ts',
-    name: 'S14a',
-    expectedError: 'context: stale review refs',
+    from: 'pointer.attempt === Number(attempt) &&',
+    to: 'true &&',
+    test: 'tests/generate.test.ts',
+    name: 'completed review context replay',
+    expectedError: 'Received: 0',
   },
 ];
 

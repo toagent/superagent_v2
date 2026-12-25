@@ -1870,14 +1870,14 @@ async function acceptOnce(
           active_diff: dynamicRound === 1 ? patch : delta,
           context_file: join(
             artifacts,
-            `review-${env('MILESTONE')}-r${String(dynamicRound)}.context.json`
+            `${(env('CONTEXT_POINTER') || 'review-' + env('MILESTONE')) + '-r' + String(dynamicRound)}.context.json`
           ),
           prior_ledger:
             dynamicRound === 1
               ? ''
               : join(
                   artifacts,
-                  `gate-${env('MILESTONE')}-r${String(dynamicRound - 1)}.ledger.json`
+                  `gate-${env('MILESTONE')}-r${tag.startsWith('diff-resync-') ? 'resync' : ''}${String(dynamicRound - 1)}.ledger.json`
                 ),
           review_eligible: reviewEligible(
             result.disposition,
@@ -1910,7 +1910,9 @@ function finish(
         (_, i) => `diff-${env('MILESTONE')}-r${String(i + 1)}`
       ).indexOf(tag) + 1;
     const node =
-      env('CONTEXT_NODE') ||
+      (tag.startsWith('diff-resync-') && out.round
+        ? `review-${env('MILESTONE')}-r${String(Number(out.round))}`
+        : env('CONTEXT_NODE')) ||
       (reviewRound
         ? `review-${env('MILESTONE')}-r${String(reviewRound)}`
         : tag === `verify-${env('PKGS')}`
@@ -1925,6 +1927,7 @@ function finish(
         base: env('BASE'),
         head: out.head ?? '',
         deltaBase: env('DELTA_BASE'),
+        resync: tag.startsWith('diff-resync-'),
         scopeBase: env('SCOPE_BASE'),
         acceptance: {
           ...out,
@@ -1943,7 +1946,10 @@ function finish(
       }
       const context = freezeContext(artifacts, contextValue);
       writeFileSync(
-        join(artifacts, `${env('CONTEXT_POINTER') || node}.context.json`),
+        join(
+          artifacts,
+          `${tag.startsWith('diff-resync-') ? env('CONTEXT_POINTER') + '-r' + String(Number(out.round)) : env('CONTEXT_POINTER') || node}.context.json`
+        ),
         JSON.stringify({
           path: context,
           attempt: readAttempt(env('CONTEXT_COUNTER') || attemptPath(gen, env('MILESTONE'))),
@@ -1977,7 +1983,22 @@ async function accept(): Promise<void> {
     carried = env('CARRIED_EVIDENCE'),
     attempt = env('ATTEMPT');
   if (!carried || attempt !== '0') {
-    const out = await acceptOnce(tag, env('CODER'));
+    if (tag.startsWith('diff-resync-') && loopIteration() > 1) {
+      const previous = `gate-${env('MILESTONE')}-rresync${String(loopIteration() - 1)}.json`;
+      process.env.INPUTS_DELTA_BASE =
+        (JSON.parse(readFileSync(join(artifacts, previous), 'utf8')) as { head?: string }).head ??
+        '';
+    }
+    if (env('REPLAY') === 'true') {
+      const bytes = readFileSync(join(artifacts, `${tag}.json`));
+      emit({
+        ...JSON.parse(bytes.toString()),
+        review_eligible: false,
+        artifact_sha256: sha(bytes.toString()),
+      });
+      return;
+    }
+    const out = await acceptOnce(tag, env('CODER') || env('PERSISTED_FIX') || env('RESOLUTION'));
     if (
       (env('TERMINAL') === '1' ||
         (env('TERMINAL') === 'unless_resolved' && env('SYNC_STATUS') !== 'resolved')) &&
@@ -2876,6 +2897,8 @@ interface RunEvent {
     attempt?: { id?: string };
     timing?: { durationMs?: number };
     structured_output?: { attempt?: string };
+    node_output?: string;
+    invocation?: { loopPath?: { iteration: number }[] };
     event?: import('@archon/provider-contract').ProviderEvent;
     hook_event?: string;
     exit_code?: number;
@@ -2885,6 +2908,7 @@ interface RunEvent {
     };
   };
 }
+const localStep = (name?: string | null) => name?.split('.').at(-1) ?? '';
 const CODER_NODE = /^(code|repair|fix|resolve)-/;
 /** Terminal node metadata and provider events are the only evidence used here. */
 export function falseHandbackEvidence(events: RunEvent[], raw: string): string | undefined {
@@ -2898,7 +2922,8 @@ export function falseHandbackEvidence(events: RunEvent[], raw: string): string |
   const terminals = events
     .map((event, index) => ({ event, index }))
     .filter(
-      ({ event }) => event.event_type === 'node_completed' && CODER_NODE.test(event.step_name ?? '')
+      ({ event }) =>
+        event.event_type === 'node_completed' && CODER_NODE.test(localStep(event.step_name))
     );
   const terminal = terminals.at(-1);
   if (!terminal) return undefined;
@@ -2927,11 +2952,13 @@ export function permissionEvidence(
     for (const node of [`code-${id}`, `repair-${id}`]) nodes.set(node, `package-attempt-${id}`);
   const scope = `attempt-${m}`;
   for (let r = 1; r <= reviewRounds; r++) nodes.set(`fix-${m}-r${String(r)}`, scope);
+  nodes.set(`fix-${m}`, scope);
+  nodes.set(`fix-resync-${m}`, scope);
   const attempts = new Map<string, string>(),
     counters = new Map<string, string>(),
     denied = new Map<string, string>();
   events.forEach((e, i) => {
-    const node = e.step_name ?? '';
+    const node = localStep(e.step_name);
     const count =
       e.event_type === 'node_completed' ? e.data?.structured_output?.attempt : undefined;
     if (typeof count === 'string' && counters.get(node) !== count) {
@@ -3019,7 +3046,28 @@ function runEvidence(id = process.env.WORKFLOW_ID): AuthorRun {
   throw new Error(`archon workflow get ${id}: no JSON in output`);
 }
 const runEvents = (): RunEvent[] => runEvidence().events;
-const AI_NODE = /^(code|repair|fix|review)-/;
+
+/** A persisted completion belongs to one invocation, never to every round of the same fix. */
+export function persistedFix(node: string, iteration: number): unknown {
+  if (!env('ARCHON')) return null;
+  const terminal = [...runEvents()]
+    .reverse()
+    .find(
+      e =>
+        e.step_name === node &&
+        e.data?.invocation?.loopPath?.at(-1)?.iteration === iteration &&
+        ['node_started', 'node_completed', 'node_failed'].includes(e.event_type)
+    );
+  if (!terminal) return null;
+  if (terminal.event_type !== 'node_completed') throw new Error('fix: effects unknown');
+  const output: unknown =
+    terminal.data?.structured_output ?? JSON.parse(terminal.data?.node_output ?? '');
+  if (!output || typeof output !== 'object' || !('status' in output) || !output.status)
+    throw new Error('fix: missing durable coder output');
+  return output;
+}
+
+const AI_NODE = /^(?:code-|repair-|fix-|resolve-(?!context-)|review-(?!loop-|context-))/;
 
 /**
  * F-16：下一次模型调用前的预算检查。launch = AI 节点每次启动（含失败与重试）；token 按“除缓存读外”的
@@ -3032,8 +3080,10 @@ export function budgetUsage(
   attempts: PolicyAttempt[] = [],
   accounting: 'reserved' | 'reported' = 'reserved'
 ): { launches: number; weighted_tokens: number; reserve: number } {
-  const owned = new Set(attempts.map(a => a.node));
-  const ev = events.filter(e => AI_NODE.test(e.step_name ?? '') && !owned.has(e.step_name ?? ''));
+  const owned = new Set(attempts.map(a => localStep(a.node)));
+  const ev = events.filter(
+    e => AI_NODE.test(localStep(e.step_name)) && !owned.has(localStep(e.step_name))
+  );
   const used = ev
     .filter(e => e.event_type === 'node_completed' || e.event_type === 'node_failed')
     .map(e => e.data?.spend?.tokens)
@@ -3161,6 +3211,7 @@ export function readAuthorEvidence(
     return (
       pkgs.some(p => name === `code-${p}` || name === `repair-${p}`) ||
       [milestone].flat().some(m => {
+        if (name === `fix-${m}` || (includeResync && name === `fix-resync-${m}`)) return true;
         const prefix =
             includeResync && name.startsWith('fix-resync-') ? `fix-resync-${m}-r` : `fix-${m}-r`,
           round = name.startsWith(prefix) ? name.slice(prefix.length) : '';
@@ -3206,7 +3257,7 @@ export function readAuthorEvidence(
       )
         covered.add(p);
     for (const node of nodes) {
-      if (receipts.some(a => a.node === node)) continue;
+      if (receipts.some(a => authored(a.node) === authored(node))) continue;
       const history = run.events.filter(
         e =>
           e.step_name === node &&
@@ -3569,6 +3620,27 @@ function gate(): void {
         runEvidence
       )
     : null;
+  if (env('REPLAY') === 'true') {
+    const priorTag = dynamicArtifactTag(env('TAG'));
+    const bytes = readFileSync(join(artifacts, `${priorTag}.json`));
+    const previous = JSON.parse(bytes.toString()) as {
+      verdict: string;
+      rounds: number;
+      reviewed_head: string;
+      reviewed_diff_hash: string;
+    };
+    if (
+      !dynamic ||
+      previous.verdict !== 'fix' ||
+      previous.rounds !== round ||
+      previous.reviewed_head !== env('C1_HEAD') ||
+      previous.reviewed_diff_hash !== env('C1_DIFF_HASH') ||
+      sha(readFileSync(diffFile(round), 'utf8')) !== env('C1_SHA256')
+    )
+      throw new Error('gate: durable repair evidence mismatch');
+    emit({ ...previous, artifact_sha256: sha(bytes.toString()) });
+    return;
+  }
   const reviews = reused?.reviews ?? (pick('R') as (Review | null)[]);
   const bindingErrors: string[] = [];
   const rechecks = Array.from({ length: round }, (_, i) => {
@@ -3577,7 +3649,10 @@ function gate(): void {
     const key = dynamic ? (env('CHECK') ? 'CHECK' : 'C1') : `C${String(i + 1)}`,
       value = env(key),
       path = artifactJsonPath(value);
-    if (!path && dynamic) return JSON.parse(readFileSync(diffFile(i + 1), 'utf8')) as Accept;
+    if (!path && dynamic) {
+      bindingErrors.push(`${key}: invalid current artifact path`);
+      return null;
+    }
     if (!path) return json(key) as Accept | null;
     const bytes = readFileSync(path),
       actualSha256 = createHash('sha256').update(bytes).digest('hex'),
@@ -3725,7 +3800,8 @@ function gate(): void {
               pkgs,
               milestones,
               reviewRounds,
-              runEvidence
+              runEvidence,
+              !!prefix
             ),
             reviewer: attemptIdentity(
               attempts,
@@ -3804,6 +3880,7 @@ function gate(): void {
         }
       : {}),
     milestone: env('MILESTONE'),
+    review_required: !['0', 'false'].includes(env('REVIEW')),
     review_file: reviewFile,
     ledger_file: ledgerFile,
     // 末份非空评审所见的 HEAD：下一轮 diff 以它为增量起点（F-20）。
@@ -3815,23 +3892,7 @@ function gate(): void {
     head_trusted:
       d.reason !== 'review_modified_checkout' && d.reason !== 'acceptance_evidence_mismatch',
   };
-  if (d.verdict === 'fix' && round > 0) {
-    const handoff = join(artifacts, `handoff-${m}-r${String(round + 1)}.json`);
-    const contextPack = join(artifacts, 'contexts', `fix-${m}-r${String(round + 1)}.md`);
-    mkdirSync(dirname(contextPack), { recursive: true });
-    writeFileSync(handoff, JSON.stringify({ prior: tag, round: round + 1 }));
-    writeFileSync(contextPack, `# fix ${m} r${String(round + 1)}\n`);
-    Object.assign(out, {
-      next_round: round + 1,
-      next_handoff: handoff,
-      next_context_pack: contextPack,
-    });
-  }
-  Object.assign(out, {
-    next_round: (out as Record<string, unknown>).next_round ?? round + 1,
-    next_handoff: (out as Record<string, unknown>).next_handoff ?? '',
-    next_context_pack: (out as Record<string, unknown>).next_context_pack ?? '',
-  });
+  Object.assign(out, { next_round: round + 1 });
   const serialized = JSON.stringify(out, null, 2);
   if (out.verdict === 'pass') {
     const accepted = dynamic ? diffFile(round) : artifactJsonPath(env(`C${String(round)}`));

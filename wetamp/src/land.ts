@@ -322,7 +322,14 @@ const lastGate = (milestone: string): Record<string, unknown> => {
     return value as Record<string, unknown>;
   };
   const lastNormal = files.filter(f => !f.includes('-rresync')).at(-1);
-  const lastResync = files.filter(f => f.includes('-rresync')).at(-1);
+  // A new target generation can pass in fewer rounds than the previous merge.
+  const terminalRound = process.env.INPUTS_RESYNC_ROUND;
+  const lastResync =
+    terminalRound && terminalRound !== '0'
+      ? `gate-${milestone}-rresync${terminalRound}.json`
+      : files.filter(f => f.includes('-rresync')).at(-1);
+  if (process.env.INPUTS_RESYNC_GATE_SHA256 && (!lastResync || !files.includes(lastResync)))
+    throw new Error('integration: missing terminal resync evidence');
   const selected = files
     .map(file => ({ file, value: record(file, file === lastNormal || file === lastResync) }))
     .filter(
