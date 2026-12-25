@@ -31,6 +31,7 @@ import {
   descriptor,
   expectOutcome,
   expectPublishedGate,
+  matchesStep,
   restore,
   retryScenario,
   resumeInProcess,
@@ -509,7 +510,7 @@ test('S3: review repair round binds the executed gate and publishes once', async
       terminal: 'completed',
       counts: {
         'review-m1-r1': 1,
-        'fix-m1-r2': 1,
+        'fix-m1-r2': 2,
         'review-m1-r2': 1,
         'gate-m1-r2': 1,
         'integrate-m1.publish-m1': 1,
@@ -518,7 +519,7 @@ test('S3: review repair round binds the executed gate and publishes once', async
     });
 
     const completedFix = result.events.find(
-      event => event.event_type === 'node_completed' && event.step_name === 'fix-m1-r2'
+      event => event.event_type === 'node_completed' && matchesStep(event, 'fix-m1-r2')
     );
     expect(completedFix?.data).toMatchObject({ session_forked: true });
     expect(f.agentPrompts?.['fix-m1-r2']?.[0]).toContain('fix-m1-r2.md.resume.md');
@@ -1098,7 +1099,7 @@ test('S14a: kill after durable fix completion, tick recovery, and publish withou
     expectOutcome(f, result, {
       terminal: 'completed',
       counts: {
-        'fix-m1-r2': 1,
+        'fix-m1-r2': 2,
         'review-m1-r2': 1,
         'gate-m1-r2': 1,
         'integrate-m1.publish-m1': 1,

@@ -472,53 +472,64 @@ const executorConfig: WorkflowConfig = {
 const executorWorkflow = (f: ReturnType<typeof setup>, passRound: 1 | 2) => {
   const integration = structuredClone(f.workflow.nodes.find(node => node.id === 'integrate-m1')!);
   const body = integration.loop_group!.nodes;
-  const resync = body.find(node => node.id === 'resync-review-m1')!.loop_group!.nodes;
-  const diff = resync.find(node => node.id === 'diff-resync-m1')!;
-  delete diff.script;
-  delete diff.runtime;
-  delete diff.with;
-  delete diff.output_format;
-  diff.depends_on = [];
-  diff.bash = `printf '%s' '{"disposition":"advance","review_required":false,"head":"HEAD","diff_hash":"fixture","artifact_sha256":"fixture","artifact_path":"$ARTIFACTS_DIR/diff-resync-m1.json","log":"$ARTIFACTS_DIR/diff-resync-m1.log"}'`;
-  const fix = resync.find(node => node.id === 'fix-resync-m1')!;
-  delete fix.command;
-  delete fix.model;
-  delete fix.retry;
-  delete fix.with;
-  delete fix.output_format;
-  fix.bash = 'printf \'%s\' \'{"status":"done"}\'';
-  const review = resync.find(node => node.id === 'review-resync-m1')!;
-  review.when = 'false';
-  const gate = resync.find(node => node.id === 'gate-resync-m1')!;
-  delete gate.script;
-  delete gate.runtime;
-  delete gate.with;
-  delete gate.output_format;
-  delete gate.when;
-  gate.depends_on = ['diff-resync-m1'];
-  const first = passRound === 1 ? 'pass' : 'fix';
-  gate.bash = `if [ -f "$ARTIFACTS_DIR/gate-m1.latest.json" ]; then out='{"verdict":"pass","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture","next_handoff":"","next_context_pack":"","next_round":2,"ledger_file":""}'; else out='{"verdict":"${first}","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture","next_handoff":"","next_context_pack":"","next_round":2,"ledger_file":""}'; fi; printf '%s' "$out" | tee "$ARTIFACTS_DIR/gate-m1.latest.json" "$ARTIFACTS_DIR/gate-m1-rresync1.json"`;
-  const ready = body.find(node => node.id === 'integration-ready-m1')!;
-  delete ready.script;
-  delete ready.runtime;
-  delete ready.with;
-  ready.bash = 'printf \'%s\' \'{"status":"resolved"}\'';
+  const review = structuredClone(f.workflow.nodes.find(node => node.id === 'review-loop-m1')!);
+  review.depends_on = [];
+  const head = sh('git rev-parse HEAD', f.worker).trim();
+  const target = sh('git rev-parse delivery-target', f.repo).trim();
+  const patch = Bun.spawnSync(
+    [
+      'git',
+      '-C',
+      f.worker,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--binary',
+      target,
+      'HEAD',
+      '--',
+    ],
+    { stdout: 'pipe' }
+  ).stdout;
+  const gates = Array.from({ length: passRound }, (_, index) => {
+    const round = index + 1;
+    const evidence = JSON.stringify({
+      verdict: round === passRound ? 'pass' : 'fix',
+      reviewed_head: head,
+      reviewed_diff_hash: diffHash(patch),
+    });
+    const output = JSON.stringify({
+      ...JSON.parse(evidence),
+      artifact_sha256: createHash('sha256').update(evidence).digest('hex'),
+    });
+    return `printf '%s' '${evidence}' | tee "$ARTIFACTS_DIR/gate-m1-r${round}.json" "$ARTIFACTS_DIR/gate-m1.latest.json" >/dev/null; printf '%s' '${output}'`;
+  });
+  review.loop_group!.nodes = [
+    {
+      id: 'gate-m1',
+      bash:
+        passRound === 1
+          ? gates[0]!
+          : `if [ -f "$ARTIFACTS_DIR/gate-m1-r1.json" ]; then ${gates[1]}; else ${gates[0]}; fi`,
+      output_format: {
+        type: 'object',
+        properties: {
+          verdict: { enum: ['pass', 'fix'] },
+          artifact_sha256: { type: 'string' },
+          reviewed_head: { type: 'string' },
+          reviewed_diff_hash: { type: 'string' },
+        },
+        required: ['verdict', 'artifact_sha256', 'reviewed_head', 'reviewed_diff_hash'],
+      },
+    },
+  ];
+  const resync = body.find(node => node.id === 'resync-review-m1')!;
+  resync.loop_group!.nodes = [{ id: 'unexpected-resync', bash: 'exit 1' }];
   const publish = body.find(node => node.id === 'publish-m1')!;
-  delete publish.script;
-  delete publish.runtime;
-  delete publish.with;
-  delete publish.output_format;
-  publish.bash = 'printf \'%s\' \'{"status":"published"}\'';
-
+  publish.with = { ...publish.with, review_explicit: '1' };
   return makeTestResolvedWorkflow({
     name: `delivery-pass-r${String(passRound)}`,
-    nodes: [
-      ...(integration.depends_on ?? []).map(id => ({
-        id,
-        bash: `printf '%s' '{"verdict":"pass","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture"}'`,
-      })),
-      integration,
-    ],
+    nodes: [review, integration],
   });
 };
 
@@ -565,14 +576,14 @@ test.each([1, 2] as const)(
       expect(sh('git rev-parse delivery-target', f.repo).trim()).toBe(
         sh('git rev-parse HEAD', f.worker).trim()
       );
-      for (let round = passRound + 1; round <= 6; round++) {
-        expect(
-          events.some(
-            event =>
-              event.event_type === 'node_skipped' && event.step_name === `gate-m1-r${String(round)}`
-          )
-        ).toBeTrue();
-      }
+      const completed = events.filter(
+        event =>
+          event.event_type === 'node_completed' && event.step_name === 'review-loop-m1.gate-m1'
+      );
+      expect(completed).toHaveLength(passRound);
+      expect(readFileSync(join(f.artifact, 'gate-m1.latest.json'), 'utf8')).toContain(
+        '"verdict":"pass"'
+      );
     } finally {
       restoreEnv(f.saved);
     }

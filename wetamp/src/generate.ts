@@ -566,7 +566,9 @@ export function buildWorkflow(
     const publishHandle = output<PublishOutput>(publishId);
     const gateHashes = Object.fromEntries(
       gateBindings.map(binding => [
-        gateHashInput(binding.round, binding.carried).workflow,
+        binding.node.startsWith('review-loop-')
+          ? 'gate_sha256'
+          : gateHashInput(binding.round, binding.carried).workflow,
         ref.optional(
           conditionalOutput<{ artifact_sha256: string }>(binding.node),
           'artifact_sha256',
@@ -707,6 +709,7 @@ export function buildWorkflow(
           base: ref.required(readyHandle, 'merge_base'),
           target_tip: ref.required(readyHandle, 'target_tip'),
           sync_generation: ref.required(readyHandle, 'generation'),
+          explicit_review: explicitReview ? '1' : '0',
           acceptance_evidence: `$ARTIFACTS_DIR/accepted-${m.id}.json`,
           context_node: executionContract(resyncReview),
           context_pointer: resyncReview,
@@ -728,7 +731,7 @@ export function buildWorkflow(
         id: resyncReview,
         when: `$${resyncDiff}.output.disposition == 'advance' && $${resyncDiff}.output.review_required == 'true'`,
         ...(fake
-          ? { bash: fakeReview(1) }
+          ? { bash: fakeLoopReview(`gate-${m.id}-rresync1`) }
           : {
               command: 'sa-review-delta',
               ...reviewModel(m.risk),
@@ -756,7 +759,6 @@ export function buildWorkflow(
           kind: 'gate',
           review: explicitReview ? '1' : ref.optional(resyncDiffHandle, 'review_required', false),
           review_node: resyncReview,
-          round: 1,
           R1: ref.optionalValue(resyncReviewHandle, null),
           C1: ref.required(resyncDiffHandle, 'artifact_path'),
           C1_HEAD: ref.optional(resyncDiffHandle, 'head', ''),
@@ -772,12 +774,12 @@ export function buildWorkflow(
         },
         {
           trigger_rule: 'all_done',
-          when: `$${syncReady}.output.status == 'resolved'`,
         }
       ),
     ];
     integrationNodes.push({
       id: resyncGroup,
+      when: `$${syncReady}.output.status == 'resolved'`,
       depends_on: [syncReady],
       loop_group: {
         max_iterations: resyncMaxRounds,
@@ -792,7 +794,7 @@ export function buildWorkflow(
         trigger_rule: 'none_failed_min_one_success',
         script: [
           "const status = process.env.INPUTS_STATUS ?? '';",
-          "if (status !== 'resolved') throw new Error('integration candidate is not approved');",
+          "if (!['resolved', 'merged', 'noop'].includes(status)) throw new Error('integration candidate is not approved');",
         ].join('\n'),
         runtime: 'bun',
         with: { status: ref.required(readyHandle, 'status') },
@@ -806,6 +808,11 @@ export function buildWorkflow(
               runtime: 'bun',
               with: {
                 ...gateHashes,
+                resync_gate_sha256: ref.optional(
+                  conditionalOutput<{ artifact_sha256: string }>(resyncGroup),
+                  'artifact_sha256',
+                  ''
+                ),
                 target_tip: ref.required(readyHandle, 'target_tip'),
                 review_explicit: explicitReview ? '1' : '0',
                 ...(explicitReview ? {} : {}),
@@ -1159,6 +1166,7 @@ export function buildWorkflow(
         context_file: { type: 'string' },
         active_diff: { type: 'string' },
         prior_ledger: { type: 'string' },
+        carried_hit: { type: 'boolean' },
         review_eligible: { type: 'boolean' },
         artifact_path: { type: 'string' },
       },
@@ -1173,6 +1181,36 @@ export function buildWorkflow(
       }
     >(loopDiff);
     const loopNodes: Node[] = [];
+    const handoff = `handoff-${m.id}`;
+    const fixing = `$LOOP_PREV.${loopGate}.output.verdict == 'fix'`;
+    if (!fake) {
+      loopNodes.push({
+        id: handoff,
+        ...attemptInputs(attemptPath(gen, m.id), '', '', '', {
+          context_node: loopFix,
+          context_packages: m.packages.map(p => p.id),
+          handoff: '1',
+          ...(m.packages.length === 1
+            ? { resume_context: '1', resume_source: `code-${m.packages[0].id}` }
+            : {}),
+          work_keys: m.packages.flatMap(p => [`code_${p.id}`, `repair_${p.id}`]),
+          ...Object.fromEntries(
+            m.packages.flatMap(p => [
+              [
+                `work_code_${p.id}`,
+                ref.optionalValue(conditionalOutput<CoderOutput>(`code-${p.id}`), null),
+              ],
+              [
+                `work_repair_${p.id}`,
+                ref.optionalValue(conditionalOutput<CoderOutput>(`repair-${p.id}`), null),
+              ],
+            ])
+          ),
+          previous_fix: `$LOOP_PREV.${loopFix}.output`,
+        }),
+        when: fixing,
+      });
+    }
     loopNodes.push({
       id: loopFix,
       ...(fake
@@ -1182,9 +1220,12 @@ export function buildWorkflow(
             retry: { on_error: 'transient' },
             model: '@sa-coder',
             ...execution(loopFix),
+            ...(m.packages.length === 1 ? hotResume(m.packages[0]) : {}),
+            depends_on: [handoff],
             with: {
-              prior_work: `$LOOP_PREV.${loopGate}.output.next_handoff`,
-              context_node: `$LOOP_PREV.${loopGate}.output.next_context_pack`,
+              prior_work: `$${handoff}.output.handoff`,
+              context_node: handoff,
+              ...(m.packages.length === 1 ? { resume_context: '1' } : {}),
               milestone: m.id,
               round: `$LOOP_PREV.${loopGate}.output.next_round`,
               ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
@@ -1193,7 +1234,7 @@ export function buildWorkflow(
               hints: join(gen, 'hints'),
             },
           }),
-      when: `$LOOP_PREV.${loopGate}.output.verdict == 'fix'`,
+      when: fixing,
       output_format: coderOutputFormat,
     });
     loopNodes.push(
@@ -1215,6 +1256,16 @@ export function buildWorkflow(
           risk: m.risk,
           milestone: m.id,
           tag: loopDiff,
+          ...(checkpoint
+            ? {
+                checkpoint_head: checkpoint.gate.reviewed_head,
+                checkpoint_diff: checkpoint.gate.reviewed_diff_hash,
+                checkpoint_contract: checkpoint.check.contract_hash,
+              }
+            : {}),
+          explicit_review: m.review ? '1' : '0',
+          prev: `$LOOP_PREV.${loopDiff}.output.diff_hash`,
+          reviewed_diff_hash: `$LOOP_PREV.${loopGate}.output.reviewed_diff_hash`,
           acceptance_evidence: `$ARTIFACTS_DIR/${acceptancePrev}.json`,
           ...ledger,
         },
@@ -1225,11 +1276,24 @@ export function buildWorkflow(
         }
       )
     );
+    const reviewWhen = `$${loopDiff}.output.review_eligible == 'true'`;
+    const reviewContext = `review-context-${m.id}`;
+    if (!fake)
+      loopNodes.push({
+        id: reviewContext,
+        when: reviewWhen,
+        depends_on: [loopDiff],
+        ...attemptInputs(attemptPath(gen, m.id), '', loopReview, loopGate, {
+          publish: `publish-${m.id}.json`,
+          resume_review: '1',
+        }),
+        output_format: attemptOutputFormat,
+      });
     loopNodes.push({
       id: loopReview,
-      when: `$${loopDiff}.output.review_eligible == 'true'`,
+      when: reviewWhen,
       ...(fake
-        ? { bash: fakeReview(1) }
+        ? { bash: fakeLoopReview(`gate-${m.id}-r1`) }
         : {
             command: 'sa-review',
             ...reviewModel(m.risk),
@@ -1247,7 +1311,7 @@ export function buildWorkflow(
               ledger: ref.optional(loopDiffHandle, 'prior_ledger', ''),
             },
           }),
-      depends_on: [loopDiff],
+      depends_on: [fake ? loopDiff : reviewContext],
       output_format: reviewerOutputFormat,
     });
     loopNodes.push(
@@ -1257,6 +1321,9 @@ export function buildWorkflow(
         {
           kind: 'gate',
           review: m.review ? '1' : ref.optional(loopDiffHandle, 'review_required', false),
+          ...(checkpoint
+            ? { checkpoint_file: join(gen, 'review-checkpoints', `${m.id}.json`) }
+            : {}),
           review_node: loopReview,
           round: ref.required(loopDiffHandle, 'round'),
           R1: ref.optionalValue(conditionalOutput<ReviewerOutput>(loopReview), null),
@@ -1446,6 +1513,9 @@ const FAKE_BLOCKER = {
   command: null,
 };
 /** 桩评审：第 1 轮 open 一条 blocker；之后按原 id 关闭并附证据（gate 只认这种关闭）。 */
+const fakeLoopReview = (firstGate: string): string =>
+  `if test -f "$ARTIFACTS_DIR/${firstGate}.json"; then ${fakeReview(2)}; else ${fakeReview(1)}; fi`;
+
 const fakeReview = (r: number): string => {
   const findings =
     process.env.FAKE_CODER_SCENARIO === 'scope_request'

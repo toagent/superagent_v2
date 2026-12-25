@@ -121,45 +121,52 @@ for (const scope of ['package', 'milestone'] as const)
     }
     const yaml = join(gen.dir, `.archon/workflows/${gen.workflow}/${gen.workflow}.yaml`);
     const wf = Bun.YAML.parse(readFileSync(yaml, 'utf8')) as {
-      nodes: { id: string; bash?: string; with?: Record<string, unknown> }[];
+      nodes: {
+        id: string;
+        bash?: string;
+        loop_group?: { nodes: { id: string; bash?: string }[] };
+      }[];
     };
-    for (const node of wf.nodes) {
+    for (const node of wf.nodes.flatMap(n => [n, ...(n.loop_group?.nodes ?? [])])) {
       if (node.id.startsWith('code-')) {
         node.bash = `echo '${node.id}' >> '${trace}'\n${node.bash}`;
       }
-      if (scope === 'milestone' && /^review-m1-r[2-6]$/.test(node.id)) {
-        const round = Number(node.id.at(-1));
-        const fail = {
-          status: 'FAIL',
-          notes: 'fixture',
-          findings: [
-            {
-              id: `R${round - 1}-1`,
-              severity: 'blocker',
-              file: 'fake',
-              line: 1,
-              status: 'closed',
-              evidence: 'fixture fix verified',
-              carry_over: true,
-              failure_class: 'product',
-              command: null,
-            },
-            {
-              id: `R${round}-1`,
-              severity: 'blocker',
-              file: 'fake',
-              line: 1,
-              status: 'open',
-              evidence: 'fake',
-              carry_over: true,
-              failure_class: 'product',
-              command: null,
-            },
-          ],
-          fixture_confirmations: [],
-          debt: [],
-        };
-        node.bash = `if test -f '${ready}'; then\n${node.bash}\nelse\necho '${JSON.stringify(fail)}'\nfi`;
+      if (scope === 'milestone' && node.id === 'review-m1') {
+        const replies = Array.from({ length: 5 }, (_, i) => {
+          const round = i + 2;
+          const fail = {
+            status: 'FAIL',
+            notes: 'fixture',
+            findings: [
+              {
+                id: `R${round - 1}-1`,
+                severity: 'blocker',
+                file: 'fake',
+                line: 1,
+                status: 'closed',
+                evidence: 'fixture fix verified',
+                carry_over: true,
+                failure_class: 'product',
+                command: null,
+              },
+              {
+                id: `R${round}-1`,
+                severity: 'blocker',
+                file: 'fake',
+                line: 1,
+                status: 'open',
+                evidence: 'fake',
+                carry_over: true,
+                failure_class: 'product',
+                command: null,
+              },
+            ],
+            fixture_confirmations: [],
+            debt: [],
+          };
+          return `if test -f "$ARTIFACTS_DIR/gate-m1-r${round - 1}.json"; then echo '${JSON.stringify(fail)}'; exit 0; fi`;
+        });
+        node.bash = `if ! test -f '${ready}'; then\n${replies.reverse().join('\n')}\nfi\n${node.bash}`;
       }
     }
     writeFileSync(yaml, Bun.YAML.stringify(wf));
@@ -245,8 +252,20 @@ for (const scope of ['package', 'milestone'] as const)
     const stopped = sa('wait', id, '--json', '--timeout', '120');
     expect(stopped.out).toMatchObject({
       state: 'failed',
-      node: scope === 'package' ? 'settle-W3' : 'gate-m1-r6',
+      node: scope === 'package' ? 'settle-W3' : 'review-loop-m1',
     });
+    if (scope === 'milestone') {
+      const [evidence] = new Bun.Glob(`**/runs/${String(ack.runId)}/gate-m1-r6.json`).scanSync({
+        cwd: root,
+        dot: true,
+        absolute: true,
+      });
+      expect(evidence).toBeDefined();
+      expect(JSON.parse(readFileSync(evidence!, 'utf8'))).toMatchObject({
+        verdict: 'escalate',
+        rounds: 6,
+      });
+    }
     expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual([
       'code-W1',
       'code-W2',

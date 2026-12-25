@@ -44,6 +44,8 @@ import {
   RESOURCE_SLOTS,
   RESOURCE_WAIT_BUDGET_S,
   acquireResource,
+  checkpointMatches,
+  reviewEligible,
   reviewRoundLimit,
 } from '../templates/.archon/scripts/sa-check';
 import {
@@ -81,14 +83,14 @@ const ACCEPTANCE_FIXED_BUDGET_MS =
 
 test('single-package repair and review fixes use named session sources', () => {
   const workflow = buildWorkflow(fixture, milestones(fixture), 'resume', tmp(), false, NOW);
-  const nodes = nodesOf(workflow);
+  const nodes = allNodesOf(workflow);
   expect(nodes.find(n => n.id === 'environment')?.with?.static_acceptance).toBe('1');
   const milestone = milestones(fixture).find(m => m.packages.length === 1)!;
   const pkg = milestone.packages[0].id;
   expect(nodes.find(n => n.id === `repair-${pkg}`)).toMatchObject({
     context: { resume: `code-${pkg}` },
   });
-  expect(nodes.find(n => n.id === `fix-${milestone.id}-r2`)).toMatchObject({
+  expect(nodes.find(n => n.id === `fix-${milestone.id}`)).toMatchObject({
     context: { resume: `code-${pkg}` },
   });
 });
@@ -166,7 +168,7 @@ test('CONTEXT_PACK runtime code/repair/fix read fresh bounded source through sta
   );
   fs.writeFileSync(join(repo, 'large.ts'), '中'.repeat(15000));
   fs.writeFileSync(join(repo, 'overflow.ts'), 'OVERFLOW_CONTENT'.repeat(1000));
-  const nodes = nodesOf(buildWorkflow(p, milestones(p), 'pack', gen, false, NOW));
+  const nodes = allNodesOf(buildWorkflow(p, milestones(p), 'pack', gen, false, NOW));
   const prompt = (id: string, producerId: string) => {
     const producer = nodes.find(n => n.id === producerId)!;
     const run = runAttempt(producer, repo, gen);
@@ -317,9 +319,10 @@ test('CONTEXT_PACK runtime code/repair/fix read fresh bounded source through sta
   expect(repairTemplate).toContain('只用测试工具原生选择器定向重跑失败用例');
   expect(repairTemplate).toContain('$INPUTS.heavy_test_wrapper');
   expect(repairTemplate).toContain('$INPUTS.browser_wrapper');
-  const handoff = nodes.find(n => n.id === 'handoff-m1-r2')!;
+  const handoff = nodes.find(n => n.id === 'handoff-m1')!;
   handoff.with!.work_keys = [];
-  expect(prompt('fix-m1-r2', handoff.id)).toContain('REPAIR_CURRENT_SOURCE');
+  handoff.with!.previous_fix = '';
+  expect(prompt('fix-m1', handoff.id)).toContain('REPAIR_CURRENT_SOURCE');
   const fake = nodesOf(buildWorkflow(p, milestones(p), 'pack', gen, true, NOW));
   expect(fake.find(n => n.id === 'code-core')!.bash).toBeDefined();
   expect(fake.some(n => n.id === 'repair-context-core')).toBe(false);
@@ -393,6 +396,7 @@ const build = (fake: boolean, plan = fixture): unknown =>
   );
 type N = {
   id: string;
+  loop_group?: { nodes: N[]; max_iterations: number; until_bash: string };
   always_run?: boolean;
   command?: string;
   script?: string;
@@ -470,8 +474,8 @@ test('every generated delivery agent node resolves to a frozen execution contrac
   expect(agents.map(node => node.id)).toEqual(
     expect.arrayContaining([
       'resolve-resync-m1',
-      'fix-resync-m1-r2',
-      'review-resync-m1-r1',
+      'fix-resync-m1',
+      'review-resync-m1',
       'resolve-sync-review-m1',
     ])
   );
@@ -492,7 +496,7 @@ test('Claude coder nodes use the policy cost cap while Codex and review nodes st
     const mode = console === 'claude' ? 'single:claude' : 'single:chatgpt';
     const plan = { ...fixture, console, mode } as Plan;
     const workflow = buildWorkflow(plan, milestones(plan), 'no-quota', '/GEN', false, NOW);
-    const nodes = nodesOf(workflow);
+    const nodes = allNodesOf(workflow);
     const ai = nodes.filter(node => node.command && /^(code|repair|fix|review)-/.test(node.id));
     expect(ai.length).toBeGreaterThan(0);
     for (const prefix of ['code', 'repair', 'fix', 'review'])
@@ -655,7 +659,7 @@ test('completed review context replay keeps stale refs fail-closed only for unfi
   fs.writeFileSync(
     frozen,
     JSON.stringify({
-      node: 'review-m1-r1',
+      node: 'review-m1',
       refs: { head: reviewedHead },
       carry_over: 'unknown',
     })
@@ -666,14 +670,14 @@ test('completed review context replay keeps stale refs fail-closed only for unfi
   );
   const node: N = {
     id: 'review-context-m1-r1',
-    with: { counter, gen, review: 'review-m1-r1', gate: 'gate-m1-r1' },
+    with: { counter, gen, review: 'review-m1', gate: 'gate-m1' },
   };
   expect(runAttempt(node, repo, artifacts).exitCode).toBe(1);
   fs.writeFileSync(
-    join(artifacts, 'gate-m1-r1.json'),
-    JSON.stringify({ reviewed_head: reviewedHead })
+    join(artifacts, 'gate-m1.json'),
+    JSON.stringify({ reviewed_head: reviewedHead, verdict: 'pass' })
   );
-  expect(runAttempt(node, repo, artifacts).exitCode).toBe(0);
+  expect(runAttempt(node, repo, artifacts).exitCode).toBe(1);
   sh('git -c user.name=t -c user.email=t@l commit --allow-empty -qm drift', repo);
   expect(runAttempt(node, repo, artifacts).exitCode).toBe(1);
 });
@@ -711,7 +715,7 @@ test.each([false, true])(
             depends_on: ['attempt-review-m1-r1'],
           },
           {
-            id: 'review-m1-r1',
+            id: 'review-m1',
             bash: `echo review >> '${reviewCalls}'; test -f '${allowReview}'`,
             depends_on: ['review-context-m1-r1'],
           },
@@ -721,7 +725,7 @@ test.each([false, true])(
                 {
                   id: 'human-m1',
                   approval: { message: 'Approve review' },
-                  depends_on: ['review-m1-r1'],
+                  depends_on: ['review-m1'],
                 },
               ]),
         ],
@@ -832,7 +836,7 @@ test('SCOPE_BASE is fixed across dependencies and restored from carried acceptan
       undefined
     )
   );
-  expect(chained.find(n => n.id === 'final-accept-m1')?.with?.review_base).toBe(start);
+  expect(chained.find(n => n.id === 'diff-resync-m1')?.with?.review_base).toBe(start);
   expect(
     chained.filter(n => n.with?.kind === 'accept').every(n => n.with?.review_base === start)
   ).toBeTrue();
@@ -1065,9 +1069,9 @@ describe('buildWorkflow', () => {
       context_node: 'repair-context-core',
       prior_work: '$code-core.output',
     });
-    expect(deliveryAgents.find(node => node.id === 'fix-m1-r2')?.with).toMatchObject({
-      prior_work: '$handoff-m1-r2.output.handoff',
-      context_node: 'handoff-m1-r2',
+    expect(deliveryAgents.find(node => node.id === 'fix-m1')?.with).toMatchObject({
+      prior_work: '$handoff-m1.output.handoff',
+      context_node: 'handoff-m1',
     });
   });
   test('first diff reads settlement evidence after review sync', () => {
@@ -1089,13 +1093,14 @@ describe('buildWorkflow', () => {
       [build(false, multi), 'api'],
       [carried, 'core'],
     ] as const) {
-      const nodes = nodesOf(workflow);
-      const first = nodes.find(n => n.id === 'diff-m1-r1');
-      expect(first?.depends_on).toContain('sync-review-m1-ready');
+      const nodes = allNodesOf(workflow);
+      const first = nodes.find(n => n.id === 'diff-m1');
+      expect(nodes.find(n => n.id === 'review-loop-m1')?.depends_on).toEqual([
+        'sync-review-m1-ready',
+      ]);
+      expect(first?.depends_on).toEqual(['fix-m1']);
       expect(first?.with?.acceptance_evidence).toBe(`$ARTIFACTS_DIR/settle-${last}.json`);
-      expect(nodes.find(n => n.id === 'diff-m1-r2')?.with?.acceptance_evidence).toBe(
-        '$ARTIFACTS_DIR/diff-m1-r1.json'
-      );
+      expect(first?.with?.prev).toBe('$LOOP_PREV.diff-m1.output.diff_hash');
     }
   });
   test('P2: carry changes code/verify and scope wiring; an empty carry preserves every byte', () => {
@@ -1141,9 +1146,14 @@ describe('buildWorkflow', () => {
       needs: [],
     });
     const unchanged = (n: N): boolean =>
-      !/^(code-core|verify-core|repair-core|fix-m1-|integrate-)/.test(n.id);
-    const stable = (n: N): N =>
-      n.with?.scope_base === undefined ? n : { ...n, with: { ...n.with, scope_base: '<carried>' } };
+      !/^(code-core|verify-core|repair-core|review-loop-m1|integrate-)/.test(n.id);
+    const stable = (n: N): N => ({
+      ...n,
+      ...(n.with?.scope_base === undefined ? {} : { with: { ...n.with, scope_base: '<carried>' } }),
+      ...(n.loop_group
+        ? { loop_group: { ...n.loop_group, nodes: n.loop_group.nodes.map(stable) } }
+        : {}),
+    });
     expect(nodes.filter(unchanged).map(stable)).toEqual(
       nodesOf(normal).filter(unchanged).map(stable)
     );
@@ -1180,26 +1190,20 @@ describe('buildWorkflow', () => {
         baselines: { checkpoints: { m1: checkpoint } },
       })
     );
-    const carried = nodes.find(n => n.id === 'carried-gate-m1')!;
-    expect(
-      nodes
-        .filter(n => n.with?.kind === 'accept' && n.with?.milestone === 'm1')
-        .every(n => n.with?.review_base === checkpoint.gate.reviewed_head)
-    ).toBeTrue();
-    expect(carried.bash).toContain('$ARTIFACTS_DIR/gate-m1-r1.json');
-    expect(carried.bash).not.toContain('$code-core.output');
-    expect(carried.bash).toContain('/GEN/review-checkpoints/m1.json');
-    expect(carried.when).toContain(`.contract_hash == '${checkpoint.check.contract_hash}'`);
-    expect(nodes.find(n => n.id === 'review-m1-r1')?.when).toContain(
-      `.contract_hash != '${checkpoint.check.contract_hash}'`
+    const body = nodes.find(n => n.id === 'review-loop-m1')!.loop_group!.nodes;
+    expect(body.find(n => n.id === 'diff-m1')?.with).toMatchObject({
+      review_base: checkpoint.gate.reviewed_head,
+      checkpoint_contract: checkpoint.check.contract_hash,
+      checkpoint_diff: checkpoint.gate.reviewed_diff_hash,
+      checkpoint_head: checkpoint.gate.reviewed_head,
+    });
+    expect(body.find(n => n.id === 'gate-m1')?.with?.checkpoint_file).toBe(
+      '/GEN/review-checkpoints/m1.json'
     );
-    expect(nodes.find(n => n.id === 'gate-m1-r1')?.when).toContain(
-      `.contract_hash != '${checkpoint.check.contract_hash}'`
-    );
-    expect(nodes.find(n => n.id === 'integrate-m1')?.depends_on).toContain(carried.id);
+    expect(nodes.find(n => n.id === 'integrate-m1')?.depends_on).toEqual(['review-loop-m1']);
     expect(nodes.find(n => n.id === 'sync-m2')?.depends_on).toEqual(['integrate-m1']);
   });
-  test('carried checkpoint workflow passes strict DAG validation for handoff-m1-r2 and fix-m1-r2', () => {
+  test('carried checkpoint workflow passes strict DAG validation for handoff-m1 and fix-m1', () => {
     const single = structuredClone(fixture);
     single.packages = [single.packages[0]!];
     const checkpoint = {
@@ -1226,14 +1230,13 @@ describe('buildWorkflow', () => {
       }
     );
     expect(() => assertGeneratedWorkflow(workflow as Record<string, unknown>, false)).not.toThrow();
-    const nodes = nodesOf(workflow);
-    expect(nodes.find(n => n.id === 'handoff-m1-r2')).toMatchObject({
-      depends_on: ['gate-m1-r1'],
-      when: "$gate-m1-r1.output.verdict == 'fix'",
-    });
-    expect(nodes.find(n => n.id === 'fix-m1-r2')).toMatchObject({
-      depends_on: ['gate-m1-r1', 'handoff-m1-r2'],
-      when: "$gate-m1-r1.output.verdict == 'fix'",
+    const nodes = allNodesOf(workflow);
+    expect(nodes.find(n => n.id === 'handoff-m1')?.when).toBe(
+      "$LOOP_PREV.gate-m1.output.verdict == 'fix'"
+    );
+    expect(nodes.find(n => n.id === 'fix-m1')).toMatchObject({
+      depends_on: ['handoff-m1'],
+      when: "$LOOP_PREV.gate-m1.output.verdict == 'fix'",
     });
   });
   test('engine-stale adoption rejects checkpoint when reviewed_head or contract hash drifts', () => {
@@ -1253,48 +1256,31 @@ describe('buildWorkflow', () => {
         baselines: { checkpoints: { m1: checkpoint } },
       })
     );
-    const carry = nodes.find(n => n.id === 'carried-gate-m1')!;
-    const review = nodes.find(n => n.id === 'review-m1-r1')!;
-    const outputs = new Map([
-      [
-        'diff-m1-r1',
-        {
-          state: 'completed' as const,
-          output: JSON.stringify({
-            disposition: 'advance',
-            head: 'head',
-            diff_hash: checkpoint.gate.reviewed_diff_hash,
-            contract_hash: checkpoint.check.contract_hash,
-          }),
-        },
-      ],
-    ]);
-    expect(evaluateCondition(carry.when!, outputs).result).toBe(true);
-    expect(evaluateCondition(review.when!, outputs).result).toBe(false);
-    outputs.set('diff-m1-r1', {
-      state: 'completed',
-      output: JSON.stringify({
-        disposition: 'repair',
-        head: 'head',
-        diff_hash: checkpoint.gate.reviewed_diff_hash,
-        contract_hash: checkpoint.check.contract_hash,
-      }),
-    });
-    expect(evaluateCondition(carry.when!, outputs).result).toBe(false);
-    for (const drift of [{ head: 'other' }, { contract_hash: 'other' }]) {
-      outputs.set('diff-m1-r1', {
-        state: 'completed',
-        output: JSON.stringify({
-          disposition: 'advance',
-          head: 'head',
-          diff_hash: checkpoint.gate.reviewed_diff_hash,
-          contract_hash: checkpoint.check.contract_hash,
-          ...drift,
-        }),
-      });
-      expect(evaluateCondition(carry.when!, outputs).result).toBe(false);
-      expect(evaluateCondition(review.when!, outputs).result).toBe(true);
-    }
+    const diff = nodes
+      .find(n => n.id === 'review-loop-m1')!
+      .loop_group!.nodes.find(n => n.id === 'diff-m1')!;
+    const candidate = {
+      head: 'head',
+      diff_hash: checkpoint.gate.reviewed_diff_hash,
+      contract_hash: checkpoint.check.contract_hash,
+    };
+    expect(
+      checkpointMatches(
+        candidate,
+        diff.with!.checkpoint_head as string,
+        diff.with!.checkpoint_diff as string,
+        diff.with!.checkpoint_contract as string
+      )
+    ).toBeTrue();
+    for (const drift of [{ head: 'other' }, { contract_hash: 'other' }, { diff_hash: 'other' }])
+      expect(
+        checkpointMatches(
+          { ...candidate, ...drift },
+          checkpoint.gate.reviewed_head,
+          checkpoint.gate.reviewed_diff_hash,
+          checkpoint.check.contract_hash
+        )
+      ).toBeFalse();
   });
   test('P2 R2: incrementing a carried package attempt enables sa-code with its hint', () => {
     const gen = tmp();
@@ -1385,24 +1371,25 @@ describe('buildWorkflow', () => {
       packages: [{ ...fixture.packages[0], review: undefined, review_reason: undefined }],
     };
     for (const fake of [false, true]) {
-      const nodes = nodesOf(build(fake, plan));
-      expect(nodes.find(n => n.id === 'review-m1-r1')?.when).toBe(
-        "$diff-m1-r1.output.disposition == 'advance' && $diff-m1-r1.output.review_required == 'true'"
+      const nodes = allNodesOf(build(fake, plan));
+      expect(nodes.find(n => n.id === 'review-m1')?.when).toBe(
+        "$diff-m1.output.review_eligible == 'true'"
       );
-      expect(nodes.find(n => n.id === 'gate-m1-r1')?.with?.review).toEqual({
-        from: '$diff-m1-r1.output.review_required',
+      expect(nodes.find(n => n.id === 'gate-m1')?.with?.review).toEqual({
+        from: '$diff-m1.output.review_required',
         if_skipped: false,
       });
-      const when = nodes.find(n => n.id === 'review-m1-r1')!.when!;
+      const when = nodes.find(n => n.id === 'review-m1')!.when!;
       const ctx = {
         nodeOutputs: new Map([
           [
-            'diff-m1-r1',
+            'diff-m1',
             {
               state: 'completed' as const,
               output: JSON.stringify({
                 disposition: 'advance',
                 review_required: false,
+                review_eligible: false,
                 self_report_conflict: true,
                 error_class_ignored: true,
               }),
@@ -1441,8 +1428,8 @@ describe('buildWorkflow', () => {
       { cmd: 'check-b', timeout_s: 900 },
     ];
     for (const fake of [false, true]) {
-      const nodes = nodesOf(build(fake, plan));
-      for (const id of ['verify-core', 'settle-core', 'diff-m1-r1', 'diff-m1-r2', 'diff-m1-r3'])
+      const nodes = allNodesOf(build(fake, plan));
+      for (const id of ['verify-core', 'settle-core', 'diff-m1'])
         expect(nodes.find(n => n.id === id)?.timeout).toBe(3_000_000 + ACCEPTANCE_FIXED_BUDGET_MS);
     }
   });
@@ -1455,15 +1442,15 @@ describe('buildWorkflow', () => {
       id: 'web',
       accept: [{ cmd: 'third', timeout_s: 600 }],
     });
-    const nodes = nodesOf(build(false, plan));
+    const nodes = allNodesOf(build(false, plan));
     expect(nodes.find(n => n.id === 'verify-api')?.timeout).toBe(
       600_000 + ACCEPTANCE_FIXED_BUDGET_MS
     );
     expect(nodes.find(n => n.id === 'settle-web')?.timeout).toBe(
       1_200_000 + ACCEPTANCE_FIXED_BUDGET_MS
     );
-    for (const r of [1, 2, 3]) {
-      const n = nodes.find(n => n.id === `diff-m2-r${r}`);
+    {
+      const n = nodes.find(n => n.id === 'diff-m2');
       expect(n?.with).toMatchObject({ pkgs: 'api,web', scope_pkgs: 'core,api,web' });
       expect(n?.timeout).toBe(1_800_000 + ACCEPTANCE_FIXED_BUDGET_MS);
     }
@@ -1655,7 +1642,7 @@ describe('buildWorkflow', () => {
       plan,
       policy,
       pkgs: 'a',
-      tag: 'final-accept-m1',
+      tag: 'diff-resync-m1',
       base,
       delta_base: resyncBase,
       delta_remerge: '1',
@@ -1708,30 +1695,17 @@ describe('buildWorkflow', () => {
         `integrate-${m.id}`,
       ])
     );
-    const rounds = milestones(fixture).flatMap(m =>
-      Array.from({ length: MAX_ROUNDS }, (_, i) => i + 1).flatMap(round => [
-        ...(round > 1 ? [`fix-${m.id}-r${round}`] : []),
-        `diff-${m.id}-r${round}`,
-        `review-${m.id}-r${round}`,
-        `gate-${m.id}-r${round}`,
-      ])
-    );
-    expect(ids.filter(id => /^(fix|diff|review|gate)-m\d+-r\d+$/.test(id))).toEqual(rounds);
+    for (const m of milestones(fixture)) {
+      const loop = nodesOf(workflow).find(n => n.id === `review-loop-${m.id}`)!.loop_group!;
+      expect(loop.max_iterations).toBe(MAX_ROUNDS);
+      expect(loop.nodes.map(n => n.id)).toEqual(
+        ['handoff', 'fix', 'diff', 'review-context', 'review', 'gate'].map(k => `${k}-${m.id}`)
+      );
+    }
     expect(allNodesOf(workflow).some(node => 'interactive' in node)).toBeFalse();
   });
   test('multi-milestone delivery publishes each cumulative prefix before the next sync', () => {
-    const resyncRounds = Array.from({ length: RESYNC_MAX_ROUNDS }, (_, i) => i + 1).flatMap(
-      round => [
-        ...(round > 1
-          ? [`handoff-resync-m1-r${String(round)}`, `fix-resync-m1-r${String(round)}`]
-          : []),
-        round === 1 ? 'final-accept-m1' : `diff-resync-m1-r${String(round)}`,
-        `attempt-review-resync-m1-r${String(round)}`,
-        `review-context-resync-m1-r${String(round)}`,
-        `review-resync-m1-r${String(round)}`,
-        `gate-m1-rresync${String(round)}`,
-      ]
-    );
+    const resyncRounds = ['resync-review-m1'];
     const nodes = nodesOf(build(false));
     const integration = nodes.find(n => n.id === 'integrate-m1') as N & {
       loop_group: { nodes: N[] };
@@ -1783,59 +1757,27 @@ describe('buildWorkflow', () => {
     expect(
       deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-m1')?.bash
     ).not.toContain('INPUTS_FAIL_CONFLICT=1');
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'final-accept-m1')?.with
-    ).toMatchObject({
+    const resync = deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-review-m1')!;
+    expect(resync.loop_group?.max_iterations).toBe(RESYNC_MAX_ROUNDS);
+    expect(resync.when).toBe("$resync-m1-ready.output.status == 'resolved'");
+    expect(resync.loop_group?.nodes.map(n => n.id)).toEqual([
+      'fix-resync-m1',
+      'diff-resync-m1',
+      'review-resync-m1',
+      'gate-resync-m1',
+    ]);
+    expect(resync.loop_group?.nodes.find(n => n.id === 'diff-resync-m1')?.with).toMatchObject({
       delta_remerge: '1',
-      context_node: 'review-m1-r1',
+      delta_base: '$resync-base-m1.output',
+      context_node: 'review-resync-m1',
     });
     expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'resolve-context-resync-m1')?.with
-    ).toMatchObject({ context_node: 'resolve-sync-m1' });
-    const integrationNodes = deliveryIntegration.loop_group.nodes;
-    for (let i = 1; i <= RESYNC_MAX_ROUNDS; i++) {
-      const pointer = `review-resync-m1-r${String(i)}`;
-      const contract = `review-m1-r${String(i)}`;
-      const accept = i === 1 ? 'final-accept-m1' : `diff-resync-m1-r${String(i)}`;
-      expect(integrationNodes.find(n => n.id === accept)?.with).toMatchObject({
-        context_node: contract,
-        context_pointer: pointer,
-      });
-      expect(
-        integrationNodes.find(n => n.id === `review-context-resync-m1-r${String(i)}`)
-      ).toMatchObject({ with: { review: contract, context_pointer: pointer } });
-      expect(integrationNodes.find(n => n.id === pointer)?.with).toMatchObject({
-        context: `$ARTIFACTS_DIR/${pointer}.context.json`,
-      });
-      expect(deliveryNodes.find(n => n.id === `review-context-m1-r${String(i)}`)).toMatchObject({
-        with: { publish: 'publish-m1.json' },
-      });
-    }
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'final-accept-m1')?.with
-    ).toMatchObject({ delta_base: '$resync-base-m1.output' });
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'diff-resync-m1-r2')?.with
+      deliveryIntegration.loop_group.nodes.find(n => n.id === 'publish-m1')?.with
     ).toMatchObject({
-      context_ledger: '$gate-m1-rresync1.output.ledger_file',
-      delta_base: '$gate-m1-rresync1.output.reviewed_head',
+      gate_sha256: { from: '$review-loop-m1.output.artifact_sha256', if_skipped: '' },
+      resync_gate_sha256: { from: '$resync-review-m1.output.artifact_sha256', if_skipped: '' },
     });
-    expect(deliveryIntegration.loop_group.nodes.find(n => n.id === 'publish-m1')).toMatchObject({
-      runtime: 'bun',
-      with: {
-        gate_1_sha256: { from: '$gate-m1-r1.output.artifact_sha256', if_skipped: '' },
-        gate_2_sha256: { from: '$gate-m1-r2.output.artifact_sha256', if_skipped: '' },
-        gate_resync1_sha256: {
-          from: '$gate-m1-rresync1.output.artifact_sha256',
-          if_skipped: '',
-        },
-        gate_resync2_sha256: {
-          from: '$gate-m1-rresync2.output.artifact_sha256',
-          if_skipped: '',
-        },
-      },
-    });
-    expect(executionTable(fixture, loadTiers())['review-m1-r1']).toMatchObject({
+    expect(executionTable(fixture, loadTiers())['review-m1']).toMatchObject({
       role: 'review',
       risk: 'G1',
     });
@@ -1890,10 +1832,10 @@ describe('buildWorkflow', () => {
     const nodes = nodesOf(
       buildWorkflow(fixture, milestones(fixture), 'round-policy', '/GEN', false, NOW, tiers)
     );
-    expect(nodes.filter(node => node.id.startsWith('gate-m1-r')).map(node => node.id)).toEqual([
-      'gate-m1-r1',
-      'gate-m1-r2',
-    ]);
+    expect(nodes.find(n => n.id === 'review-loop-m1')?.loop_group?.max_iterations).toBe(2);
+    expect(
+      nodes.find(n => n.id === 'review-loop-m1')?.loop_group?.nodes.filter(n => n.id === 'gate-m1')
+    ).toHaveLength(1);
   });
   const reviewAttempts = [false, true].flatMap(fake =>
     nodesOf(build(fake))
@@ -1991,7 +1933,7 @@ describe('buildWorkflow', () => {
       'echo delivered > delivered.txt && git add delivered.txt && git -c user.name=t -c user.email=t@l commit -qm delivered',
       repo
     );
-    const nodes = nodesOf(build(false));
+    const nodes = allNodesOf(build(false));
     const n = (id: string): N => nodes.find(x => x.id === id)!;
     const first = JSON.parse(sh(n('sync-m1').bash!, repo)) as { merge_base: string };
     expect(first.merge_base).toBe(original);
@@ -2003,27 +1945,27 @@ describe('buildWorkflow', () => {
       merge_base: string;
     };
     expect(start.merge_base).toBe(original);
-    expect(n('diff-m1-r1').with?.base).toBe('$sync-review-m1-ready.output.merge_base');
-    expect(n('diff-m1-r1').with?.target_tip).toBe('$sync-review-m1-ready.output.target_tip');
-    expect(n('diff-m1-r1').with?.sync_generation).toBe('$sync-review-m1-ready.output.generation');
-    expect(n('review-m1-r1').with?.diff).toEqual({
-      from: '$diff-m1-r1.output.patch',
+    expect(n('diff-m1').with?.base).toBe('$sync-review-m1-ready.output.merge_base');
+    expect(n('diff-m1').with?.target_tip).toBe('$sync-review-m1-ready.output.target_tip');
+    expect(n('diff-m1').with?.sync_generation).toBe('$sync-review-m1-ready.output.generation');
+    expect(n('review-m1').with?.diff).toEqual({
+      from: '$diff-m1.output.active_diff',
       if_skipped: '',
     });
-    expect(n('review-m1-r1').when).not.toContain('same');
-    expect(n('review-m2-r1').with?.briefs).toBe('/GEN/briefs/api.md');
+    expect(n('review-m1').when).not.toContain('same');
+    expect(n('review-m2').with?.briefs).toBe('/GEN/briefs/api.md');
     expect(n('verify-api').with?.scope_pkgs).toBe('core,api');
-    expect(n('diff-m2-r1').with?.scope_pkgs).toBe('core,api');
+    expect(n('diff-m2').with?.scope_pkgs).toBe('core,api');
     const reversed = nodesOf(
       build(false, { ...fixture, packages: [...fixture.packages].reverse() })
     );
     expect(reversed.find(x => x.id === 'verify-api')?.with?.scope_pkgs).toBe('core,api');
-    expect(n('review-m1-r2').with?.full_diff).toEqual({
-      from: '$diff-m1-r2.output.patch',
+    expect(n('review-m1').with?.full_diff).toEqual({
+      from: '$diff-m1.output.patch',
       if_skipped: '',
     });
-    expect(n('review-m1-r2').with?.diff).toEqual({
-      from: '$diff-m1-r2.output.delta',
+    expect(n('review-m1').with?.diff).toEqual({
+      from: '$diff-m1.output.active_diff',
       if_skipped: '',
     });
   });
@@ -2071,7 +2013,7 @@ describe('buildWorkflow', () => {
     expect(n('sync-m1')?.depends_on).toEqual(['environment']);
     expect(n('code-core')?.depends_on).toEqual(['sync-m1-ready', 'package-attempt-core']);
     expect(n('integrate-m1')).toMatchObject({
-      depends_on: Array.from({ length: MAX_ROUNDS }, (_, i) => `gate-m1-r${String(i + 1)}`),
+      depends_on: ['review-loop-m1'],
       trigger_rule: 'none_failed_min_one_success',
     });
     expect(n('sync-m2')?.depends_on).toEqual(['integrate-m1']);
@@ -2091,74 +2033,46 @@ describe('buildWorkflow', () => {
   test('review rounds: fix only when the previous gate says fix; later gates see every earlier round', () => {
     const nodes = nodesOf(build(false));
     const n = (id: string): N | undefined => nodes.find(x => x.id === id);
-    expect(n('fix-m1-r1')).toBeUndefined();
-    expect(n('fix-m1-r2')).toMatchObject({
-      depends_on: ['gate-m1-r1', 'attempt-m1', 'handoff-m1-r2'],
-      when: "$gate-m1-r1.output.verdict == 'fix'",
+    expect(n('review-loop-m1')?.loop_group?.max_iterations).toBe(MAX_ROUNDS);
+    const body = n('review-loop-m1')!.loop_group!.nodes;
+    const find = (id: string) => body.find(node => node.id === id)!;
+    expect(find('fix-m1').when).toBe("$LOOP_PREV.gate-m1.output.verdict == 'fix'");
+    expect(find('handoff-m1').when).toBe(find('fix-m1').when);
+    expect(find('diff-m1').depends_on).toEqual(['fix-m1']);
+    expect(find('gate-m1')).toMatchObject({
+      depends_on: ['diff-m1', 'review-m1'],
+      trigger_rule: 'all_done',
+      with: {
+        C1: '$diff-m1.output.artifact_path',
+        C1_SHA256: { from: '$diff-m1.output.artifact_sha256', if_skipped: '' },
+        R1: { from: '$review-m1.output', if_skipped: null },
+      },
     });
-    expect(n('diff-m1-r3')?.depends_on).toEqual(['fix-m1-r3', 'attempt-m1']);
-    expect(
-      Object.keys(n('gate-m1-r3')?.with ?? {})
-        .filter(k => /^[RC]\d$/.test(k))
-        .sort()
-    ).toEqual(['C1', 'C2', 'C3', 'R1', 'R2', 'R3']);
-    expect(n('gate-m1-r3')?.with).toMatchObject({
-      C3: '$ARTIFACTS_DIR/diff-m1-r3.json',
-      C3_HEAD: { from: '$diff-m1-r3.output.head', if_skipped: '' },
-      C3_DIFF_HASH: { from: '$diff-m1-r3.output.diff_hash', if_skipped: '' },
-      C3_SHA256: { from: '$diff-m1-r3.output.artifact_sha256', if_skipped: '' },
-    });
-    for (let r = 4; r <= MAX_ROUNDS; r++) {
-      const t = `m1-r${String(r)}`,
-        before = `m1-r${String(r - 1)}`;
-      expect(n(`fix-${t}`)?.when).toBe(`$gate-${before}.output.verdict == 'fix'`);
-      expect(n(`handoff-${t}`)?.when).toBe(n(`fix-${t}`)?.when);
-      expect(n(`review-${t}`)?.command).toBe('sa-review-delta');
-      expect(n(`diff-${t}`)?.depends_on).toContain(`fix-${t}`);
-      expect(Object.keys(n(`gate-${t}`)?.with ?? {}).filter(k => /^[RC]\d$/.test(k))).toHaveLength(
-        r * 2
-      );
-      expect(n(`gate-${t}`)?.trigger_rule).toBe('none_failed_min_one_success');
-    }
-    expect(n('review-m1-r2')).toMatchObject({
-      command: 'sa-review-delta',
+    expect(find('review-m1').with).toMatchObject({
+      round: '$diff-m1.output.round',
+      ledger: { from: '$diff-m1.output.prior_ledger', if_skipped: '' },
     });
   });
   test('unchanged fix diff skips review only when an earlier review covered its hash', () => {
-    const nodes = nodesOf(build(false));
-    const n = (id: string): N | undefined => nodes.find(x => x.id === id);
-    expect(n('diff-m1-r1')?.with?.prev).toBeUndefined();
-    expect(n('diff-m1-r2')?.with?.prev).toEqual({
-      from: '$diff-m1-r1.output.diff_hash',
-      if_skipped: '',
+    const nodes = allNodesOf(build(false));
+    const diff = nodes.find(n => n.id === 'diff-m1')!;
+    expect(diff.with).toMatchObject({
+      prev: '$LOOP_PREV.diff-m1.output.diff_hash',
+      reviewed_diff_hash: '$LOOP_PREV.gate-m1.output.reviewed_diff_hash',
     });
-    expect(n('diff-m1-r2')?.with?.reviewed_diff_hash).toBe('$gate-m1-r1.output.reviewed_diff_hash');
-    expect(n('review-m1-r1')?.when).toBe("$diff-m1-r1.output.disposition == 'advance'");
-    expect(n('review-m1-r2')?.when).toBe(
-      "$diff-m1-r2.output.disposition == 'advance' && $diff-m1-r2.output.same != 'true' || " +
-        "$diff-m1-r2.output.disposition == 'advance' && $diff-m1-r2.output.reviewed != 'true'"
-    );
-    const when = n('review-m1-r2')!.when!;
-    const outputs = new Map([
-      [
-        'diff-m1-r2',
-        {
-          state: 'completed' as const,
-          output: JSON.stringify({ disposition: 'advance', same: true, reviewed: false }),
-        },
-      ],
-      ['gate-m1-r1', { state: 'completed' as const, output: '{}' }],
-    ]);
-    expect(evaluateCondition(when, outputs)).toMatchObject({ parsed: true, result: true });
-    outputs.set('diff-m1-r2', {
-      state: 'completed',
-      output: JSON.stringify({ disposition: 'advance', same: true, reviewed: true }),
-    });
-    expect(evaluateCondition(when, outputs)).toMatchObject({ parsed: true, result: false });
-    expect(n('gate-m1-r2')).toMatchObject({
-      depends_on: ['diff-m1-r2', 'review-m1-r2'],
-      trigger_rule: 'none_failed_min_one_success',
-    });
+    const when = nodes.find(n => n.id === 'review-m1')!.when!;
+    for (const [same, reviewed, eligible] of [
+      [false, false, true],
+      [true, false, true],
+      [true, true, false],
+    ] as const) {
+      const output = JSON.stringify({
+        review_eligible: reviewEligible('advance', true, same, reviewed, false),
+      });
+      expect(
+        evaluateCondition(when, new Map([['diff-m1', { state: 'completed' as const, output }]]))
+      ).toMatchObject({ parsed: true, result: eligible });
+    }
   });
   test('signoff checks the absolute plan deadline before integration', () => {
     const nodes = nodesOf(build(false, { ...fixture, deadline: '2026-10-10T00:00:00Z' }));
@@ -2174,9 +2088,7 @@ describe('buildWorkflow', () => {
     };
     const nodes = nodesOf(build(false, plan));
     expect(nodes.find(x => x.id === 'human-m2')).toBeUndefined();
-    expect(nodes.find(x => x.id === 'integrate-m2')?.depends_on).toEqual(
-      Array.from({ length: MAX_ROUNDS }, (_, i) => `gate-m2-r${String(i + 1)}`)
-    );
+    expect(nodes.find(x => x.id === 'integrate-m2')?.depends_on).toEqual(['review-loop-m2']);
   });
   test('native approval owns signoff; passed plan deadlines fail generation', () => {
     const approval = (deadline: string) =>
@@ -2190,23 +2102,23 @@ describe('buildWorkflow', () => {
   test('all generated nodes preserve native agent tools', () => {
     const denied = (console: 'claude' | 'codex', id: string): unknown =>
       (
-        nodesOf(build(false, { ...fixture, console })).find(x => x.id === id) as Record<
+        allNodesOf(build(false, { ...fixture, console })).find(x => x.id === id) as Record<
           string,
           unknown
         >
       ).denied_tools;
     // console=codex：@sa-reviewer 解析为 claude；@sa-coder 是 codex
-    expect(denied('codex', 'review-m1-r1')).toBeUndefined();
+    expect(denied('codex', 'review-m1')).toBeUndefined();
     expect(denied('codex', 'code-core')).toBeUndefined();
-    expect(denied('claude', 'review-m1-r1')).toBeUndefined();
+    expect(denied('claude', 'review-m1')).toBeUndefined();
   });
   test('reviewer integrity belongs to the deterministic gate in both consoles', () => {
     const node = (console: 'claude' | 'codex', id: string): Record<string, unknown> =>
-      nodesOf(build(false, { ...fixture, console })).find(x => x.id === id) as Record<
+      allNodesOf(build(false, { ...fixture, console })).find(x => x.id === id) as Record<
         string,
         unknown
       >;
-    for (const id of ['review-m1-r1', 'review-m2-r3']) {
+    for (const id of ['review-m1', 'review-m2']) {
       for (const c of ['claude', 'codex'] as const) {
         expect(node(c, id).mcp).toBeUndefined();
         expect(node(c, id).sandbox).toBeUndefined();
@@ -2531,7 +2443,7 @@ test('SHIFT_LEFT_ACCEPT generated code/repair/fix require acceptance before deli
     const workflow = Bun.YAML.parse(
       readFileSync(join(gen.dir, '.archon/workflows', gen.workflow, `${gen.workflow}.yaml`), 'utf8')
     );
-    const commands = new Set(nodesOf(workflow).map(n => n.command));
+    const commands = new Set(allNodesOf(workflow).map(n => n.command));
     for (const command of ['sa-code', 'sa-repair', 'sa-fix']) {
       expect(commands.has(command)).toBe(true);
       const prompt = readFileSync(join(gen.dir, '.archon/commands', `${command}.md`), 'utf8');
@@ -2663,7 +2575,7 @@ function checkGeneratedRepo(): void {
   const generated = Bun.YAML.parse(
     readFileSync(join(g.dir, '.archon', 'workflows', g.workflow, `${g.workflow}.yaml`), 'utf8')
   );
-  const ai = nodesOf(generated).filter(n => n.command);
+  const ai = allNodesOf(generated).filter(n => n.command);
   expect(JSON.parse(readFileSync(join(g.dir, 'accept-inputs.json'), 'utf8'))).toEqual(
     allNodesOf(generated)
       .filter(n => n.with?.kind === 'accept')
@@ -2846,8 +2758,8 @@ test('role efficiency handoff resolves prior work without model calls or skipped
     join(gen, 'execution.json'),
     JSON.stringify(executionTable(fixture, loadTiers()))
   );
-  const nodes = nodesOf(buildWorkflow(fixture, milestones(fixture), 'handoff', gen, false, NOW));
-  const handoff = nodes.find(n => n.id === 'handoff-m1-r2')!;
+  const nodes = allNodesOf(buildWorkflow(fixture, milestones(fixture), 'handoff', gen, false, NOW));
+  const handoff = nodes.find(n => n.id === 'handoff-m1')!;
   const work = {
     status: 'done',
     changed_files: ['core.txt'],
@@ -2882,6 +2794,9 @@ test('role efficiency handoff resolves prior work without model calls or skipped
     ctx,
     undefined
   );
+  expect(bound.previous_fix).toBe('$LOOP_PREV.fix-m1.output');
+  // The loop executor expands LOOP_PREV after binding, empty on the first repair.
+  bound.previous_fix = '';
   expect(bound.work_code_core).toEqual(work);
   expect(bound.work_repair_core).toBeNull();
   const result = Bun.spawnSync(
@@ -2916,14 +2831,9 @@ test('role efficiency handoff resolves prior work without model calls or skipped
     REPAIR_CORE: null,
   });
   expect(handoff.command).toBeUndefined();
-  expect(nodes.find(n => n.id === 'fix-m1-r2')?.with?.prior_work).toBe(
-    '$handoff-m1-r2.output.handoff'
-  );
+  expect(nodes.find(n => n.id === 'fix-m1')?.with?.prior_work).toBe('$handoff-m1.output.handoff');
   expect(nodes.find(n => n.id === 'repair-core')?.with?.prior_work).toBe('$code-core.output');
-  expect(nodes.find(n => n.id === 'handoff-m1-r3')?.with?.work_fix).toEqual({
-    from: '$fix-m1-r2.output',
-    if_skipped: null,
-  });
+  expect(handoff.with?.previous_fix).toBe('$LOOP_PREV.fix-m1.output');
   ctx.nodeOutputs.set('repair-core', { state: 'failed', output: '', error: 'fixture failure' });
   expect(() =>
     resolveNodeBindings(
@@ -2949,17 +2859,27 @@ test('role efficiency ignores declarations unless review_reason or the diff requ
     p.packages = [{ ...p.packages[0], risk, review, review_reason: reason }];
     if (mode) p.mode = mode;
     const ms = milestones(p);
-    const nodes = nodesOf(buildWorkflow(p, ms, 'roles', '/GEN', false, NOW, tiers));
-    const condition = nodes.find(n => n.id === 'review-m1-r1')!.when!;
+    const nodes = allNodesOf(buildWorkflow(p, ms, 'roles', '/GEN', false, NOW, tiers));
+    const condition = nodes.find(n => n.id === 'review-m1')!.when!;
     expect(
       evaluateCondition(
         condition,
         new Map([
           [
-            'diff-m1-r1',
+            'diff-m1',
             {
               state: 'completed',
-              output: JSON.stringify({ disposition: 'advance', review_required: diffRequired }),
+              output: JSON.stringify({
+                disposition: 'advance',
+                review_required: diffRequired,
+                review_eligible: reviewEligible(
+                  'advance',
+                  Boolean(reason) || diffRequired,
+                  false,
+                  false,
+                  false
+                ),
+              }),
             },
           ],
         ])
@@ -2968,10 +2888,14 @@ test('role efficiency ignores declarations unless review_reason or the diff requ
     expect(nodes.filter(n => n.command).map(n => n.command)).toEqual([
       'sa-code',
       'sa-repair',
+      'sa-fix',
       'sa-review',
-      ...Array.from({ length: MAX_ROUNDS - 1 }, () => ['sa-fix', 'sa-review-delta']).flat(),
+      'sa-fix',
+      'sa-review-delta',
     ]);
-    expect(nodes.find(n => n.id === 'fix-m1-r2')?.when).toBe("$gate-m1-r1.output.verdict == 'fix'");
+    expect(nodes.find(n => n.id === 'fix-m1')?.when).toBe(
+      "$LOOP_PREV.gate-m1.output.verdict == 'fix'"
+    );
     expect(nodes.find(n => n.id === 'verify-core')?.with?.kind).toBe('accept');
     expect(nodes.find(n => n.id === 'settle-core')?.with?.kind).toBe('settle');
     expect(nodes.find(n => n.id === 'settle-core')?.with?.first).toEqual({
@@ -3021,7 +2945,7 @@ test('DURABLE_DELIVERY generated sync receives run id through real Archon execut
   expect(nodesOf(workflow).find(n => n.id === 'sync-review-m1')?.bash).toContain(
     'INPUTS_OUTPUT=sync-review-m1'
   );
-  expect(allNodesOf(workflow).find(n => n.id === 'final-accept-m1')?.with).toMatchObject({
+  expect(allNodesOf(workflow).find(n => n.id === 'diff-resync-m1')?.with).toMatchObject({
     acceptance_evidence: '$ARTIFACTS_DIR/accepted-m1.json',
     delta_remerge: '1',
     terminal: 'unless_resolved',

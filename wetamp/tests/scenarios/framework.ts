@@ -172,7 +172,11 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
     ...base,
     getCapabilities: () => ({ ...base.getCapabilities(), sessionFork: true }),
     async *sendQuery(prompt: string, cwd: string, _resume?: string, options?: SendQueryOptions) {
-      const id = options?.nodeConfig?.nodeId ?? '';
+      const local = options?.nodeConfig?.nodeId ?? '';
+      const id = /^(review|fix)-m1$/.test(local)
+        ? `${local}-r${String((f.agentCalls?.[local] ?? 0) + (local.startsWith('fix-') ? 2 : 1))}`
+        : local;
+      if (id !== local) (f.agentCalls ??= {})[local] = (f.agentCalls?.[local] ?? 0) + 1;
       const agentCall = ((f.agentCalls ??= {})[id] = (f.agentCalls?.[id] ?? 0) + 1);
       ((f.agentPrompts ??= {})[id] ??= []).push(prompt);
       f.roles.push(options?.env?.SUPERAGENT_ROLE ?? '');
@@ -497,7 +501,7 @@ export async function runInProcess(
     }
     if (
       event.event_type === 'node_completed' &&
-      event.step_name === 'gate-m1-r1' &&
+      matchesStep(event, 'gate-m1-r1') &&
       ['S18', 'S19', 'S20', 'S21'].includes(f.spec.id)
     ) {
       writeFileSync(join(f.target, f.spec.agents.code.path), 'target-side\n');
@@ -514,7 +518,11 @@ export async function runInProcess(
       sh('git add post-resync-target.txt && git commit -qm target-advanced-after-resync', f.target);
       f.targetAdvancedAfterResync = true;
     }
-    if (event.event_type === 'node_completed' && event.step_name === f.blockAfterCompletedNode) {
+    if (
+      event.event_type === 'node_completed' &&
+      f.blockAfterCompletedNode &&
+      matchesStep(event, f.blockAfterCompletedNode)
+    ) {
       if (!f.blockMarker) throw new Error('scenario completion block marker missing');
       writeFileSync(f.blockMarker, event.step_name ?? 'unknown');
       if (f.blockMs !== undefined) await Bun.sleep(f.blockMs);
@@ -661,11 +669,11 @@ export async function runInProcess(
       }
       return -1;
     };
-    const last = locate(raw.nodes);
+    let last = locate(raw.nodes);
     if (last < 0 && /^gate-(.+)-r\d+$/.test(stopAfter)) {
       const milestone = /^gate-(.+)-r\d+$/.exec(stopAfter)?.[1];
       const loop = raw.nodes.findIndex(node => node.id === `review-loop-${milestone}`);
-      if (loop >= 0) raw.nodes = raw.nodes.slice(0, loop + 1);
+      last = loop;
     }
     if (last < 0) throw new Error(`focused scenario missing ${stopAfter}`);
     if (last >= 0) raw.nodes = raw.nodes.slice(0, last + 1);
@@ -1062,6 +1070,19 @@ export function retryScenario(
   }
 }
 
+export function matchesStep(
+  event: { event_type: string; step_name?: string | null; data?: Record<string, unknown> },
+  node: string
+): boolean {
+  const match = /^(gate|review|diff|fix)-(m\d+)-r(\d+)$/.exec(node);
+  if (!match) return event.step_name === node;
+  const invocation = event.data?.invocation as { loopPath?: { iteration: number }[] } | undefined;
+  return (
+    event.step_name === `review-loop-${match[2]}.${match[1]}-${match[2]}` &&
+    invocation?.loopPath?.at(-1)?.iteration === Number(match[3])
+  );
+}
+
 export function expectOutcome(
   f: ScenarioFixture,
   result: ScenarioEvidence,
@@ -1075,7 +1096,7 @@ export function expectOutcome(
   for (const [node, count] of Object.entries(spec.counts))
     expect(
       result.events.filter(
-        event => event.event_type === 'node_completed' && event.step_name === node
+        event => event.event_type === 'node_completed' && matchesStep(event, node)
       )
     ).toHaveLength(count);
   expect(result.events.filter(event => event.event_type === 'node_failed').length === 0).toBe(
@@ -1096,7 +1117,7 @@ export function expectOutcome(
 
 export function completedOutput(result: ScenarioEvidence, node: string): Record<string, unknown> {
   const event = result.events.find(
-    value => value.event_type === 'node_completed' && value.step_name === node
+    value => value.event_type === 'node_completed' && matchesStep(value, node)
   );
   expect(event, `${node} did not complete`).toBeDefined();
   const output =

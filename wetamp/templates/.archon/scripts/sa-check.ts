@@ -1444,6 +1444,30 @@ function readAcceptance(path: string): Accept | undefined {
 /** 一次验收：coder 处置 + 命令 + 干净工作区；有 BASE 时另存全量 patch、相对 DELTA_BASE 的增量 patch 与交付范围。 */
 type AcceptResult = Omit<Accept, 'disposition'> & { disposition?: Disposition | 'suspend' };
 
+export function checkpointMatches(
+  candidate: { head: string; diff_hash: string; contract_hash: string },
+  head: string,
+  diff: string,
+  contract: string
+): boolean {
+  return (
+    !!head &&
+    candidate.head === head &&
+    candidate.diff_hash === diff &&
+    candidate.contract_hash === contract
+  );
+}
+
+export function reviewEligible(
+  disposition: string,
+  required: boolean,
+  same: boolean,
+  reviewed: boolean,
+  carried: boolean
+): boolean {
+  return disposition === 'advance' && required && !(same && reviewed) && !carried;
+}
+
 async function acceptOnce(
   tag: string,
   coder: string
@@ -1797,15 +1821,17 @@ async function acceptOnce(
   const dynamicRound = /-r(\d+)$/.exec(tag)?.[1]
     ? Number(/-r(\d+)$/.exec(tag)?.[1])
     : loopIteration();
-  const carriedHit = env('CARRIED_HIT') === '1' || env('CARRIED_HIT') === 'true';
-  const reviewEligible =
-    result.disposition === 'advance' &&
-    !(
-      (result as Partial<Accept>).same &&
-      (result as Partial<Accept>).diff_hash &&
-      (result as Partial<Accept>).diff_hash === env('REVIEWED_DIFF_HASH')
-    ) &&
-    !carriedHit;
+  const contract = acceptanceContractHash();
+  const carriedHit =
+    (dynamicRound === 1 &&
+      checkpointMatches(
+        { head, diff_hash: hash, contract_hash: contract },
+        env('CHECKPOINT_HEAD'),
+        env('CHECKPOINT_DIFF'),
+        env('CHECKPOINT_CONTRACT')
+      )) ||
+    env('CARRIED_HIT') === '1' ||
+    env('CARRIED_HIT') === 'true';
   return {
     ok,
     requirement_contract: requirementContract,
@@ -1824,7 +1850,7 @@ async function acceptOnce(
     delta,
     no_changes: noChanges,
     diff_hash: hash,
-    contract_hash: acceptanceContractHash(),
+    contract_hash: contract,
     // 相同 diff 跳过新评审；gate 仍须核验候选、契约与既有独立评审证据。
     same: env('PREV') !== '' && hash === env('PREV'),
     reviewed: env('REVIEWED_DIFF_HASH') !== '' && hash === env('REVIEWED_DIFF_HASH'),
@@ -1838,7 +1864,9 @@ async function acceptOnce(
     checkout_fingerprint: fingerprint,
     ...(dynamicRound > 0 && tag.startsWith('diff-')
       ? {
+          carried_hit: carriedHit,
           round: dynamicRound,
+          artifact_path: join(artifacts, `${tag}.json`),
           active_diff: dynamicRound === 1 ? patch : delta,
           context_file: join(
             artifacts,
@@ -1851,7 +1879,13 @@ async function acceptOnce(
                   artifacts,
                   `gate-${env('MILESTONE')}-r${String(dynamicRound - 1)}.ledger.json`
                 ),
-          review_eligible: reviewEligible,
+          review_eligible: reviewEligible(
+            result.disposition,
+            scope.review_required || env('EXPLICIT_REVIEW') === '1',
+            !!hash && hash === env('PREV'),
+            !!hash && hash === env('REVIEWED_DIFF_HASH'),
+            carriedHit
+          ),
         }
       : {}),
   };
@@ -3504,18 +3538,19 @@ export function validateRecovery(
 
 function gate(): void {
   const round = Number(env('ROUND')) || loopIteration();
+  const dynamic = loopIteration() > 0 && !/-r(?:resync)?\d+$/.test(env('TAG'));
+  const prefix = env('TAG').startsWith('gate-resync-') ? 'resync-' : '';
+  const diffFile = (n: number) =>
+    join(artifacts, `diff-${prefix}${env('MILESTONE')}-r${String(n)}.json`);
   const pick = (k: string): unknown[] =>
     Array.from({ length: round }, (_, i) => {
-      const key = `${k}${String(i + 1)}`;
-      const bound = json(key);
-      if (bound !== null) return bound;
-      const milestone = env('MILESTONE');
-      const name =
-        k === 'C'
-          ? `diff-${milestone}-r${String(i + 1)}.json`
-          : `${env('TAG')}-r${String(i + 1)}.review.json`;
-      const path = join(artifacts, name);
-      return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as unknown) : null;
+      if (!dynamic) return json(`${k}${String(i + 1)}`);
+      if (i + 1 === round) return json(`${k}1`);
+      const file = join(
+        artifacts,
+        `gate-${env('MILESTONE')}-r${prefix ? 'resync' : ''}${String(i + 1)}.review.json`
+      );
+      return JSON.parse(readFileSync(file, 'utf8')) as unknown;
     });
   if (env('RECOVERY_EVIDENCE') && recoveryHash(env('RECOVERY_EVIDENCE')) !== env('RECOVERY_SHA256'))
     throw new Error('recovery: admission drift');
@@ -3537,9 +3572,12 @@ function gate(): void {
   const reviews = reused?.reviews ?? (pick('R') as (Review | null)[]);
   const bindingErrors: string[] = [];
   const rechecks = Array.from({ length: round }, (_, i) => {
-    const key = `C${String(i + 1)}`,
+    if (dynamic && i + 1 < round)
+      return JSON.parse(readFileSync(diffFile(i + 1), 'utf8')) as Accept;
+    const key = dynamic ? (env('CHECK') ? 'CHECK' : 'C1') : `C${String(i + 1)}`,
       value = env(key),
       path = artifactJsonPath(value);
+    if (!path && dynamic) return JSON.parse(readFileSync(diffFile(i + 1), 'utf8')) as Accept;
     if (!path) return json(key) as Accept | null;
     const bytes = readFileSync(path),
       actualSha256 = createHash('sha256').update(bytes).digest('hex'),
@@ -3551,7 +3589,7 @@ function gate(): void {
     const check = JSON.parse(bytes.toString('utf8')) as Accept;
     const expectedHead = env(`${key}_HEAD`),
       expectedDiffHash = env(`${key}_DIFF_HASH`);
-    if (check.head !== expectedHead || check.diff_hash !== expectedDiffHash)
+    if (key !== 'CHECK' && (check.head !== expectedHead || check.diff_hash !== expectedDiffHash))
       bindingErrors.push(`${key}: artifact head/diff_hash does not match captured node output`);
     return check;
   });
@@ -3569,6 +3607,34 @@ function gate(): void {
   if (recovery && rechecks.at(-1)?.head !== recovery.candidate)
     throw new Error('recovery: acceptance candidate drift');
   const tag = dynamicArtifactTag(env('TAG'));
+  if (
+    dynamic &&
+    round === 1 &&
+    env('CHECKPOINT_FILE') &&
+    (rechecks[0] as (Accept & { carried_hit?: boolean }) | null)?.carried_hit &&
+    bindingErrors.length === 0 &&
+    rechecks[0]?.disposition === 'advance' &&
+    checkoutFingerprint(args => auxiliary(['git', ...args])) ===
+      readCheckoutFingerprint(rechecks[0].checkout_fingerprint)
+  ) {
+    const bytes = readFileSync(env('CHECKPOINT_FILE'));
+    const prior = JSON.parse(bytes.toString('utf8')) as {
+      reviewed_head?: string;
+      reviewed_diff_hash?: string;
+      verdict?: string;
+    };
+    if (
+      prior.reviewed_head !== rechecks[0].head ||
+      prior.reviewed_diff_hash !== rechecks[0].diff_hash ||
+      prior.verdict !== 'pass'
+    )
+      throw new Error('checkpoint: gate drift');
+    writeFileSync(join(artifacts, `${tag}.json`), bytes);
+    writeFileSync(join(artifacts, `gate-${env('MILESTONE')}.latest.json`), bytes);
+    writeFileSync(join(artifacts, `accepted-${env('MILESTONE')}.json`), readFileSync(diffFile(1)));
+    emit({ ...prior, artifact_sha256: sha(bytes.toString('utf8')) });
+    return;
+  }
   const reviewFile = join(artifacts, `${tag}.review.json`);
   writeFileSync(reviewFile, JSON.stringify(reviews.at(-1), null, 2));
   const risk = effectiveRisk(env('RISK'), rechecks);
@@ -3768,7 +3834,7 @@ function gate(): void {
   });
   const serialized = JSON.stringify(out, null, 2);
   if (out.verdict === 'pass') {
-    const accepted = artifactJsonPath(env(`C${String(round)}`));
+    const accepted = dynamic ? diffFile(round) : artifactJsonPath(env(`C${String(round)}`));
     if (accepted) {
       const stable = join(artifacts, `accepted-${m}.json`);
       rmSync(stable, { force: true });

@@ -228,8 +228,8 @@ const mutations: Mutation[] = [
   },
   {
     file: 'src/generate.ts',
-    from: "ref.optional(\n          conditionalOutput<{ artifact_sha256: string }>(binding.node),\n          'artifact_sha256',\n          ''\n        ),",
-    to: "ref.required(\n          output<{ artifact_sha256: string }>(binding.node),\n          'artifact_sha256'\n        ),",
+    from: "ref.optional(conditionalOutput<{ artifact_sha256: string }>(resyncGroup), 'artifact_sha256', '')",
+    to: "ref.required(output<{ artifact_sha256: string }>(resyncGroup), 'artifact_sha256')",
     test: 'tests/scenarios/scenario-rest.test.ts',
     name: 'S3',
     expectedError: '"reason":"producer-not-run"',

@@ -22,6 +22,7 @@ import {
   projectEnvironment,
   type Accept,
   type Ledger,
+  loopIteration,
 } from './sa-check';
 
 /** Content-addressed evidence never changes when an attempt reuses its tag. */
@@ -390,11 +391,16 @@ function publishedReview(artifacts: string, reviewed: string, head: string): boo
 if (import.meta.main) {
   try {
     // Native script nodes use the engine's input channel; frozen CLI callers keep positional args.
-    const [counter, gen, pkg, review, gate] =
+    const [counter, gen, pkg, reviewId, gateId] =
       process.env.INPUTS_COUNTER !== undefined
         ? ['COUNTER', 'GEN', 'PKG', 'REVIEW', 'GATE'].map(k => process.env[`INPUTS_${k}`] ?? '')
         : process.argv.slice(2);
     if (!counter || !gen) throw new Error('context: attempt arguments missing');
+    const iteration = loopIteration();
+    const suffix =
+      iteration && reviewId && !/-r\d+$/.test(reviewId) ? `-r${String(iteration)}` : '';
+    const review = reviewId && reviewId + suffix;
+    const gate = gateId && gateId + suffix;
     const attempt = String(readAttempt(counter));
     let packPath: string | undefined;
     const contextNode = process.env.INPUTS_CONTEXT_NODE;
@@ -428,7 +434,9 @@ if (import.meta.main) {
       const context =
         pointer === 'unknown' ? 'unknown' : (read(pointer.path) as RoleContext | 'unknown');
       const completedGate = gate
-        ? (read(join(artifacts, `${gate}.json`)) as
+        ? ((read(join(artifacts, `${gate}-r1.json`)) !== 'unknown'
+            ? read(join(artifacts, `${gate}-r1.json`))
+            : read(join(artifacts, `${gate}.json`))) as
             | { reviewed_head?: string; verdict?: string }
             | 'unknown')
         : 'unknown';
@@ -438,12 +446,13 @@ if (import.meta.main) {
         review &&
         gate &&
         pointer !== 'unknown' &&
-        pointer.attempt === Number(attempt) &&
         context !== 'unknown' &&
         context.node === review &&
         completedGate !== 'unknown' &&
         completedGate.reviewed_head === context.refs.head &&
-        (context.refs.head === head ||
+        (existsSync(join(artifacts, `${gate}-r1.json`)) ||
+          completedGate.verdict === undefined ||
+          context.refs.head === head ||
           completedGate.verdict === 'fix' ||
           (completedGate.verdict === 'pass' &&
             publishedReview(artifacts, context.refs.head, head)));
@@ -492,7 +501,10 @@ if (import.meta.main) {
       ) {
         packPath = previousPack;
       } else if (contextNode || pkg) {
-        const node = contextNode?.length ? contextNode : `code-${pkg}`;
+        const node =
+          contextNode?.startsWith('fix-') && iteration
+            ? `${contextNode}-r${String(iteration)}`
+            : (contextNode ?? `code-${pkg}`);
         const pointer = contextNode?.startsWith('repair-')
           ? (read(join(artifacts, `${node}.context.json`)) as { path: string } | 'unknown')
           : 'unknown';
@@ -598,14 +610,16 @@ if (import.meta.main) {
       process.env.INPUTS_HANDOFF === '1'
         ? freezeContext(artifacts, {
             version: 1,
-            work: Object.fromEntries(
-              (JSON.parse(process.env.INPUTS_WORK_KEYS ?? '') as string[]).map(key => [
-                key.toUpperCase(),
-                JSON.parse(
-                  process.env[`INPUTS_WORK_${key.replace(/-/g, '_').toUpperCase()}`] ?? ''
+            work: process.env.INPUTS_PREVIOUS_FIX
+              ? { FIX: JSON.parse(process.env.INPUTS_PREVIOUS_FIX) as unknown }
+              : Object.fromEntries(
+                  (JSON.parse(process.env.INPUTS_WORK_KEYS ?? '') as string[]).map(key => [
+                    key.toUpperCase(),
+                    JSON.parse(
+                      process.env[`INPUTS_WORK_${key.replace(/-/g, '_').toUpperCase()}`] ?? ''
+                    ),
+                  ])
                 ),
-              ])
-            ),
           })
         : undefined;
     console.log(

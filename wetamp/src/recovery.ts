@@ -136,9 +136,11 @@ function landReconciled(run: RunView, node: string): boolean {
 /** Read-only delivery reconciliation; admission and transitions stay in Archon. */
 export const unknownEffects = (run: RunView): string[] =>
   engineUnknownEffects(run).filter(node =>
-    authoredNodeId(node).startsWith('publish-')
-      ? !publishRecoverable(run)
-      : node.startsWith('deliver')
-        ? true
-        : !node.startsWith('land') || !landReconciled(run, node)
+    authoredNodeId(node).startsWith('review-loop-')
+      ? false
+      : authoredNodeId(node).startsWith('publish-')
+        ? !publishRecoverable(run)
+        : node.startsWith('deliver')
+          ? true
+          : !node.startsWith('land') || !landReconciled(run, node)
   );

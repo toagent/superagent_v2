@@ -656,8 +656,12 @@ describe('quick', () => {
       expect(plan.packages[0].review_reason).toBe('用户明确要求');
       expect(milestones(plan)[0].review).toBe(true);
       const workflow = buildWorkflow(plan, milestones(plan), 'card', '/GEN', true);
-      expect(JSON.stringify(workflow)).toContain('gate-m1-r6');
-      expect(JSON.stringify(workflow)).not.toContain('gate-m1-r7');
+      expect(workflow.nodes).toContainEqual(
+        expect.objectContaining({
+          id: 'review-loop-m1',
+          loop_group: expect.objectContaining({ max_iterations: 6 }),
+        })
+      );
       expect(() => quickPlan(parseArgs([...args, '--goal', 'conflicting']))).toThrow('not both');
       for (const timeout of ['0', '-1', '1.5', 'NaN', 'Infinity', ''])
         expect(() => quickPlan(parseArgs([...args, '--accept-timeout', timeout]))).toThrow(

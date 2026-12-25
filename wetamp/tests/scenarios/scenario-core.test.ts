@@ -130,7 +130,7 @@ test('generated G2 workflow smoke completes and publishes', async () => {
       counts: {
         'code-p': 1,
         'integrate-m1.resync-m1': 1,
-        'integrate-m1.final-accept-m1': 1,
+        'integrate-m1.integration-ready-m1': 1,
         'integrate-m1.publish-m1': 1,
       },
       published: true,
