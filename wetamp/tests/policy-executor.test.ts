@@ -9,17 +9,9 @@ import type {
   ResultChunk,
   SendQueryOptions,
 } from '../../packages/providers/src/types';
-import {
-  clearRegistry,
-  codexDescriptor,
-  getRegisteredProviders,
-  getRegistration,
-  registerProvider,
-} from '@archon/providers';
-import { registerBuiltinProviders } from '@archon/providers/in-process';
+import { codexDescriptor } from '@archon/providers';
 import {
   executePolicy,
-  installPolicyExecutor,
   MODEL_FAILURE_COOLDOWN_MS,
   wrapPolicyProvider,
 } from '../src/policy-executor';
@@ -878,32 +870,21 @@ test('wrapped hot dispatch stops before native failover, then sends full context
     JSON.stringify({ coder: s.tiers.routing.coder })
   );
   const fallback: { prompt: string; resume?: string; fork?: boolean }[] = [];
-  const registrations = getRegisteredProviders().map(entry => ({ ...entry }));
-  registerBuiltinProviders();
-  const claude = getRegistration('claude');
-  const nativeClaude = claude.factory;
-  let active = true;
-  claude.factory = () =>
-    active
-      ? {
-          ...fake(() => success),
-          async *sendQuery(prompt, _cwd, resume, options) {
-            fallback.push({ prompt, resume, fork: options?.forkSession });
-            yield { ...success, sessionId: 'claude-session' };
-            yield { type: 'settled' };
-          },
-        }
-      : nativeClaude();
-  try {
-    installPolicyExecutor();
-    const provider = wrapPolicyProvider(
-      fake((_options, resume) => ({
-        type: 'result',
-        isError: true,
-        failure: { class: 'transient', evidence: resume ?? 'cold' },
-      })),
-      'codex'
-    );
+  const provider = wrapPolicyProvider(
+    fake((_options, resume) => ({
+      type: 'result',
+      isError: true,
+      failure: { class: 'transient', evidence: resume ?? 'cold' },
+    })),
+    'codex',
+    () =>
+      async function* (prompt, _cwd, resume, options) {
+        fallback.push({ prompt, resume, fork: options?.forkSession });
+        yield { ...success, sessionId: 'claude-session' };
+        yield { type: 'settled' };
+      }
+  );
+  {
     const options = { model: pool[0].model, env: { SA_POLICY_PATH: s.policyPath } };
     await inRuntime(s.root, async () => {
       writeFileSync(
@@ -929,10 +910,6 @@ test('wrapped hot dispatch stops before native failover, then sends full context
       expect(fallback).toEqual([{ prompt: 'full context', resume: undefined, fork: undefined }]);
       expect(cold.at(-2)).not.toHaveProperty('sessionId');
     });
-  } finally {
-    active = false;
-    clearRegistry();
-    for (const registration of registrations) registerProvider(registration);
   }
 });
 
