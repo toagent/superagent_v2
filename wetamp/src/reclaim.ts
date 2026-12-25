@@ -17,7 +17,10 @@ const abandoned = (run: RunRef): boolean =>
   !!run.intervention_events?.some(event => event.action === 'abandon' && event.ok);
 
 // prettier-ignore
-interface Observation { kind?: 'job'; run: string; repo: string; first_offline_at?: number; last_offline_at?: number; last_online_at?: number; count: number; owner: Identity; generation: number }
+interface RunObservation { kind?: undefined; run: string; repo: string; first_offline_at?: number; last_offline_at?: number; last_online_at?: number; count: number; owner: Identity; generation: number }
+// prettier-ignore
+interface JobObservation { kind: 'job'; run: string; repo: string; first_offline_at?: number; last_offline_at?: number; last_online_at?: number; count: number; owner?: Identity; generation: number }
+type Observation = RunObservation | JobObservation;
 // prettier-ignore
 interface Entry { id: string; run: string; from: Identity; to: Identity; expected_generation: number; observation?: Pick<Observation, 'first_offline_at' | 'last_offline_at' | 'count'>; state: 'transferring' | 'transferred' | 'reauthorized' | 'abandoned_attempt'; at: string }
 // prettier-ignore
@@ -116,7 +119,7 @@ export class Reclaimer {
     const ledger = loadLedger(run.run_id);
     mutateLedger(ledger, cur => (cur.intervention_events ??= []).push({ at: new Date(this.now()).toISOString(), action, reason: action, origin: 'engine', source: 'superagent', ok, ...(!ok ? { error: 'Error' } : {}), evidence }));
   }
-  private acceptedAt(o: Observation, scope: ReturnType<typeof runScope>): number | undefined {
+  private acceptedAt(o: RunObservation, scope: ReturnType<typeof runScope>): number | undefined {
     // prettier-ignore
     interface Claim { scope: ReturnType<typeof runScope>; owner: Identity | null; generation: number; history: { owner: Identity | null; generation: number; reason: string }[] }
     // prettier-ignore
@@ -130,7 +133,7 @@ export class Reclaimer {
     return undefined;
   }
   private successorOnline(owner: Identity, since: number): boolean { return records<{ state: string; from: Identity; to: Identity | null; accepted_at: string | null }>(join(this.c.d.sa, 'coord', 'rollovers')).some(r => r.state === 'accepted' && same(r.from, owner) && Date.parse(r.accepted_at ?? '') >= since && !!r.to && this.c.d.presence(r.to).state === 'online'); }
-  private abandon(run: RunRef, o: Observation): void {
+  private abandon(run: RunRef, o: RunObservation): void {
     this.c.scoped(runScope(run), () => { this.c.locked(() => {
       const view = this.c.owner(runScope(run)), repo = this.c.owner({ kind: 'repo', id: runScope(run).repo });
       if (!same(view.owner, o.owner) || view.generation !== o.generation || view.presence.state !== 'offline' || repo.presence.state === 'online' || this.successorOnline(o.owner, o.first_offline_at ?? this.now())) return;
@@ -147,7 +150,7 @@ export class Reclaimer {
   private maintain(observations: Observation[]): void {
     const now = this.now();
     const offlineJobs = new Map(observations.filter(o => o.kind === 'job').map(o => [o.run, o]));
-    for (const job of readJobs().jobs) if (job.state === 'lost' && job.launcher) {
+    for (const job of readJobs().jobs) if (job.state === 'lost' && !job.ended_at) {
       const observed = offlineJobs.get(job.id);
       if (observed?.first_offline_at !== undefined && now - observed.first_offline_at >= LOST_JOB_CLEANUP_MS) try { cleanJob(job.id); } catch { /* A dirty or unintegrated worktree remains recoverable. */ }
     }
@@ -192,13 +195,14 @@ export class Reclaimer {
       if (view.presence.state === 'online') next.push({ run: run.run_id, repo: run.repo, owner: view.owner, generation: view.generation, last_online_at: at, count: 0 });
       else if (view.presence.state === 'offline') next.push({ run: run.run_id, repo: run.repo, owner: view.owner, generation: view.generation, last_online_at: old?.last_online_at, first_offline_at: old?.first_offline_at ?? at, last_offline_at: at, count: (old?.count ?? 0) + 1 });
     }
-    for (const job of readJobs().jobs) if (job.state === 'lost' && job.launcher && !job.ended_at) {
-      const key = this.jobKey(job.id, job.launcher), old = prior.get(key); next.push({ kind: 'job', run: job.id, repo: job.cwd, owner: job.launcher, generation: 0, first_offline_at: old?.first_offline_at ?? at, last_offline_at: at, count: (old?.count ?? 0) + 1 });
+    for (const job of readJobs().jobs) if (job.state === 'lost' && !job.ended_at) {
+      const key = this.jobKey(job.id, job.launcher), old = prior.get(key);
+      next.push({ kind: 'job', run: job.id, repo: job.cwd, ...(job.launcher ? { owner: job.launcher } : {}), generation: 0, first_offline_at: old?.first_offline_at ?? at, last_offline_at: at, count: (old?.count ?? 0) + 1 });
     }
     this.write(this.observations, next); return next;
   }
   private key(scope: ReturnType<typeof runScope>, owner: Identity, generation: number): string { return JSON.stringify([scope, identityKey(owner), generation]); }
-  private jobKey(id: string, owner: Identity): string { return JSON.stringify(['job', id, identityKey(owner)]); }
+  private jobKey(id: string, owner?: Identity): string { return JSON.stringify(['job', id, owner ? identityKey(owner) : 'ownerless']); }
   private finish(run: RunRef, entry: Entry): 'transferred' | 'pending' | 'skipped' {
     return this.c.scoped(runScope(run), () => {
       let view = this.c.owner(runScope(run));

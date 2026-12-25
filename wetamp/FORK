@@ -115,6 +115,9 @@ packages/cli/src/commands/codebase-env.ts
 packages/core/src/config/config-loader.test.ts
 packages/core/src/config/config-loader.ts
 packages/core/src/config/config-types.ts
+# 本地多克隆路径按哈希隔离。
+packages/core/src/handlers/clone.test.ts
+packages/core/src/handlers/clone.ts
 packages/core/src/orchestrator/orchestrator.ts
 packages/core/src/schemas/env-var.ts
 packages/core/src/services/run-attention-watch.test.ts
@@ -169,6 +172,10 @@ packages/cli/src/utils/owned-run-termination.ts
 packages/docs-web/src/content/docs/book/quick-reference.md
 packages/docs-web/src/content/docs/guides/script-nodes.md
 packages/paths/src/plugin-process.ts
+# Claude 插件与能力检测与上游 v0.20.2 等价，底座同步后去重。
+packages/providers/src/claude/capabilities.ts
+packages/providers/src/claude/plugins.test.ts
+packages/providers/src/claude/plugins.ts
 
 # 叠加多批修改，暂无法判断是否保留
 packages/docs-web/src/content/docs/guides/authoring-workflows.md

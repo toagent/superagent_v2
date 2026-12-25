@@ -252,3 +252,28 @@ test('BYPASS_CAPACITY run counts are observed and launch reservations remain exc
     else process.env.ARCHON_HOME = saved;
   }
 });
+
+// prettier-ignore
+test('reportRuns filters workflow_parse_warnings by default and provider_event when opted out', () => {
+  const root = tmp(), saved = process.env.ARCHON_HOME;
+  process.env.ARCHON_HOME = root;
+  const db = new Database(join(root, 'archon.db'));
+  db.run('CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, started_at TEXT, completed_at TEXT, metadata TEXT)');
+  db.run('CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, created_at TEXT, event_order INTEGER, data TEXT)');
+  db.run("INSERT INTO remote_agent_workflow_runs VALUES ('old', 'sa', 'completed', '2026-10-09T00:00:00Z', '2026-10-09T00:01:00Z', '{}'), ('cur', 'sa', 'completed', '2026-10-10T00:00:00Z', '2026-10-10T00:01:00Z', '{}')");
+  const ev = db.prepare("INSERT INTO remote_agent_workflow_events VALUES (?, ?, 'code-a', '2026-10-10T00:00:00Z', ?, ?)");
+  ev.run('old', 'node_completed', 1, '{}'); ev.run('old', 'provider_event', 2, 'not-json'); ev.run('old', 'workflow_parse_warnings', 3, 'not-json');
+  ev.run('cur', 'node_completed', 1, '{}'); ev.run('cur', 'provider_event', 2, '{"attemptId":"a","seq":0}'); ev.run('cur', 'workflow_parse_warnings', 3, 'not-json');
+  db.close();
+  try {
+    const cur = transport.reportRuns('2026-10-10T00:00:00Z', '2026-10-11T00:00:00Z');
+    expect(cur.has('old')).toBe(false);
+    expect(cur.get('cur')?.events.map(e => e.event_type)).toEqual(['node_completed', 'provider_event']);
+    const older = transport.reportRuns('', '2026-10-10T00:00:00Z', { includeProviderEvents: false });
+    expect(older.has('cur')).toBe(false);
+    expect(older.get('old')?.events.map(e => e.event_type)).toEqual(['node_completed']);
+    expect(transport.reportRuns('2026-10-12T00:00:00Z', '2026-10-13T00:00:00Z').size).toBe(0);
+  } finally {
+    if (saved === undefined) delete process.env.ARCHON_HOME; else process.env.ARCHON_HOME = saved;
+  }
+});

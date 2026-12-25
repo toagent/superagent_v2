@@ -1784,3 +1784,33 @@ test('R1-1 AI attempts use native kind and legacy model binding, not node names 
     repair_rounds: 0,
   });
 });
+
+// prettier-ignore
+test('buildReport with --since and humanDecisions skips historical provider_event without changing output', () => {
+  const root = gitRepo(tmp()), keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const, saved = keys.map(k => process.env[k]), argv = process.argv;
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: root, SA_ARCHON_BIN: '' });
+  process.argv = [...argv, '--since', '2026-10-11T00:00:00.000Z'];
+  writeFileSync(join(root, 'plan.json'), JSON.stringify({ packages: [] }));
+  const mk = (id: string, started_at: string) => ({ run_id: id, archon_run_id: id, repo: root, gen_dir: root, plan: join(root, 'plan.json'), branch: 'task', workflow: 'fixture', console: 'the workspace agent', started_at, transcript: '', log: '', recoveries: [] }) as unknown as Ledger;
+  const db = new Database(join(root, 'archon.db'));
+  db.run('CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, started_at TEXT, completed_at TEXT, metadata TEXT)');
+  db.run('CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, created_at TEXT, event_order INTEGER, data TEXT)');
+  db.run(`INSERT INTO remote_agent_workflow_runs VALUES
+    ('old', 'fixture', 'paused', '2026-10-10T00:00:00Z', NULL, '{"approval":{"nodeId":"approval-a","pauseId":"p","message":"Approve?"}}'),
+    ('cur', 'fixture', 'completed', '2026-10-11T00:00:00.000Z', '2026-10-11T00:01:00.000Z', '{}')`);
+  const ev = db.prepare('INSERT INTO remote_agent_workflow_events VALUES (?, ?, ?, ?, ?, ?)');
+  ev.run('old', 'node_started', 'approval-a', '2026-10-10T00:00:00Z', 1, '{}');
+  ev.run('old', 'provider_event', 'code-a', '2026-10-10T00:00:01Z', 2, 'not-json');
+  ev.run('cur', 'workflow_parse_warnings', null, '2026-10-11T00:00:00.000Z', 1, 'not-json');
+  ev.run('cur', 'provider_event', 'code-a', '2026-10-11T00:00:01.000Z', 2, JSON.stringify({ attemptId: 'a', seq: 0, observedAt: '2026-10-11T00:00:01.000Z', event: { type: 'tool_call', toolCallId: 't1', name: 'Bash', rawInput: { command: 'ls' } } }));
+  ev.run('cur', 'provider_event', 'code-a', '2026-10-11T00:00:02.000Z', 3, JSON.stringify({ attemptId: 'a', seq: 1, observedAt: '2026-10-11T00:00:02.000Z', event: { type: 'tool_call_update', toolCallId: 't1', status: 'completed' } }));
+  db.close();
+  try {
+    const report = buildReport([mk('old', '2026-10-10T00:00:00Z'), mk('gone', '2026-10-09T00:00:00Z'), mk('cur', '2026-10-11T00:00:00.000Z')], undefined, { humanDecisions: true });
+    expect(report).toMatchObject({ runs: 1, 'state:completed': 1, provider_timing: { 'cur/cur': [{ cmds: 1 }] } });
+    expect(report.human_decisions).toMatchObject({ decisions: [{ run: 'old', node: 'approval-a', pause: 'p' }], unknown: ['gone'] });
+  } finally {
+    process.argv = argv;
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+  }
+});

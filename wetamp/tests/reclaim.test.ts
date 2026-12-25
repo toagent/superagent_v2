@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -227,4 +227,36 @@ test('held owner online withdraws a pending ask after the run leaves the group',
   heartbeat([{ id: 'r1', kind: 'run', since: new Date(now - 86_400_000).toISOString(), what: 'package', waiting_for: 'human', waited_s: 86_400 }]); r.tick();
   const id = Object.keys(JSON.parse(readFileSync(join(s.sa, 'ntfy/state.json'), 'utf8')).decisions)[0]!; heartbeat([], []); r.tick();
   expect(JSON.parse(readFileSync(join(s.sa, 'ntfy/state.json'), 'utf8')).decisions[id].status).toBe('superseded');
+});
+
+// prettier-ignore
+test('tick observes and retires ownerless lost jobs after one hour while protecting dirty worktrees', () => {
+  let now = 0;
+  const s = setup(() => ({ state: 'offline' })), wt = join(s.root, 'wt-dirty');
+  sh(`git worktree add -b wt-dirty ${JSON.stringify(wt)}`, s.run.repo);
+  writeFileSync(join(wt, 'dirty.txt'), 'uncommitted');
+  mkdirSync(join(s.sa, 'jobs'), { recursive: true });
+  const base = { kind: 'other', cwd: s.run.repo, wrapper_pid: 99999999, pid: 99999999, started_at: new Date(0).toISOString(), state: 'running' };
+  writeFileSync(join(s.sa, 'jobs/plain.json'), JSON.stringify({ ...base, id: 'plain', title: 'plain' }));
+  writeFileSync(join(s.sa, 'jobs/dirty.json'), JSON.stringify({ ...base, id: 'dirty', title: 'dirty', worktree: { repo: s.run.repo, path: wt, branch: 'wt-dirty', base: 'HEAD', created: true } }));
+  const r = new Reclaimer(s.c, () => now, () => ({ id: 'engine', status: 'running' }));
+  const read = (id: string) => JSON.parse(readFileSync(join(s.sa, `jobs/${id}.json`), 'utf8')) as { ended_at?: string; worktree?: unknown };
+  const obs = (id: string) => (JSON.parse(readFileSync(join(s.sa, 'reclaim/observations.json'), 'utf8')) as { kind?: string; run: string; first_offline_at?: number; last_offline_at?: number; count: number }[]).find(o => o.kind === 'job' && o.run === id);
+  r.tick();
+  expect(obs('plain')).toMatchObject({ first_offline_at: 0, last_offline_at: 0, count: 1 });
+  expect(obs('dirty')).toMatchObject({ first_offline_at: 0, last_offline_at: 0, count: 1 });
+  now = 59 * 60_000; r.tick();
+  expect(obs('plain')).toMatchObject({ first_offline_at: 0, last_offline_at: 59 * 60_000, count: 2 });
+  expect(read('plain').ended_at).toBeUndefined();
+  now = 61 * 60_000; r.tick();
+  expect(read('plain').ended_at).toBeDefined();
+  expect(existsSync(wt)).toBe(true);
+  expect(read('dirty').worktree).toBeDefined();
+  unlinkSync(join(wt, 'dirty.txt'));
+  now = 62 * 60_000; r.tick();
+  expect(obs('plain')).toBeUndefined();
+  expect(existsSync(wt)).toBe(false);
+  expect(read('dirty').worktree).toBeUndefined();
+  now = 63 * 60_000; r.tick();
+  expect(read('dirty').ended_at).toBeDefined();
 });
