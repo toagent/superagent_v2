@@ -38,12 +38,21 @@ const plan = (root: string, write: string[], accept: string[]): Plan =>
         title: 'core',
         goal: 'core',
         scope: { write },
-        accept: accept.map(cmd => ({ cmd, timeout_s: 1 })),
+        accept: (accept.length ? accept : ['true']).map(cmd => ({ cmd, timeout_s: 1 })),
         risk: 'G0',
         size: 'S',
       },
     ],
   }) as Plan;
+
+test('empty acceptance and unsafe scope paths block plan precheck', () => {
+  const root = fixture();
+  const subject = plan(root, ['src/../outside'], [' ']);
+  expect(planPrecheck(subject, root).blocking).toEqual([
+    '[core] accept[0] 缺少命令',
+    '[core] scope 路径不合法：src/../outside',
+  ]);
+});
 
 test('generator inputs require registered outputs; non-engine repos are skipped', () => {
   const root = fixture(),

@@ -187,7 +187,7 @@ const base: Reason[] = [
   deterministic('false_handback', 'coder', 'coder', '编码节点零工具调用且短时交回未完成'),
   deterministic('scope_violation', 'coder', 'coder', '交付包含 scope.write 之外的路径'),
   // prettier-ignore
-  deterministic('scope_approval', 'approval', 'human', '越界文件超出 scope.write，等待批准当前diff'),
+  deterministic('scope_approval', 'needs', 'human', '越界文件超出 scope.write，当前变更等待审批'),
   deterministic('acceptance_failed', 'gate', 'coder', '验收失败'),
   deterministic('ruler_invalid', 'gate', 'human', '基线尺子缺失目标断言失败或无法执行'),
   deterministic('vacuous_test', 'gate', 'human', '基线尺子的目标测试已通过'),

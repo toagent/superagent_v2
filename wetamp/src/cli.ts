@@ -2078,6 +2078,7 @@ const retry = (
   newInput = false
 ): RecoverResult => {
   const node = c.node ?? '';
+  if (c.state === 'held:scope') return recoverRun(l, prepare, onEffect);
   const interruptedCheck =
     run &&
     /^(verify|settle|gate)-/.test(node) &&
@@ -2221,7 +2222,7 @@ function decide(l: Ledger, a: Args): number {
     if (c.state === 'held:scope' && c.node) {
       const rollback = recordScopeApproval(l, run, c.node);
       const res = recoverRun(l);
-      if (!res.ok) rollback();
+      if (!res.ok && res.reason !== 'recovery_admission_unknown') rollback();
       print({ run_id: l.run_id, decision: 'approve', ...res });
       return res.ok ? 0 : res.held ? EXIT.held : 1;
     }
@@ -2270,6 +2271,18 @@ function decide(l: Ledger, a: Args): number {
       const res = recoverRun(l);
       print({ run_id: l.run_id, decision: 'reject', package: pkg, ...res });
       return res.ok ? 0 : res.held ? EXIT.held : 1;
+    }
+    if (c.state === 'held:scope' && c.node) {
+      const node = c.node;
+      const evidence = evidenceJson(l, artifactsOf(run), `${node}.json`);
+      intervention(l, 'decide', () => {
+        const path = join(l.gen_dir, 'approvals', `${node}.rejected.json`);
+        mkdirSync(dirname(path), { recursive: true });
+        writeAtomic(path, JSON.stringify({ run: run.id, at: new Date().toISOString(), evidence }));
+        return true;
+      });
+      print({ run_id: l.run_id, decision: 'reject', state: c.state, ok: true });
+      return 0;
     }
     const ok = intervention(
       l,

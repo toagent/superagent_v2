@@ -43,7 +43,7 @@ import { budgetReason, readPolicyAttempts, type PolicyAttempt } from './policy-a
 import { FAILURE_CLASSES, failureClass, type FailureClass } from './failure-class';
 import { nativeEvidence } from './native-models';
 import type { OwnedWorktree } from '@archon/workflows/schemas/workflow-run';
-import { envPrecheck, provisionEnvironment } from './env-precheck';
+import { envPrecheck, provisionEnvironment, staticAcceptanceFailures } from './env-precheck';
 import type { StreamedSubprocessError } from '@archon/workflows/subprocess-output';
 
 type ContractFinding = ReviewerOutput['findings'][number];
@@ -1414,10 +1414,12 @@ function readAcceptance(path: string): Accept | undefined {
 }
 
 /** 一次验收：coder 处置 + 命令 + 干净工作区；有 BASE 时另存全量 patch、相对 DELTA_BASE 的增量 patch 与交付范围。 */
+type AcceptResult = Omit<Accept, 'disposition'> & { disposition?: Disposition | 'suspend' };
+
 async function acceptOnce(
   tag: string,
   coder: string
-): Promise<Record<string, unknown> & Accept & { patch: string; delta: string }> {
+): Promise<Record<string, unknown> & AcceptResult & { patch: string; delta: string }> {
   const log = join(artifacts, `${tag}.log`);
   // retries may reuse this tag; cached failures still reference its original output.
   appendFileSync(log, '');
@@ -1648,6 +1650,7 @@ async function acceptOnce(
     autoApproveScope(pendingScope, policy(), await scopeConflicts(pendingScope, p));
   // On resume, a historical approval applies to this report only if it names an approved edit.
   const scopeDecisionRequest =
+    scope.out_of_scope.length > 0 &&
     !scopeAutoApproved &&
     onlyScopeDecision(coder, pendingScope.length ? undefined : scope.out_of_scope);
   const result = {
@@ -1711,6 +1714,8 @@ async function acceptOnce(
       reason: 'acceptance_failed+review_limit',
       decision: { ...result.decision, kind: 'block', reason: 'acceptance_failed+review_limit' },
     });
+  const scopeNeeds =
+    env('SUSPEND_SCOPE') === '1' && result.reason === 'coder_needs' && onlyScopeDecision(coder);
   const scopeApproval =
     pendingScope.length > 0 &&
     result.disposition === 'advance' &&
@@ -1767,6 +1772,9 @@ async function acceptOnce(
     command_results: commandResults,
     milestone: env('MILESTONE'),
     ...result,
+    ...(scopeNeeds || (scopeApproval && env('SUSPEND_SCOPE') === '1')
+      ? { disposition: 'suspend' as const }
+      : {}),
     failed,
     failures,
     ...(adjudication ? { adjudication } : {}),
@@ -1795,7 +1803,7 @@ async function acceptOnce(
 function finish(
   tag: string,
   out: Record<string, unknown> &
-    Accept &
+    AcceptResult &
     Partial<Pick<Awaited<ReturnType<typeof acceptOnce>>, 'patch' | 'delta'>>
 ): void {
   const scopeStart = env('SCOPE_BASE');
@@ -1826,7 +1834,10 @@ function finish(
         head: out.head ?? '',
         deltaBase: env('DELTA_BASE'),
         scopeBase: env('SCOPE_BASE'),
-        acceptance: out,
+        acceptance: {
+          ...out,
+          disposition: out.disposition === 'suspend' ? undefined : out.disposition,
+        },
         patch: out.patch ?? '',
         delta: out.delta ?? '',
         environment: environmentIdentity(projectEnvironment(process.env)),
@@ -1853,6 +1864,11 @@ function finish(
   const emitted = { ...out, artifact_sha256: sha(serialized) };
   // Audit/control evidence stays in the artifact; downstream packages consume only delivered data.
   const delivered = { diff_hash: out.diff_hash, head: out.head };
+  if (out.disposition === 'suspend') {
+    // Archon 保留当前节点，已有编码与验收产物继续供恢复使用。
+    process.exitCode = 75;
+    return;
+  }
   emit(
     env('KIND') === 'settle' && out.disposition !== 'fail' && env('FULL_OUTPUT') !== '1'
       ? delivered
@@ -2169,7 +2185,7 @@ async function environment(): Promise<void> {
   const ownership = checkoutOwnership();
   if (ownership.error) notes.push(`worktree ownership unavailable: ${ownership.error}`);
   if (!ownership.owned) notes.push('Recovery skipped: current checkout is not proven to be created and owned by this run.');
-  const prepared = await prepareEnvironment(process.cwd(), plan(), log, ownership.owned);
+  const prepared = await prepareEnvironment(process.cwd(), plan(), log, ownership.owned, env('STATIC_ACCEPTANCE') === '1');
   notes.push(...prepared.notes);
   const out = { ...prepared, notes, head: git('rev-parse', 'HEAD').trim() };
   writeFileSync(join(artifacts, 'environment.json'), JSON.stringify(out));
@@ -2178,9 +2194,16 @@ async function environment(): Promise<void> {
 }
 /** Recovery authorization belongs to the caller that established checkout ownership. */
 // prettier-ignore
-export async function prepareEnvironment(cwd: string, p: Parameters<typeof environmentChecks>[0], log: string, owned: boolean) {
+export async function prepareEnvironment(cwd: string, p: Parameters<typeof environmentChecks>[0], log: string, owned: boolean, checkAcceptance = false) {
   writeFileSync(log, '');
-  const { environment: precheck, provisioned, notes } = await dependencyEnvironment(cwd, owned);
+  const staticFailures = checkAcceptance ? staticAcceptanceFailures(cwd, p.packages) : [];
+  const { environment: precheck, provisioned, notes } = staticFailures.length
+    ? {
+        environment: { ok: false, dependencies: 'unknown' as const, hooks: 'unknown' as const,
+          failures: staticFailures.map(evidence => ({ failure_class: 'test_env' as const, evidence, recovery: [] })) },
+        provisioned: [], notes: [],
+      }
+    : await dependencyEnvironment(cwd, owned);
   appendFileSync(log, `${JSON.stringify(precheck)}\n`);
   const failures: CheckFailure[] = precheck.failures.map(f => ({
     command: 'env-precheck', failure_class: f.failure_class, evidence: log,

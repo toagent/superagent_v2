@@ -12,7 +12,7 @@ import { Database } from 'bun:sqlite';
 import { hostname } from 'node:os';
 import { gitRepo, sh, tmp, trackTestChild } from '../helpers';
 import { resetDatabase } from '../../../packages/core/src/db/connection';
-import { failWorkflowRun } from '../../../packages/core/src/db/workflows';
+import { failWorkflowRun, getWorkflowRun } from '../../../packages/core/src/db/workflows';
 import { superviseTick, loadLedger, ledgerPath, main } from '../../src/cli';
 import * as archonModule from '../../src/archon';
 import * as coordModule from '../../src/coord';
@@ -213,6 +213,11 @@ test('S3: review repair round binds the executed gate and publishes once', async
       published: true,
     });
 
+    const completedFix = result.events.find(
+      event => event.event_type === 'node_completed' && event.step_name === 'fix-m1-r2'
+    );
+    expect(completedFix?.data).toMatchObject({ session_forked: true });
+    expect(f.agentPrompts?.['fix-m1-r2']?.[0]).toContain('fix-m1-r2.md.resume.md');
     expectPublishedGate(result, 2);
     expect(
       result.events.some(
@@ -239,8 +244,26 @@ test('scope request approve completes', async () => {
   process.env.FAKE_CODER_SCENARIO = 'scope_request';
   try {
     const first = await runInProcess(f);
-    expect(first.terminal.failed).toEqual([first.runId]);
-    expect(retryScenario(f, first, { approve: true })).toBe('held:scope');
+    const run = await getWorkflowRun(first.runId);
+    expect(run).toMatchObject({ status: 'paused', metadata: { wait: { nodeId: 'verify-p' } } });
+    const original = archonModule.archon;
+    const ledger = loadLedger(first.runId);
+    const identity = spyOn(coordModule, 'caller').mockReturnValue(ledger.controller!);
+    const transport = spyOn(archonModule, 'archon').mockImplementation((args, ...rest) => {
+      if (args[0] === 'workflow' && args[1] === 'get')
+        return { code: 0, out: JSON.stringify(run), err: '' };
+      if (args[0] === 'workflow' && args[1] === 'resume')
+        return { code: 0, out: JSON.stringify({ ok: true, runId: first.runId }), err: '' };
+      return original(args, ...rest);
+    });
+    try {
+      expect(main(['decide', first.runId, 'reject'])).toBe(0);
+      expect(await getWorkflowRun(first.runId)).toMatchObject({ status: 'paused' });
+      expect(main(['decide', first.runId, 'approve'])).toBe(0);
+    } finally {
+      transport.mockRestore();
+      identity.mockRestore();
+    }
     expect(existsSync(join(f.home, 'gen', first.runId, 'approvals/human-scope-p.json'))).toBeTrue();
     const resumed = await resumeInProcess(f);
     expect(resumed.terminal.completed).toEqual([first.runId]);
@@ -713,14 +736,18 @@ test('S10: resume after m1 publishes and m2 advances HEAD', async () => {
     });
     expect(result.terminal.completed).toEqual([state.runId]);
     for (const [step, count] of Object.entries({
-      'review-context-m1-r2': 2,
+      'attempt-m1': 1,
+      'package-attempt-p': 1,
+      'code-p': 1,
+      'review-context-m1-r2': 1,
       'review-m1-r1': 1,
       'review-m1-r2': 1,
       'integrate-m1.publish-m1': 1,
       'integrate-m2.publish-m2': 1,
     }))
       expect(
-        result.events.filter(e => e.event_type === 'node_completed' && e.step_name === step)
+        result.events.filter(e => e.event_type === 'node_completed' && e.step_name === step),
+        step
       ).toHaveLength(count);
   });
 }, 120_000);

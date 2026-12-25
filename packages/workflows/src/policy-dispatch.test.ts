@@ -75,6 +75,21 @@ for (const failure of ['overloaded', 'quota_exhausted', 'transient'] as const)
     });
   });
 
+test('a fallback receives neither the original session nor its fork option', async () => {
+  const s = setup();
+  s.execution.options = candidate => ({ model: candidate.model, forkSession: true });
+  s.execution.sendQueryFor = () =>
+    async function* (_prompt, _cwd, session, options) {
+      expect(session).toBeUndefined();
+      expect(options?.forkSession).toBeFalse();
+      yield { type: 'result', text: 'done', resumed: false };
+      yield { type: 'settled' };
+    };
+  const chunks = await collect(executePolicy(s.execution, 'p', '/scratch', 'original'));
+  expect(chunks.at(-2)).toMatchObject({ type: 'result', text: 'done' });
+  expect(chunks.at(-2)).not.toHaveProperty('resumed');
+});
+
 test('VENDOR_FAILOVER unclassified throw preserves failure without reassignment', async () => {
   const s = setup();
   s.execution.sendQuery = async function* () {

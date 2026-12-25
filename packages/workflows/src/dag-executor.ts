@@ -45,7 +45,7 @@ import {
   recordDerivedExecution,
   recordNodeState,
 } from './node-event-write';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { basename, isAbsolute, join as joinPath, resolve as resolvePath } from 'path';
 import { execFileAsync, resolveBashPath } from '@archon/git';
@@ -2282,6 +2282,7 @@ async function executeNodeInternal(
 
   // Standard variable substitution
   let substitutedPrompt: string;
+  let resumeContextRef: string | undefined;
   try {
     // Node-local bindings (#2637): a command node's `with:` map resolves against
     // upstream outputs and merges OVER the run's inputs into the `$INPUTS` bag —
@@ -2307,6 +2308,13 @@ async function executeNodeInternal(
         : undefined;
     const promptInputs =
       nodeBindings !== undefined ? { ...(runInputs ?? {}), ...nodeBindings } : runInputs;
+    if (
+      resumeSessionId !== undefined &&
+      resumeIntent === 'source-fork' &&
+      nodeBindings?.resume_context === '1' &&
+      typeof nodeBindings.context_node === 'string'
+    )
+      resumeContextRef = `$${nodeBindings.context_node}.output.context_pack_path`;
     substitutedPrompt = buildPromptWithContext(
       rawPrompt,
       workflowRun.id,
@@ -2332,7 +2340,12 @@ async function executeNodeInternal(
   }
 
   // Substitute upstream node output references
-  const finalPrompt = substituteNodeOutputRefs(substitutedPrompt, nodeOutputs);
+  let finalPrompt = substituteNodeOutputRefs(substitutedPrompt, nodeOutputs);
+  if (resumeContextRef !== undefined) {
+    const path = substituteNodeOutputRefs(resumeContextRef, nodeOutputs);
+    if (path && existsSync(`${path}.resume.md`))
+      finalPrompt = finalPrompt.replaceAll(path, `${path}.resume.md`);
+  }
 
   const streamingMode = platform.getStreamingMode();
 
@@ -3913,6 +3926,15 @@ async function executeScriptNode(
     }
   }
 
+  const wait = workflowRun.metadata?.wait;
+  const scopeWait =
+    node.with?.suspend_scope === '1' &&
+    isWorkflowWaitContext(wait) &&
+    wait.kind === 'attention' &&
+    wait.owner === 'node' &&
+    wait.nodeId === node.id
+      ? wait
+      : undefined;
   let certified: ReturnType<typeof certifyExecOutput>;
   try {
     const { stdout, stderr, credentialValues } = await runSubprocess(execContext, cmd, args, {
@@ -3952,6 +3974,28 @@ async function executeScriptNode(
     await assertExecArtifactPointers(workflowRun, node, certified.structuredOutput);
   } catch (error) {
     const err = error as RawSubprocessRejection;
+    if (node.with?.suspend_scope === '1' && err.code === 75) {
+      const suspended = finishNodeExecution(
+        execution,
+        { status: 'suspended', point: 'wait' },
+        {
+          output: { text: '' },
+        }
+      );
+      await deps.store.pauseWorkflowRunForWait(
+        workflowRun.id,
+        {
+          kind: 'attention',
+          owner: 'node',
+          nodeId: node.id,
+          waitingSince: scopeWait?.waitingSince ?? new Date().toISOString(),
+          message: `Scope decision required for '${node.id}'`,
+        },
+        scopeWait ? { kind: 'continued' } : { kind: 'started', stepName }
+      );
+      await recordDerivedExecution({ logDir }, suspended);
+      return serializeNodeOutput(suspended);
+    }
     // See executeBashNode: a contract failure (#2453) stays outside subprocess classification.
     const contractFailure = error instanceof ExecOutputContractError;
     const isTimeout = !contractFailure && isSubprocessTimeout(err);
@@ -4004,27 +4048,38 @@ async function executeScriptNode(
 
   const persistedOutput = formatPersistedNodeOutput(output, artifactsDir, stepName);
 
-  return recordNodeState(
-    { store: deps.store, logDir },
-    finishNodeExecution(
-      execution,
-      { status: 'completed' },
-      {
-        durationMs: duration,
-        output: {
-          text: output,
-          structured: certified.structuredOutput,
-          declaredOutputPaths: certified.declaredOutputPaths,
-          persisted: {
-            text: persistedOutput.nodeOutput,
-            truncated: persistedOutput.truncated,
-            originalBytes: persistedOutput.originalBytes,
-            spillPath: persistedOutput.spillPath,
-          },
+  const completed = finishNodeExecution(
+    execution,
+    { status: 'completed' },
+    {
+      durationMs: duration,
+      output: {
+        text: output,
+        structured: certified.structuredOutput,
+        declaredOutputPaths: certified.declaredOutputPaths,
+        persisted: {
+          text: persistedOutput.nodeOutput,
+          truncated: persistedOutput.truncated,
+          originalBytes: persistedOutput.originalBytes,
+          spillPath: persistedOutput.spillPath,
         },
-      }
-    )
+      },
+    }
   );
+  if (scopeWait) {
+    const cleared = await deps.store.clearWorkflowWaitContext(workflowRun.id, scopeWait, {
+      stepName,
+      execution: completed,
+      result: {
+        status: 'satisfied',
+        waited_ms: Math.max(0, Date.now() - Date.parse(scopeWait.waitingSince)),
+      },
+    });
+    if (!cleared.cleared) throw new Error(`Script node '${node.id}' lost its scope wait cursor`);
+    await recordDerivedNodeState({ logDir }, node, cleared.nodeEvent);
+    return serializeNodeOutput(completed);
+  }
+  return recordNodeState({ store: deps.store, logDir }, completed);
 }
 
 /** Cap for the iteration-output excerpt embedded in gate messages — keeps the
@@ -9533,6 +9588,7 @@ interface RunLayersContext extends RunInputs, RunDerived {
   /** Resume cache: node ids that completed in a prior run (top-level only; undefined for body). */
   priorCompletedNodes?: Map<string, PersistedNodeOutput>;
   nodeSessionHandles?: Map<string, SequentialSessionCursor>;
+  resumeForcedNodes?: ReadonlySet<string>;
   namedResumeSourceIds?: ReadonlySet<string>;
   bodySessionCursors?: Map<string, SessionCursor>;
   bodySessionCursorAncestry?: Map<string, Map<string, SessionCursor>>;
@@ -9871,8 +9927,10 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
             // Unlike ordinary node-local rules, a composed boundary governs the whole block,
             // so resume must not let a stale completed descendant cross a newly-false gate.
             const priorCompletedNodes = ctx.priorCompletedNodes;
-            const isCachedPriorSuccess =
-              priorCompletedNodes?.has(node.id) === true && !node.always_run;
+            const forceResume =
+              (ctx.stepNamePrefix === '' ? ctx.resumeForcedNodes?.has(node.id) : undefined) ??
+              node.always_run === true;
+            const isCachedPriorSuccess = priorCompletedNodes?.has(node.id) === true && !forceResume;
             const composedBoundaryDecision = checkComposedBlockBoundaries(
               node,
               ctx.nodeOutputs,
@@ -9896,7 +9954,7 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                   ctx.artifactsDir,
                   stepName
                 );
-              if (node.always_run) {
+              if (forceResume) {
                 getLog().info({ nodeId: node.id }, 'dag.node_always_run_resume_forced');
                 const alwaysRunStepName = ctx.stepNamePrefix + node.id;
                 // The prior value being reset can be arbitrarily large — getDagResumeSnapshot
@@ -10397,9 +10455,31 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
 
             // 5. Determine session. An explicit named ancestor has first priority and
             // is independent of the ambient sequential cursor and parallel-layer reset.
+            const bindings =
+              node.source.kind === 'command' ? node.source.with : readComposedBindings(node);
+            const preferred =
+              bindings?.resume_context === '1' &&
+              isNodeContextResume(node.context) &&
+              node.context.resume.startsWith('code-') &&
+              bindings.resume_preferred === node.context.resume.replace(/^code-/, 'repair-') &&
+              ctx.nodeOutputs.get(bindings.resume_preferred)?.state === 'completed'
+                ? bindings.resume_preferred
+                : undefined;
+            const preferredHandle =
+              typeof preferred === 'string' ? ctx.nodeSessionHandles?.get(preferred) : undefined;
             const namedResumeSourceNodeId = isNodeContextResume(node.context)
-              ? node.context.resume
+              ? typeof preferred === 'string' &&
+                preferredHandle?.provider === provider &&
+                preferredHandle.sessionId.trim()
+                ? preferred
+                : node.context.resume
               : undefined;
+            const sessionNode =
+              namedResumeSourceNodeId &&
+              isNodeContextResume(node.context) &&
+              namedResumeSourceNodeId !== node.context.resume
+                ? { ...node, context: { resume: namedResumeSourceNodeId } }
+                : node;
             const hasNamedSessionResume = namedResumeSourceNodeId !== undefined;
             let resumeSessionId: string | undefined;
             let resumeIntent: SessionResumeIntent = hasNamedSessionResume
@@ -10410,31 +10490,37 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
               const ownerCursor = ctx.bodySessionCursors?.get(node.id);
               if (ownerCursor !== undefined) resumeIntent = 'owner-continuation';
               const sourceHandle = ownerCursor ?? ctx.nodeSessionHandles?.get(sourceNodeId);
-              if (sourceHandle === undefined) {
-                throw new Error(
-                  `Node '${node.id}' cannot resume '${sourceNodeId}': the completed source has no available provider session.`
-                );
-              }
-              if (sourceHandle.sessionId.trim() === '') {
-                throw new Error(
-                  `Node '${node.id}' cannot resume '${sourceNodeId}': the completed source has no available provider session.`
-                );
-              }
-              if (sourceHandle.provider !== provider) {
-                throw new Error(
-                  `Node '${node.id}' cannot resume '${sourceNodeId}': source provider '${sourceHandle.provider}' does not match resolved provider '${provider}'.`
-                );
-              }
               const caps = ctx.deps.getAgentProvider(provider).getCapabilities();
-              if (
-                !caps.sessionResume ||
-                (resumeIntent === 'source-fork' && caps.sessionFork !== true)
-              ) {
-                throw new Error(
-                  `Node '${node.id}' cannot resume '${sourceNodeId}': resolved provider '${provider}' does not support immutable session forks.`
-                );
+              const sourceModel =
+                ctx.nodeOutputs.get(sourceNodeId)?.execution?.binding.model?.requested;
+              const unavailable = !sourceHandle?.sessionId.trim()
+                ? 'the completed source has no available provider session'
+                : sourceHandle.provider !== provider
+                  ? `source provider '${sourceHandle.provider}' does not match resolved provider '${provider}'`
+                  : bindings?.resume_context === '1' &&
+                      sourceModel &&
+                      resolvedNodeModel &&
+                      sourceModel !== resolvedNodeModel
+                    ? 'the source session belongs to a different requested model'
+                    : !caps.sessionResume ||
+                        (resumeIntent === 'source-fork' && caps.sessionFork !== true)
+                      ? `resolved provider '${provider}' does not support immutable session forks`
+                      : undefined;
+              if (unavailable !== undefined) {
+                if (bindings?.resume_context !== '1' || resumeIntent === 'owner-continuation')
+                  throw new Error(
+                    `Node '${node.id}' cannot resume '${sourceNodeId}': ${unavailable}.`
+                  );
+                resumeIntent = 'fresh-fallback';
+                await ctx.deps.store.createWorkflowEvent({
+                  workflow_run_id: ctx.workflowRun.id,
+                  event_type: 'node_session_not_continued',
+                  step_name: ctx.stepNamePrefix + node.id,
+                  data: { nodeId: node.id, source_node_id: sourceNodeId, reason: unavailable },
+                });
+              } else {
+                resumeSessionId = sourceHandle?.sessionId;
               }
-              resumeSessionId = sourceHandle.sessionId;
             }
 
             // Legacy scalar/default selection — parallel or context:fresh → always fresh.
@@ -10604,7 +10690,7 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                 );
                 const attemptOutput = await executeNodeInternal(
                   ctx,
-                  node,
+                  sessionNode,
                   provider,
                   nodeOptions,
                   resumeFallbackFresh ? undefined : resumeSessionId,
@@ -11698,15 +11784,51 @@ export async function executeDagWorkflow(
 
   // Pre-populate nodeOutputs from prior run so already-completed nodes are
   // treated as done for trigger-rule and $nodeId.output substitution purposes.
-  // Nodes flagged `always_run: true` are excluded — they re-execute on resume
-  // and downstream consumers must see the fresh output, not the cached one.
+  const resumeForcedNodes = new Set<string>();
+  // 已发布里程碑封闭旧版上下文生产者。显式重试由持久化计数驱动。
+  const closed = new Set<string>();
   if (priorCompletedNodes && priorCompletedNodes.size > 0) {
     const nodesById = new Map(workflow.nodes.map(n => [n.id, n]));
+    if (workflow.name.startsWith('sa-')) {
+      const pending = workflow.nodes.filter(
+        node => node.id.startsWith('integrate-') && priorCompletedNodes.has(node.id)
+      );
+      for (const boundary of pending) {
+        for (const id of boundary.depends_on ?? []) {
+          const node = nodesById.get(id);
+          if (node && !closed.has(id)) {
+            closed.add(id);
+            pending.push(node);
+          }
+        }
+      }
+    }
     let prepopulatedCount = 0;
     for (const [nodeId, prior] of priorCompletedNodes) {
       const node = nodesById.get(nodeId);
-      // Nodes flagged always_run re-execute on resume — leave them for fresh output.
-      if (node?.always_run) continue;
+      let force = node?.always_run === true;
+      if (node?.kind === 'exec' && node.script === 'sa-context') {
+        const counter = node.with?.counter;
+        if (node.with?.resume_counter === '1' && typeof counter === 'string') {
+          let attempt = '0';
+          try {
+            attempt = readFileSync(counter, 'utf8').trim();
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+          const value: unknown = prior.structuredOutput ?? JSON.parse(prior.output);
+          force =
+            typeof value !== 'object' ||
+            value === null ||
+            !('attempt' in value) ||
+            value.attempt !== attempt;
+        } else if (closed.has(nodeId)) force = false;
+        else if (node.with?.resume_review === '1') force = true;
+      }
+      if (force) {
+        resumeForcedNodes.add(nodeId);
+        continue;
+      }
       // A local producer's loaded definition owns its contract, so its strict
       // `$node.output.<path>` contract survives resume (#2091) and matches the load-time
       // check, even when the row was written by an older binary that recorded only
@@ -11774,7 +11896,14 @@ export async function executeDagWorkflow(
   const namedResumeSourceIds = new Set<string>();
   const collectNamedSources = (nodes: readonly DagNode[]): void => {
     for (const node of nodes) {
-      if (isNodeContextResume(node.context)) namedResumeSourceIds.add(node.context.resume);
+      if (isNodeContextResume(node.context)) {
+        namedResumeSourceIds.add(node.context.resume);
+        const preferred =
+          node.kind === 'agent' && node.source.kind === 'command'
+            ? node.source.with?.resume_preferred
+            : undefined;
+        if (typeof preferred === 'string') namedResumeSourceIds.add(preferred);
+      }
       if (isLoopGroupNode(node)) collectNamedSources(resolvedBodyNodes(node.loop_group));
     }
   };
@@ -11868,6 +11997,7 @@ export async function executeDagWorkflow(
     afterLayer: persistAuthoredOutcome,
     priorCompletedNodes,
     nodeSessionHandles,
+    resumeForcedNodes,
     namedResumeSourceIds,
     lastSequentialSession: undefined,
     warnedProviderConflicts: new Set<string>(),

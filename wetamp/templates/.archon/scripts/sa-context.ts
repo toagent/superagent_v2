@@ -196,6 +196,18 @@ export function prepareContext(input: Parameters<typeof roleContext>[0]): string
   return freezeContext(input.artifacts, roleContext(input));
 }
 
+const privatePath = (path: string) =>
+  path
+    .split(/[\\/]/)
+    .some(
+      part =>
+        part === '_private' ||
+        part === '.git' ||
+        /^\.env/i.test(part) ||
+        /\.pem$/i.test(part) ||
+        /key/i.test(part)
+    );
+
 /** Runtime snapshots are reference data, never acceptance or permission evidence. */
 export function contextPack(
   gen: string,
@@ -213,17 +225,6 @@ export function contextPack(
   };
   const inside = (path: string) => within(root, path);
   const project = context.codegraph.projectPath;
-  const privatePath = (path: string) =>
-    path
-      .split(/[\\/]/)
-      .some(
-        part =>
-          part === '_private' ||
-          part === '.git' ||
-          /^\.env/i.test(part) ||
-          /\.pem$/i.test(part) ||
-          /key/i.test(part)
-      );
   const capabilities = skills ? context.capabilities : withoutSkills(context.capabilities);
   const sections = [
     '## 职责 manifest\n' +
@@ -398,6 +399,7 @@ if (import.meta.main) {
     let packPath: string | undefined;
     const contextNode = process.env.INPUTS_CONTEXT_NODE;
     const artifacts = process.env.ARTIFACTS_DIR ?? '';
+    const resume = process.env.INPUTS_RESUME_CONTEXT === '1';
     if (!artifacts && (pkg || review || contextNode || process.env.INPUTS_HANDOFF === '1'))
       throw new Error('context: ARTIFACTS_DIR missing');
     if (pkg && process.env.INPUTS_GENERATED_PATHS) {
@@ -477,7 +479,19 @@ if (import.meta.main) {
         } else if (pointer.attempt !== Number(attempt))
           writeFileSync(reviewPointer, JSON.stringify({ ...pointer, attempt: Number(attempt) }));
       }
-      if (contextNode || pkg) {
+      const previous = pkg
+        ? (read(join(artifacts, `code-${pkg}.context.json`)) as { attempt?: string } | 'unknown')
+        : 'unknown';
+      const previousPack = join(artifacts, 'contexts', `code-${pkg}.md`);
+      if (
+        pkg &&
+        previous !== 'unknown' &&
+        (previous.attempt ?? '0') === attempt &&
+        existsSync(join(artifacts, `settle-${pkg}.json`)) &&
+        existsSync(previousPack)
+      ) {
+        packPath = previousPack;
+      } else if (contextNode || pkg) {
         const node = contextNode?.length ? contextNode : `code-${pkg}`;
         const pointer = contextNode?.startsWith('repair-')
           ? (read(join(artifacts, `${node}.context.json`)) as { path: string } | 'unknown')
@@ -498,7 +512,7 @@ if (import.meta.main) {
               });
         if (pkg) {
           const path = freezeContext(artifacts, context);
-          writeFileSync(join(artifacts, `${node}.context.json`), JSON.stringify({ path }));
+          writeFileSync(join(artifacts, `${node}.context.json`), JSON.stringify({ path, attempt }));
         }
         packPath = join(artifacts, 'contexts', `${node}.md`);
         mkdirSync(dirname(packPath), { recursive: true });
@@ -514,6 +528,61 @@ if (import.meta.main) {
             : markdown
         );
         writeFileSync(packPath, markdown);
+        if (resume) {
+          const acceptance = context.acceptance;
+          const source = process.env.INPUTS_RESUME_SOURCE;
+          const pointer = source
+            ? (read(join(artifacts, `${source}.context.json`)) as { path: string } | 'unknown')
+            : 'unknown';
+          const original =
+            pointer === 'unknown' ? 'unknown' : (read(pointer.path) as RoleContext | 'unknown');
+          const base = original === 'unknown' ? context.refs.delta_base : original.refs.head;
+          const changed = Bun.spawnSync(['git', 'diff', '--name-only', '-z', base, 'HEAD'], {
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const files = changed.stdout
+            .toString()
+            .split('\0')
+            .filter(path => path && !privatePath(path));
+          const diff = files.length
+            ? Bun.spawnSync(
+                [
+                  'git',
+                  '--literal-pathspecs',
+                  'diff',
+                  '--no-ext-diff',
+                  '--no-textconv',
+                  base,
+                  'HEAD',
+                  '--',
+                  ...files,
+                ],
+                { stdout: 'pipe', stderr: 'pipe' }
+              )
+            : undefined;
+          writeFileSync(
+            `${packPath}.resume.md`,
+            [
+              '## 续接修复',
+              JSON.stringify(
+                {
+                  node,
+                  refs: context.refs,
+                  scope: context.execution.scope,
+                  failed: typeof acceptance === 'string' ? 'unknown' : acceptance.failed,
+                },
+                null,
+                2
+              ),
+              '上一轮报告、验收日志和提示见本节点任务输入。',
+              '## 当前差异',
+              changed.exitCode !== 0 || (diff && diff.exitCode !== 0)
+                ? 'unknown'
+                : (diff?.stdout.subarray(0, 24_000).toString() ?? '无差异'),
+            ].join('\n')
+          );
+        }
         if (pkg)
           writeFileSync(
             join(dirname(packPath), `${node}.lessons.json`),

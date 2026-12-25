@@ -313,6 +313,10 @@ export function buildWorkflow(
         : {}),
     };
   };
+  const hotResume = (pkg: Pkg, source = `code-${pkg.id}`): Node => {
+    const route = execution(`code-${pkg.id}`);
+    return fake || route.context === 'fresh' ? {} : { context: { resume: source } };
+  };
   const planPath = join(gen, 'plan.json');
   const policyPath = join(gen, 'policy.json');
   // fake 不查执行层台账：身份记 fake、预算不检查（桩节点没有 spend/binding）
@@ -322,7 +326,7 @@ export function buildWorkflow(
     check(
       'environment',
       [],
-      { kind: 'env', plan: planPath, ...ledger },
+      { kind: 'env', plan: planPath, static_acceptance: '1', ...ledger },
       {
         // Precheck can prescribe one install and one prepare command, each with its own limit.
         timeout:
@@ -491,6 +495,9 @@ export function buildWorkflow(
           gen,
           context_node: resolve,
           context_packages: m.packages.map(p => p.id),
+          ...(resumable && m.packages.length === 1
+            ? { resume_context: '1', resume_source: `code-${m.packages[0].id}` }
+            : {}),
         },
         depends_on: [id],
         when: `$${id}.output.status == 'conflict'`,
@@ -499,18 +506,17 @@ export function buildWorkflow(
       const owner = m.packages[0];
       target.push({
         id: resolve,
-        ...(resumable && m.packages.length === 1
-          ? { context: { resume: `code-${owner.id}` } }
-          : {}),
         command: 'sa-repair',
         retry: { on_error: 'transient' },
         model: '@sa-coder',
         ...execution(`repair-${owner.id}`),
+        ...(resumable && m.packages.length === 1 ? hotResume(owner) : {}),
         with: {
           pkg: owner.id,
           brief: brief(owner),
           hint: join(gen, 'hints', `${owner.id}.md`),
           context_node: context,
+          ...(resumable && m.packages.length === 1 ? { resume_context: '1' } : {}),
           prior_work: ref.value(syncHandle),
           reason: 'sync_conflict',
           accept_log: `$ARTIFACTS_DIR/${id}.json`,
@@ -789,7 +795,6 @@ export function buildWorkflow(
         integrationNodes.push({
           id: reviewContext,
           when: reviewWhen,
-          always_run: true,
           depends_on: [reviewAttempt],
           ...attemptInputs(attemptPath(gen, reviewer), '', reviewContract, gate, {
             context_pointer: reviewer,
@@ -965,9 +970,8 @@ export function buildWorkflow(
     const attempt = `attempt-${m.id}`;
     nodes.push({
       id: attempt,
-      ...attemptInputs(attemptPath(gen, m.id)),
+      ...attemptInputs(attemptPath(gen, m.id), '', '', '', { resume_counter: '1' }),
       depends_on: [syncReady],
-      always_run: true,
       output_format: attemptOutputFormat,
     });
     if (carried?.recovery) {
@@ -1081,15 +1085,11 @@ export function buildWorkflow(
             };
       nodes.push({
         id: pkgAttempt,
-        ...attemptInputs(
-          attemptPath(gen, `pkg/${p.id}`),
-          p.id,
-          '',
-          '',
-          p.max_net_lines === undefined ? {} : { delta_base: deltaBase, ...budgetInputs }
-        ),
+        ...attemptInputs(attemptPath(gen, `pkg/${p.id}`), p.id, '', '', {
+          resume_counter: '1',
+          ...(p.max_net_lines === undefined ? {} : { delta_base: deltaBase, ...budgetInputs }),
+        }),
         depends_on: [packageStart],
-        always_run: true,
         output_format: contextOutputFormat,
       });
       // Carry only the initial package attempt; retries keep the native coder and hint binding.
@@ -1141,6 +1141,7 @@ export function buildWorkflow(
       });
       const accept = {
         kind: 'accept',
+        suspend_scope: '1',
         plan: planPath,
         policy: policyPath,
         pkgs: p.id,
@@ -1203,7 +1204,13 @@ export function buildWorkflow(
         nodes.push({
           id: repairContext,
           ...attemptInputs(attemptPath(gen, `pkg/${p.id}`)),
-          with: { counter: attemptPath(gen, `pkg/${p.id}`), gen, context_node: `repair-${p.id}` },
+          with: {
+            counter: attemptPath(gen, `pkg/${p.id}`),
+            gen,
+            context_node: `repair-${p.id}`,
+            resume_context: '1',
+            resume_source: `code-${p.id}`,
+          },
           depends_on: repairDeps,
           when: repairWhen,
           output_format: contextOutputFormat,
@@ -1217,11 +1224,13 @@ export function buildWorkflow(
               retry: { on_error: 'transient' },
               model: '@sa-coder',
               ...execution(`repair-${p.id}`),
+              ...hotResume(p),
               with: {
                 pkg: p.id,
                 brief: brief(p),
                 hint: join(gen, 'hints', `${p.id}.md`),
                 context_node: repairContext,
+                resume_context: '1',
                 prior_work: carry
                   ? ref.optionalValue(conditionalCodeHandle, carry)
                   : ref.value(codeHandle),
@@ -1280,6 +1289,9 @@ export function buildWorkflow(
               context_node: `fix-${t}`,
               context_packages: m.packages.map(p => p.id),
               handoff: '1',
+              ...(m.packages.length === 1
+                ? { resume_context: '1', resume_source: `code-${m.packages[0].id}` }
+                : {}),
               work_keys:
                 r === 2 ? m.packages.flatMap(p => [`code_${p.id}`, `repair_${p.id}`]) : ['fix'],
               ...(r === 2
@@ -1315,9 +1327,18 @@ export function buildWorkflow(
                 retry: { on_error: 'transient' },
                 model: '@sa-coder',
                 ...execution(`fix-${t}`),
+                ...(m.packages.length === 1
+                  ? hotResume(m.packages[0], r === 2 ? undefined : `fix-${before}`)
+                  : {}),
                 with: {
                   prior_work: `$${handoff}.output.handoff`,
                   context_node: handoff,
+                  ...(m.packages.length === 1
+                    ? {
+                        resume_context: '1',
+                        ...(r === 2 ? { resume_preferred: `repair-${m.packages[0].id}` } : {}),
+                      }
+                    : {}),
                   milestone: m.id,
                   round: r,
                   ledger: `$gate-${before}.output.ledger_file`,
@@ -1344,6 +1365,7 @@ export function buildWorkflow(
           [prev, attempt],
           {
             kind: 'accept',
+            suspend_scope: '1',
             plan: planPath,
             policy: policyPath,
             pkgs: ids,
@@ -1418,10 +1440,10 @@ export function buildWorkflow(
         nodes.push({
           id: reviewContext,
           when: reviewWhen,
-          always_run: true,
           depends_on: [reviewAttempt],
           ...attemptInputs(attemptPath(gen, `review-${t}`), '', `review-${t}`, `gate-${t}`, {
             publish: `publish-${m.id}.json`,
+            resume_review: '1',
           }),
           output_format: attemptOutputFormat,
         });
@@ -1591,10 +1613,14 @@ export function assertGeneratedWorkflow(definition: Node, background = true): vo
   };
   assertReferenceClosure(definition.nodes as Node[]);
   visit(definition.nodes as Node[]);
-  const parsed = parseWorkflow(YAML.stringify(definition, { lineWidth: 0 }), 'generated.yaml', {
-    get: () => undefined,
-    list: () => [],
-  });
+  const parsed = parseWorkflow(
+    YAML.stringify(definition, { lineWidth: 0, aliasDuplicateObjects: true }),
+    'generated.yaml',
+    {
+      get: () => undefined,
+      list: () => [],
+    }
+  );
   if (parsed.workflow === null)
     throw new Error(`generated workflow invalid: ${parsed.error.error}`);
   if (background) {
@@ -1916,7 +1942,7 @@ export function generate(
     join(wfDir, `${workflow}.yaml`),
     YAML.stringify(definition, {
       lineWidth: 0,
-      aliasDuplicateObjects: false,
+      aliasDuplicateObjects: true,
     })
   );
   writeFileSync(join(dir, '.gitignore'), 'hints/\nattempts/\n.archon.*\n');

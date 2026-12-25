@@ -79,6 +79,20 @@ const RESYNC_MAX_ROUNDS = MAX_ROUNDS;
 const ACCEPTANCE_FIXED_BUDGET_MS =
   CHECK_AUX_BUDGET_MS + 5_000 + RESOURCE_WAIT_BUDGET_S * 1000 + PROCESS_TREE_RECOVERY_MS;
 
+test('single-package repair and review fixes use named session sources', () => {
+  const workflow = buildWorkflow(fixture, milestones(fixture), 'resume', tmp(), false, NOW);
+  const nodes = nodesOf(workflow);
+  expect(nodes.find(n => n.id === 'environment')?.with?.static_acceptance).toBe('1');
+  const milestone = milestones(fixture).find(m => m.packages.length === 1)!;
+  const pkg = milestone.packages[0].id;
+  expect(nodes.find(n => n.id === `repair-${pkg}`)).toMatchObject({
+    context: { resume: `code-${pkg}` },
+  });
+  expect(nodes.find(n => n.id === `fix-${milestone.id}-r2`)).toMatchObject({
+    context: { resume: `code-${pkg}` },
+  });
+});
+
 test('principles keep the core for docs and both sections for open or mixed scopes', () => {
   const raw = readFileSync(join(WETAMP, 'templates/.archon/principles.md'), 'utf8');
   for (const scope of [undefined, [], ['**/*'], ['ui/view.ts', 'server/Main.java']])
@@ -168,6 +182,11 @@ test('CONTEXT_PACK runtime code/repair/fix read fresh bounded source through sta
     expect(template).toContain('$$INPUTS.context_node.output.context_pack_path');
     const path = JSON.parse(run.stdout.toString()).context_pack_path;
     expect(existsSync(`${path}.no-skills.md`), 'generated provider context missing').toBe(true);
+    if (producer.with?.resume_context === '1') {
+      const delta = readFileSync(`${path}.resume.md`, 'utf8');
+      expect(delta).toContain('## 当前差异');
+      expect(delta).not.toContain('## 源码');
+    }
     return readFileSync(path, 'utf8');
   };
   const attempts = nodes.filter(n => n.id.startsWith('package-attempt-'));
@@ -1013,7 +1032,7 @@ describe('buildWorkflow', () => {
         ]);
     }
   });
-  test('every real agent node declares a fresh context except named sync conflict resolution', () => {
+  test('every real agent node declares its session mode', () => {
     const plan = structuredClone(fixture);
     plan.packages = [plan.packages[0]];
     const buildPlan = (p: Plan, delivery = false) =>
@@ -1042,7 +1061,7 @@ describe('buildWorkflow', () => {
       expect(agents.every(node => node.context !== undefined)).toBeTrue();
       expect(
         agents
-          .filter(node => /^(code|repair|fix|review)-/.test(node.id))
+          .filter(node => /^(code|review|fix-resync)-/.test(node.id))
           .every(node => node.context === 'fresh')
       ).toBeTrue();
       expect(validateDagStructure(validNodes(nodesOf(workflow)))).toBeNull();
@@ -1794,12 +1813,11 @@ describe('buildWorkflow', () => {
       });
       expect(
         integrationNodes.find(n => n.id === `review-context-resync-m1-r${String(i)}`)
-      ).toMatchObject({ always_run: true, with: { review: contract, context_pointer: pointer } });
+      ).toMatchObject({ with: { review: contract, context_pointer: pointer } });
       expect(integrationNodes.find(n => n.id === pointer)?.with).toMatchObject({
         context: `$ARTIFACTS_DIR/${pointer}.context.json`,
       });
       expect(deliveryNodes.find(n => n.id === `review-context-m1-r${String(i)}`)).toMatchObject({
-        always_run: true,
         with: { publish: 'publish-m1.json' },
       });
     }
@@ -1919,7 +1937,7 @@ describe('buildWorkflow', () => {
       )!;
       if (fake) expect(reviewContextNode).toBeUndefined();
       else {
-        expect(reviewContextNode.always_run).toBeTrue();
+        expect(reviewContextNode.always_run).toBeUndefined();
         expect(reviewContextNode.depends_on).toEqual([id]);
         expect(reviewContextNode.with?.gate).toBe(id.replace('attempt-review-', 'gate-'));
         expect(allNodes.find(n => n.id === id.slice('attempt-'.length))?.depends_on).toContain(

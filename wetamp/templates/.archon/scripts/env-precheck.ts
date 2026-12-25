@@ -24,6 +24,89 @@ export interface EnvironmentFailure {
   recovery: string[];
   reason?: 'dependency_record_stale';
 }
+export function invalidScopePath(path: string, cwd?: string): boolean {
+  const normalized = path.replaceAll('\\', '/');
+  const segments = normalized.toLowerCase().split('/');
+  if (
+    !path.trim() ||
+    isAbsolute(path) ||
+    !segments[0] ||
+    /^[A-Za-z]:/.test(path) ||
+    segments.some(part =>
+      ['..', '.git', '_private', '.superagent', '$superagent_home', 'mobile documents'].includes(
+        part
+      )
+    ) ||
+    segments.some(
+      (part, index) => part.startsWith('icloud') && segments[index - 1] === 'cloudstorage'
+    )
+  )
+    return true;
+  const home = process.env.SUPERAGENT_HOME;
+  if (!cwd || !home) return false;
+  const relativeHome = relative(cwd, resolve(home));
+  if (
+    !relativeHome ||
+    relativeHome === '..' ||
+    relativeHome.startsWith('../') ||
+    isAbsolute(relativeHome)
+  )
+    return false;
+  const candidate = relative(cwd, resolve(cwd, normalized));
+  return candidate === relativeHome || candidate.startsWith(relativeHome + '/');
+}
+
+/** 只核验可以静态解析的首个程序，复合 shell 表达式交给实际验收。 */
+export function acceptanceExecutable(cwd: string, cmd: string): string | undefined {
+  let command = cmd.trim();
+  if (!command) return '<empty>';
+  const cd = /^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&\s*/.exec(command);
+  if (cd) {
+    const directory = cd.slice(1).find(Boolean);
+    if (!directory || /[$`~*?]/.test(directory)) return undefined;
+    cwd = resolve(cwd, directory);
+    command = command.slice(cd[0].length);
+  }
+  const prefix =
+    /^(?:(?:env|command|exec)\s+|[A-Za-z_]\w*=(?:"[^"$`]*"|'[^']*'|[^\s;&|$'"()`]*)\s+)*/.exec(
+      command
+    )?.[0] ?? '';
+  if (/\bPATH=/.test(prefix)) return undefined;
+  command = command.slice(prefix.length);
+  const match = /^(?:"([\w./-]+)"|'([\w./-]+)'|([\w./-]+))(?=\s|[;&|<>]|$)/.exec(command);
+  const executable = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (
+    !executable ||
+    executable.startsWith('-') ||
+    /^(?:cd|true|false|test|echo|printf|exit|set|export|unset|read|source|if|for|while|until|case|return|wait|trap|umask|pwd|alias|type)$/.test(
+      executable
+    )
+  )
+    return undefined;
+  return Bun.which(executable, { cwd }) ? undefined : executable;
+}
+
+export function staticAcceptanceFailures(
+  cwd: string,
+  packages: readonly {
+    id: string;
+    accept: readonly { cmd: string }[];
+    scope: { write: string[]; read_hint?: string[] };
+  }[]
+): string[] {
+  return packages.flatMap(pkg => {
+    const executable = acceptanceExecutable(cwd, pkg.accept[0]?.cmd ?? '');
+    return [
+      ...(executable === undefined
+        ? []
+        : [`[${pkg.id}] accept[0]: missing executable ${executable}`]),
+      ...[...pkg.scope.write, ...(pkg.scope.read_hint ?? [])]
+        .filter(path => invalidScopePath(path, cwd))
+        .map(path => `[${pkg.id}] invalid scope path: ${path}`),
+    ];
+  });
+}
+
 const dependencyRecord = (cwd: string, pkg: PackageDeclaration, locks: string[]) => {
   const patterns = Array.isArray(pkg.workspaces)
     ? pkg.workspaces

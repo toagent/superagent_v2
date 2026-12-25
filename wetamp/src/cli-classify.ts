@@ -433,17 +433,19 @@ export function holdOf(l: Ledger, run: RunView, c: Classified): Hold | undefined
   if (c.state === 'held:target_switched') return pastDeadline(l) ? 'deadline' : 'target_switched';
   if (c.state === 'held:human') return 'signoff';
   const h: Hold | undefined =
-    c.state === 'held:gate' || c.state === 'held:reclaim_pending'
-      ? reasonHold(nodeReason(l, run, c))
-      : c.state === 'held:environment'
-        ? 'environment'
-        : c.state === 'held:paused' || c.state === 'held:scope' || c.state === 'held:target_dirty'
-          ? run.metadata?.approval
-            ? 'approval'
-            : 'paused'
-          : c.state === 'failed' && /^(code|fix|repair)-/.test(c.node ?? '')
-            ? 'coder'
-            : undefined;
+    c.state === 'held:scope'
+      ? 'needs'
+      : c.state === 'held:gate' || c.state === 'held:reclaim_pending'
+        ? reasonHold(nodeReason(l, run, c))
+        : c.state === 'held:environment'
+          ? 'environment'
+          : c.state === 'held:paused' || c.state === 'held:target_dirty'
+            ? run.metadata?.approval
+              ? 'approval'
+              : 'paused'
+            : c.state === 'failed' && /^(code|fix|repair)-/.test(c.node ?? '')
+              ? 'coder'
+              : undefined;
   return h && pastDeadline(l) ? 'deadline' : h;
 }
 
@@ -688,7 +690,25 @@ export function classifyRun(l: Ledger, run: RunView): Classified {
         )
       );
     });
-    if (controlNode) return { ...c, node: controlNode, state: heldState('gate'), exit: EXIT.held };
+    if (controlNode) {
+      const decision = decisionOf(evidenceJson(l, art, `${authoredNodeId(controlNode)}.json`));
+      const scope =
+        decision?.reason === 'coder_needs' &&
+        Boolean(decision.needs?.length) &&
+        decision.needs?.every(
+          need =>
+            typeof need === 'object' &&
+            need !== null &&
+            'cap' in need &&
+            need.cap === 'scope_decision'
+        );
+      return {
+        ...c,
+        node: controlNode,
+        state: heldState(scope ? 'scope' : 'gate'),
+        exit: EXIT.held,
+      };
+    }
     const decision = decisionOf(evidenceJson(l, art, `${c.node}.json`));
     if (/^(verify|diff|settle)-/.test(c.node) && decision?.reason === 'scope_approval')
       return { ...c, state: heldState('scope'), exit: EXIT.held };

@@ -66,10 +66,15 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
   const now = execution.now ?? Date.now;
   const attempts = readPolicyAttempts(execution.artifacts);
   const usage: TokenUsage[] = [];
-  const accounted = (result: ResultChunk, model?: string): ResultChunk => {
+  const accounted = (
+    result: ResultChunk,
+    model?: string,
+    provider = execution.provider
+  ): ResultChunk => {
     const out = { ...result, tokens: mergeTokenUsage(usage) };
     // The engine binds sessions to its requested model; fallback ownership cannot be relabelled.
     if (
+      provider !== execution.provider ||
       model !== execution.requestedModel ||
       (result.resolvedModel && result.resolvedModel.id !== model)
     ) {
@@ -192,6 +197,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
     try {
       // Never pass a session from a different model or vendor to the fallback.
       const session =
+        resume?.trim() &&
         !last &&
         candidate.provider === execution.provider &&
         candidate.model === execution.requestedModel
@@ -202,7 +208,10 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
           ? execution.sendQuery
           : execution.sendQueryFor?.(candidate);
       if (!sendQuery) throw new Error('policy: native failover sender missing');
-      for await (const chunk of sendQuery(prompt, cwd, session, options)) {
+      // 冷启动候选不能继承上一条会话的 fork 选项。
+      const candidateOptions =
+        session === undefined && options.forkSession ? { ...options, forkSession: false } : options;
+      for await (const chunk of sendQuery(prompt, cwd, session, candidateOptions)) {
         if (chunk.type === 'result') {
           result = chunk;
           if (chunk.tokens) {
@@ -274,7 +283,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
         message: observed,
       };
     if (execution.requiresExactSession && (failure !== undefined || result.isError)) {
-      yield accounted({ ...result, resumed: false }, candidate.model);
+      yield accounted({ ...result, resumed: false }, candidate.model, candidate.provider);
       yield { type: 'settled' };
       return;
     }
@@ -283,7 +292,7 @@ export async function* executePolicy<Candidate extends DispatchCandidate>(
       (!failedByVendor && stillAvailable && cooldown === undefined) ||
       options.abortSignal?.aborted
     ) {
-      yield accounted(result, candidate.model);
+      yield accounted(result, candidate.model, candidate.provider);
       yield { type: 'settled' };
       return;
     }

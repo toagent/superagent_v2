@@ -1,9 +1,14 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { provisionEnvironment } from '../templates/.archon/scripts/env-precheck';
+import {
+  acceptanceExecutable,
+  invalidScopePath,
+  provisionEnvironment,
+} from '../templates/.archon/scripts/env-precheck';
 import { prepareEnvironment } from '../templates/.archon/scripts/sa-check';
-import { tmp } from './helpers';
+import type { Plan } from '../src/plan';
+import { fixturePlan, tmp } from './helpers';
 
 test('unowned checkout ignores a missing dependency record without installing', async () => {
   const root = tmp(),
@@ -60,4 +65,35 @@ test('dependency lock change reinstalls once and refreshes the record', async ()
   } finally {
     process.env.PATH = path;
   }
+});
+
+test('static acceptance checks the executable without running it and rejects escaping scopes', async () => {
+  const root = tmp();
+  const executable = join(root, 'check');
+  writeFileSync(executable, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  expect(acceptanceExecutable(root, 'cd . && FOO=bar ./check')).toBeUndefined();
+  expect(acceptanceExecutable(root, '   ')).toBeDefined();
+  expect(acceptanceExecutable(root, 'env ./missing')).toBe('./missing');
+  expect(acceptanceExecutable(root, 'command -v bun')).toBeUndefined();
+  expect(acceptanceExecutable(root, 'FOO=$(git rev-parse HEAD) ./check')).toBeUndefined();
+  for (const path of ['/tmp/out', 'src/../out', '.git/config', 'src/_private/x'])
+    expect(invalidScopePath(path)).toBeTrue();
+  expect(invalidScopePath('src/**/*.ts')).toBeFalse();
+  const plan = JSON.parse(readFileSync(fixturePlan(root, root), 'utf8')) as Plan;
+  plan.packages[0].accept[0].cmd = './missing';
+  plan.packages[0].scope.write = ['../outside'];
+  plan.environment = [{ cmd: 'touch ran', timeout_s: 1 }];
+  const prepared = await prepareEnvironment(root, plan, join(root, 'environment.log'), true, true);
+  expect(prepared).toMatchObject({
+    ok: false,
+    failed: ['env-precheck'],
+    precheck: {
+      failures: [
+        { evidence: '[core] accept[0]: missing executable ./missing' },
+        { evidence: '[core] invalid scope path: ../outside' },
+      ],
+    },
+    provisioned: [],
+  });
+  expect(existsSync(join(root, 'ran'))).toBeFalse();
 });
