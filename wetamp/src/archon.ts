@@ -1,6 +1,9 @@
 import { inspectProcess } from './launcher';
 // Archon CLI 调用与崩溃恢复。全部经 wetamp/bin/archon，状态只在 $ARCHON_HOME。
-import { Database } from 'bun:sqlite';
+import {
+  openSqliteLeaseDatabase,
+  type SqliteLeaseDatabase,
+} from '@archon/core/workflows/sqlite-lease-store';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { join } from 'node:path';
@@ -143,7 +146,7 @@ export function archonJson(args: string[], cwd?: string, intent?: LaunchIntent):
 export function runRevision(id: string): string | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const row = db
       .query(
@@ -163,7 +166,7 @@ export function reportRunRevisions(ids?: string[]): Map<string, string> | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
   if (ids?.length === 0) return new Map();
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query(
@@ -186,7 +189,7 @@ export function reportRunRevisions(ids?: string[]): Map<string, string> | null {
 export function runStatuses(): Map<string, RunView['status']> | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     // prettier-ignore
     const rows = db.query<{ id: string; status: RunView['status'] }, []>('SELECT id, status FROM remote_agent_workflow_runs').all();
@@ -202,7 +205,7 @@ export function runAdoptionStates(): Map<
 > | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query<
@@ -222,7 +225,7 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
   if (process.env.DATABASE_URL || process.env.SA_ARCHON_BIN || !existsSync(path)) return null;
   const requested = [...new Set(ids)];
   if (requested.length === 0) return new Map();
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query<RunView, string[]>(
@@ -239,8 +242,8 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
 /** Report snapshot: read-only SQLite, complete histories of runs selected by started_at.
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
-export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: import("bun:sqlite").Database }) {
-  const db = opts?.state ?? new Database(join(home().archon, 'archon.db'), { readonly: true });
+export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: SqliteLeaseDatabase }) {
+  const db = opts?.state ?? openSqliteLeaseDatabase(home().archon);
   const prefix = opts?.state ? 'engine.' : '';
   if(opts?.state) {
     const path=join(home().archon,'archon.db');
@@ -468,7 +471,7 @@ export function reusedOwnerPid(run: RunView): boolean {
 
 /** Reuse Archon's exact-run owner endpoint before changing lifecycle state. */
 function liveOwnerAnswering(id: string): boolean | undefined {
-  const source = join(WETAMP, '..', 'packages/core/src/services/run-live-owner.ts');
+  const source = '@archon/core/services/run-live-owner';
   const p = Bun.spawnSync(
     [
       process.execPath,
@@ -503,7 +506,7 @@ export function admitRun(): Admission {
     countActive: () => {
       const path = join(home().archon, 'archon.db');
       if (!existsSync(path)) return 0;
-      const db = new Database(path, { readonly: true });
+      const db = openSqliteLeaseDatabase(home().archon);
       try {
         return (
           db

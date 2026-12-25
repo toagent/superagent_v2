@@ -1,9 +1,9 @@
 import { parseDbTimestamp } from '@archon/workflows/duration';
+import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { Database } from 'bun:sqlite';
 import { gitHead, home } from '../config';
 import { archonRunIds } from '../archon';
 import { loadLedger, type Ledger } from '../ledger';
@@ -99,7 +99,7 @@ function readRuns(ids: string[]): { rows: Map<string, RunRow>; completed: Comple
   const path = join(home().archon, 'archon.db');
   if (!existsSync(path)) return { rows: new Map(), completed: [], error: 'archon.db 不存在，无法读取执行状态。' };
   try {
-    const db = new Database(path, { readonly: true });
+    const db = openSqliteLeaseDatabase(home().archon);
     try {
       if (!ids.length) return { rows: new Map(), completed: [] };
       const unique = [...new Set(ids)];
