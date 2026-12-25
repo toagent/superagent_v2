@@ -56,7 +56,8 @@ export function mutateLedger(
         mutate(current);
         const after = serializeLedger(current);
         if (after !== before) writeAtomic(ledgerPath(current.run_id), after);
-        if (after !== before && existsSync(stateDbPath()))
+        if (after !== before && existsSync(stateDbPath())) {
+          const candidate = current as unknown as Record<string, unknown>;
           withStateTransaction(db => {
             upsertRun(db, {
               run_id: current.run_id,
@@ -64,20 +65,15 @@ export function mutateLedger(
               repo: current.repo,
               branch: current.branch,
               workflow: current.workflow,
-              started_at:
-                typeof (current as { started_at?: unknown }).started_at === 'string'
-                  ? (current as { started_at: string }).started_at
-                  : null,
-              status:
-                typeof (current as { status?: unknown }).status === 'string'
-                  ? (current as { status: string }).status
-                  : 'unknown',
+              started_at: typeof candidate.started_at === 'string' ? candidate.started_at : null,
+              status: typeof candidate.status === 'string' ? candidate.status : 'unknown',
               ledger_json: after,
               source_mtime: Date.now(),
               source_hash: new Bun.CryptoHasher('sha256').update(after).digest('hex'),
               updated_at: new Date().toISOString(),
             });
           });
+        }
         Object.assign(ledger, current);
         return;
       } finally {
