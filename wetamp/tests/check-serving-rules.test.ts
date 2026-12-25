@@ -18,12 +18,11 @@ const fixture = (supported: boolean) => {
     engine = join(base, 'engine');
   mkdirSync(join(repo, '.superagent'), { recursive: true });
   mkdirSync(join(engine, 'wetamp/schemas'), { recursive: true });
-  mkdirSync(join(engine, 'packages/workflows/node_modules'), { recursive: true });
+  mkdirSync(join(engine, 'wetamp/node_modules'), { recursive: true });
   symlinkSync(
-    realpathSync(join(root, 'packages/workflows/node_modules/ajv')),
-    join(engine, 'packages/workflows/node_modules/ajv')
+    realpathSync(join(root, 'wetamp/node_modules/ajv')),
+    join(engine, 'wetamp/node_modules/ajv')
   );
-  writeFileSync(join(engine, 'packages/workflows/package.json'), '{}');
   writeFileSync(join(engine, 'wetamp/schemas/plan.schema.json'), '{}');
   writeFileSync(
     join(engine, 'wetamp/schemas/rules.schema.json'),

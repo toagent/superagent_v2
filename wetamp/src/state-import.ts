@@ -1,9 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { parseLedger } from './ledger';
-import {
-  readPolicyAttempts,
-  indexPolicyAttempts,
-} from '../../packages/workflows/src/provider-attempts';
+import { readPolicyAttempts, indexPolicyAttempts } from '@archon/workflows/provider-attempts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { home } from './config';

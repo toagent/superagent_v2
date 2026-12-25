@@ -24,7 +24,7 @@ export function configureIsolation(
   setupExecutor?: WorktreeSetupExecutor,
   hook?: WorkspaceLifecycleHook
 ): void {
-  lifecycleHook = hook;
+  if (hook !== undefined) lifecycleHook = hook;
   configuredLoader = loader;
   configuredExecutor = setupExecutor;
   provider = null; // Reset singleton so it picks up new loader

@@ -243,6 +243,7 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
 export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: SqliteLeaseDatabase }) {
+  if (!opts?.state && process.env.DATABASE_URL) return new Map<string, RunView & { workflow_name: string; events: import('@archon/workflows/schemas/workflow-event').WorkflowEventRow[] }>();
   const db = opts?.state ?? openSqliteLeaseDatabase(home().archon);
   const prefix = opts?.state ? 'engine.' : '';
   if(opts?.state) {
@@ -471,7 +472,7 @@ export function reusedOwnerPid(run: RunView): boolean {
 
 /** Reuse Archon's exact-run owner endpoint before changing lifecycle state. */
 function liveOwnerAnswering(id: string): boolean | undefined {
-  const source = '@archon/core/services/run-live-owner';
+  const source = Bun.resolveSync('@archon/core/services/run-live-owner', import.meta.dir);
   const p = Bun.spawnSync(
     [
       process.execPath,
@@ -505,7 +506,7 @@ export function admitRun(): Admission {
     inspectProcess,
     countActive: () => {
       const path = join(home().archon, 'archon.db');
-      if (!existsSync(path)) return 0;
+      if (process.env.DATABASE_URL || !existsSync(path)) return 0;
       const db = openSqliteLeaseDatabase(home().archon);
       try {
         return (

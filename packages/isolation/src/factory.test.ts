@@ -28,6 +28,15 @@ describe('Isolation Provider Factory', () => {
     expect(second).toHaveProperty('setupExecutor', executor);
   });
 
+  test('reconfiguring without a hook preserves the registered lifecycle hook', () => {
+    const hook = { afterCreate: async (): Promise<void> => undefined };
+    configureIsolation(async () => null, undefined, hook);
+    const first = getIsolationProvider();
+    configureIsolation(async () => null, undefined, undefined);
+    expect(getIsolationProvider()).not.toBe(first);
+    expect(getIsolationProvider()).toHaveProperty('hook', hook);
+  });
+
   test('provider type is worktree', () => {
     const provider = getIsolationProvider();
     expect(provider.providerType).toBe('worktree');
