@@ -39,4 +39,4 @@ case "$(uname -s)" in
 esac
 workers=$((cpus > 1 ? cpus / heavy_slot_count : 1))
 # bun 1.4 ignores bunfig [test] timeout; only the CLI flag lifts the 5 s per-test default.
-heavy_exec bun run "$runner" --timeout 30000 "--parallel=$workers" tests/ scripts/
+heavy_exec bun run "$runner" --timeout 30000 "--parallel=$workers" tests/

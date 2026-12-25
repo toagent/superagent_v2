@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { CLI_COMMAND_USAGE, CLI_GLOBAL_OPTIONS } from '../src/cli';
+import { WETAMP } from '../src/config';
 import { INTAKE_USAGE } from '../src/intake';
+import { validatePlan } from '../src/plan';
 
 const doc = readFileSync(join(import.meta.dir, '../docs/agent.md'), 'utf8');
 
@@ -48,5 +50,34 @@ describe('agent reference', () => {
         expect(allowed, `unknown flag ${flag} in: ${snippet}`).toContain(flag.slice(2));
       }
     }
+  });
+
+  test('plan.json example passes schema and plan validation', () => {
+    const section = doc.match(/## plan\.json\n[\s\S]*?```json\n([\s\S]*?)\n```/);
+    expect(section).not.toBeNull();
+    const sample = JSON.parse(section![1]) as Record<string, unknown>;
+    const repo = resolve(WETAMP, '..');
+    const plan = validatePlan({ ...sample, repo }, [dirname(repo)]);
+    expect(plan.packages[0]?.accept[0]?.timeout_s).toBeGreaterThan(0);
+  });
+
+  test('covers all agent commands, avoids hardcoded routing versions, and aligns local model ID', () => {
+    const documented = snippets(doc);
+    const missing = CLI_COMMAND_USAGE.filter(entry => entry.audience === 'agent')
+      .map(entry => entry.command)
+      .filter(
+        command =>
+          !documented.some(
+            snippet =>
+              snippet === `superagent ${command}` || snippet.startsWith(`superagent ${command} `)
+          )
+      );
+    expect(missing).toEqual([]);
+
+    const routing = doc.match(/## 控制台模型路由\n([\s\S]*?)\n## /)?.[1] ?? '';
+    expect(routing).toContain('superagent models --mode auto');
+    expect(routing).not.toMatch(/\b(?:gpt-\d|claude-(?:opus|fable|sonnet|haiku)-\d|gemini-\d)/i);
+    expect(doc).toContain('splash/qwen4-35b-a3b');
+    expect(doc).not.toContain('splash/qwen3.8-27b');
   });
 });

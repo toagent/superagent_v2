@@ -8,7 +8,7 @@ import { inspectProcess } from '../src/launcher';
 import { executionAdmissionWait } from '@archon/workflows/execution-lifecycle';
 import { EXIT_ADMISSION } from '../src/cli';
 import { home, WETAMP } from '../src/config';
-import { fixturePlan, gitRepo, sh, tmp } from '../tests/helpers';
+import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import { testTimeout } from '@archon/paths/test-utils';
 
 function withHome(fn: (db: Database) => void): void {

@@ -87,7 +87,7 @@ run 终态并完成 land/验收后提交复盘。`--effect` 与 `--improve` 各 
       "title": "完成 API 行为",
       "goal": "可验收的结果",
       "scope": { "write": ["src/**"], "read_hint": ["tests/**"] },
-      "accept": [{ "cmd": "bun test tests/api.test.ts" }],
+      "accept": [{ "cmd": "bun test tests/api.test.ts", "timeout_s": 120 }],
       "risk": "G1",
       "size": "S"
     }
@@ -118,13 +118,13 @@ run 终态并完成 land/验收后提交复盘。`--effect` 与 `--improve` 各 
 Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制台。
 只有显式设置 `console: "codex"` 才使用 Codex 控制台，默认保留跨厂商评审。
 生成的 run 快照保存该值，恢复时沿用。
-用 `superagent models --mode auto` 查看候选顺序。
+用 `superagent models --mode auto` 查看实时候选顺序。
 
-| 控制台   | 元帅                                                                  | 默认将军   | 正式评审                                                                             |
-| -------- | --------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------ |
-| `claude` | Claude 池                                                             | ChatGPT 池 | 优先 Claude，ChatGPT 可接替                                                          |
-| `codex`  | `gpt-6-astra` → `gpt-6.2-sol`                                         | ChatGPT 池 | ChatGPT 池，排除作者模型                                                             |
-| `gemini` | `gemini-4-carbon-high` → `gemini-4-neon-xhigh` → `gemini-4-neon-high` | ChatGPT 池 | `claude-opus-5-6` → `gpt-5.6-sol` → `gpt-6-astra` → `claude-fable-5-2`，排除作者模型 |
+| 控制台   | 元帅       | 默认将军   | 正式评审                                  |
+| -------- | ---------- | ---------- | ----------------------------------------- |
+| `claude` | Claude 池  | ChatGPT 池 | 优先 Claude，ChatGPT 可接替               |
+| `codex`  | ChatGPT 池 | ChatGPT 池 | ChatGPT 池，排除作者模型                  |
+| `gemini` | Gemini 池  | ChatGPT 池 | 优先 Claude，ChatGPT 可接替，排除作者模型 |
 
 Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设为 `single:gemini` 并关闭 `gemini_review`。
 
@@ -137,10 +137,10 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 
 支持 `commander.by_console`、`coder.models`、`coder.share`、`reviewer.by_console`、
 `reviewer.by_risk` 、`gemini`（`command`、`review`、可选 `code`）和 `offline`。每个出现的顶层键整体替换默认值。
-例如只替换将军列表，按首选到最后兜底排列。保留需要使用的派发模式所对应的供应商候选。
+例如只替换将军列表，按首选到最后兜底排列（模型名以 `superagent models --mode auto` 输出为准）。保留需要使用的派发模式所对应的供应商候选。
 
 ```json
-{ "coder": { "models": ["gpt-6.2-sol", "gpt-6.1-sol", "claude-opus-5-6", "gemini-4-neon-xhigh"] } }
+{ "coder": { "models": ["<首选模型>", "<次选模型>", "<跨厂商备选模型>"] } }
 ```
 
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
@@ -322,6 +322,9 @@ superagent claim <path>
 superagent claim <path> --takeover --reason "<用户授权原话>"
 superagent release <path>
 superagent handoff --to <path> --kind task --title "<title>" --body-file <file>
+superagent broadcast "<消息>" --ttl 120
+superagent broadcast --list
+superagent broadcast --clear [id]
 superagent inbox --wait --timeout <seconds>
 superagent inbox --ack <id> accepted --note "<note>"
 ```
@@ -353,10 +356,11 @@ mini/dev worker 可独立运行 `superagent notify`。已发送的 `--id` 在本
 - 夜报在引擎时区 02:00 后认领当天首轮，`superagent nightly-evolve` 可提前认领；`superagent report` 的 `latest_night_report` 指向最新文件。
 - 夜报复用 `report` 的终态首次通过判定、验收通过包的加权 token 和逻辑 run 耗时。首次通过率单列操作者取消和被取代的 run。每包耗时是已集成 run 的总耗时除以包数。
 - `attribution` 只使用派单时的特征。验收命令数和写范围 glob 数分为 0、1–3、4+ 三档。`failure_reasons` 按首次未通过 run 的包数统计原因占比，同一个包可计入多个原因。
-- 夜报的 `models` 记录本地与远程提炼状态，`sources` 记录各来源试验结果。本地提炼通过 Archon 的 Pi provider，需要在 Pi 的 `models.json` 注册 `splash/qwen3.8-27b`，使用 `openai-completions` 和 `http://127.0.0.1:18081/v1`。本地注册缺失时，远程提炼仍可运行。
+- 夜报的 `models` 记录本地与远程提炼状态，`sources` 记录各来源试验结果。本地提炼通过 Archon 的 Pi provider，需要在 Pi 的 `models.json` 注册 `splash/qwen4-35b-a3b`，使用 `openai-completions` 和 `http://127.0.0.1:18081/v1`。本地注册缺失时，远程提炼仍可运行。
 - 每个提炼来源记录 `no_output`、`schema_invalid`、`all_filtered`、`produced` 或执行状态，以及候选数量、过滤原因、模型、token 回执和工作流证据路径。缺失的用量回执保留为 `null`。
 - `superagent memory import <file>` 接收候选数组（`id`、`merged_ids`、`content`）。可用 `applicability: "all"` 或非空标签数组覆盖原作用域。省略时保留现有范围，仅更新作用域会保留既有试验数据。实际写入前备份经验账本，合并成员保留历史并退出注入。超过 30 条可注入经验时拒绝整批。
 - 注入按任务标题、目标、写范围与经验适用条件及正文的词面重合度排序，再按 Wilson 上界排序。临时仓库、fake run 和私有项目不纳入经验试验或夜报指标。
+- `superagent intake list --repo <path>` 查看仓库 intake 任务；`superagent intake show <task-id> --repo <path>`、`superagent intake backlog --repo <path>` 与 `superagent intake context --repo <path>` 查看详情、待办与上下文；`superagent intake receive <payload.json>` 与 `superagent intake apply <payload.json>` 接收并应用结构化输入；
 - `superagent debt list [--repo <path>] [--open] [--json]` 列出稳定债 ID；`superagent debt close <id>... --reason <text>` 显式关闭。计划包可用 `closes_debt: [<id>]` 在成功集成后关闭；
 - `superagent quota` 查看当前配额投影；
 - `superagent rollover start --reason "<reason>"` 创建会话换手令牌。

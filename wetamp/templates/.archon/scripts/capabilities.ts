@@ -4,7 +4,7 @@ import { join } from 'node:path';
 type Provider = 'claude' | 'codex';
 interface Capability {
   id: string;
-  when: { role: string[]; failure_class?: string; risk?: string; scope?: string[] };
+  when: { role: string[]; risk?: string; scope?: string[] };
   use: Record<Provider, string>;
   purpose: string;
 }
@@ -28,7 +28,6 @@ const matches = (capability: Capability, input: CapabilityInput): boolean => {
     new Bun.Glob(pattern).match(path);
   return (
     when.role.includes(input.role) &&
-    (!when.failure_class || input.failure_classes.includes(when.failure_class)) &&
     (!when.risk || input.risk === when.risk) &&
     (!when.scope || when.scope.some(pattern => input.scope.some(path => pathMatch(pattern, path))))
   );

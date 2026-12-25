@@ -323,7 +323,7 @@ test('both workflow aliases contribute distinct trial candidates, alternating up
   const query = (args: string[]) => {
     if (args[1] === 'run') {
       const alias = JSON.parse(readFileSync(args.at(-1)!, 'utf8')).aliases['@sa-coder'];
-      if (alias.provider === 'pi') expect(alias.model).toBe('splash/qwen3.8-27b');
+      if (alias.provider === 'pi') expect(alias.model).toBe('splash/qwen4-35b-a3b');
       return { ok: true, runId: alias.provider === 'pi' ? 'local' : 'remote' };
     }
     const ids = args[2] === 'local' ? [1, 4, 5, 6] : [1, 2, 3, 4];

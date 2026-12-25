@@ -4,11 +4,5 @@
     "when": { "role": ["code", "repair"], "scope": ["packages/web/**", "*.tsx", "*.css"] },
     "use": { "claude": "qa", "codex": "gstack-qa" },
     "purpose": "验证并修复界面行为"
-  },
-  {
-    "id": "security.audit",
-    "when": { "role": ["review"], "risk": "G2" },
-    "use": { "claude": "cso", "codex": "gstack-cso" },
-    "purpose": "审计高风险安全边界"
   }
 ]

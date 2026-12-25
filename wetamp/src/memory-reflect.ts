@@ -323,7 +323,7 @@ export function nightlyReflection(
       config = join(dir, `nightly-${source}-config.yaml`),
       alias =
         source === 'local'
-          ? { provider: 'pi', model: 'splash/qwen3.8-27b' }
+          ? { provider: 'pi', model: 'splash/qwen4-35b-a3b' }
           : reflectAliases()['@sa-reviewer'];
     evidence = { model: alias.model, tokens: null };
     writeAtomic(config, JSON.stringify({ aliases: { '@sa-coder': alias } }));
