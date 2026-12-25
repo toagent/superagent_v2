@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -23,6 +24,7 @@ import {
   type Accept,
   type Ledger,
   loopIteration,
+  logicalLoopIteration,
   persistedFix,
 } from './sa-check';
 
@@ -401,15 +403,34 @@ if (import.meta.main) {
         ? ['COUNTER', 'GEN', 'PKG', 'REVIEW', 'GATE'].map(k => process.env[`INPUTS_${k}`] ?? '')
         : process.argv.slice(2);
     if (!counter || !gen) throw new Error('context: attempt arguments missing');
-    const iteration = loopIteration();
+    const contextNode = process.env.INPUTS_CONTEXT_NODE;
+    const iteration = contextNode?.startsWith('fix-')
+      ? logicalLoopIteration(contextNode.slice(4))
+      : loopIteration();
     const suffix =
       iteration && reviewId && !/-r\d+$/.test(reviewId) ? `-r${String(iteration)}` : '';
     const review = reviewId && reviewId + suffix;
     const gate = gateId && gateId + suffix;
     const attempt = String(readAttempt(counter));
-    let packPath: string | undefined;
-    const contextNode = process.env.INPUTS_CONTEXT_NODE;
     const artifacts = process.env.ARTIFACTS_DIR ?? '';
+    const priorGate = ((): Record<string, unknown> => {
+      if (!artifacts || !contextNode?.startsWith('fix-')) return {};
+      const milestone = contextNode.slice(4);
+      const files = readdirSync(artifacts)
+        .filter(file => /^gate-.+-r\d+\.json$/.test(file))
+        .filter(file => file.startsWith(`gate-${milestone}-r`))
+        .sort(
+          (a, b) => Number(/r(\d+)\.json$/.exec(a)?.[1]) - Number(/r(\d+)\.json$/.exec(b)?.[1])
+        );
+      const latest = files.at(-1);
+      if (!latest) return {};
+      try {
+        return JSON.parse(readFileSync(join(artifacts, latest), 'utf8')) as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })();
+    let packPath: string | undefined;
     if (
       process.env.INPUTS_PREVIOUS_VERDICT !== undefined &&
       contextNode?.startsWith('fix-') &&
@@ -431,12 +452,18 @@ if (import.meta.main) {
         throw new Error('fix: previous gate did not request repair');
       const saved = iteration > 1 ? persistedFix(step, iteration) : null;
       const replay = !!persistedFix(step, iteration + 1);
-      if (iteration === 1 || saved || replay) {
+      if ((iteration === 1 && attempt === '0') || saved || replay) {
         console.log(
           JSON.stringify({
             attempt,
             replay,
             run_fix: false,
+            round: iteration,
+            physical_round: loopIteration(),
+            delta_base: typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : '',
+            context_ledger: typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : '',
+            previous_diff_hash:
+              typeof priorGate.reviewed_diff_hash === 'string' ? priorGate.reviewed_diff_hash : '',
             persisted_fix: saved ?? '',
             handoff: '',
           })
@@ -538,7 +565,9 @@ if (import.meta.main) {
         packPath = previousPack;
       } else if (contextNode || pkg) {
         const node =
-          contextNode?.startsWith('fix-') && iteration
+          contextNode?.startsWith('fix-') &&
+          iteration &&
+          !(process.env.INPUTS_HANDOFF === '1' && attempt !== '0' && iteration === 1)
             ? `${contextNode.replace(/^fix-resync-/, 'fix-')}-r${String(iteration)}`
             : (contextNode ?? `code-${pkg}`);
         const pointer = contextNode?.startsWith('repair-')
@@ -663,7 +692,24 @@ if (import.meta.main) {
       JSON.stringify({
         attempt,
         ...(packPath !== undefined ? { context_pack_path: packPath } : {}),
-        ...(handoff ? { handoff, replay: false, run_fix: true, persisted_fix: '' } : {}),
+        ...(handoff
+          ? {
+              handoff,
+              replay: false,
+              run_fix: true,
+              round: iteration,
+              physical_round: loopIteration(),
+              delta_base:
+                typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : '',
+              context_ledger:
+                typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : '',
+              previous_diff_hash:
+                typeof priorGate.reviewed_diff_hash === 'string'
+                  ? priorGate.reviewed_diff_hash
+                  : '',
+              persisted_fix: '',
+            }
+          : {}),
       })
     );
   } catch (error) {

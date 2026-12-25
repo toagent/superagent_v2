@@ -83,7 +83,7 @@ export function reviewRoundLimit(policy: ReviewEffortPolicy): number {
 const env = (k: string): string => process.env[`INPUTS_${k}`] ?? '';
 
 /** loop_group 的 iteration 是唯一动态轮次来源，旧静态节点仍可通过 tag 兼容。 */
-export const loopIteration = (): number => {
+const engineLoopIteration = (): number => {
   try {
     const value = JSON.parse(process.env.ARCHON_NODE_EXECUTION ?? '') as {
       invocation?: { loopPath?: { iteration?: unknown }[] };
@@ -97,8 +97,34 @@ export const loopIteration = (): number => {
   }
 };
 
+/** Retry resumes the same loop_group invocation. Count rounds from the fresh attempt boundary. */
+export const logicalLoopIteration = (milestone: string): number => {
+  const physical = engineLoopIteration();
+  if (!physical || !env('ARCHON')) return physical;
+  const events = runEvents();
+  let attempt = -1;
+  events.forEach((event, index) => {
+    if (event.step_name === `attempt-${milestone}` && event.event_type === 'node_completed')
+      attempt = index;
+  });
+  if (attempt < 0) return physical;
+  const handoff = `review-loop-${milestone}.handoff-${milestone}`;
+  const rounds = events
+    .slice(attempt + 1)
+    .filter(event => event.step_name === handoff && event.event_type === 'node_completed').length;
+  return rounds + 1;
+};
+
+export const loopIteration = (): number => {
+  const physical = engineLoopIteration();
+  const explicit = Number(env('ROUND'));
+  return physical && Number.isInteger(explicit) && explicit > 0 ? explicit : physical;
+};
+
 export const dynamicArtifactTag = (tag: string): string => {
-  const round = loopIteration();
+  const artifactRound = Number(env('ARTIFACT_ROUND'));
+  const round =
+    Number.isInteger(artifactRound) && artifactRound > 0 ? artifactRound : loopIteration();
   if (!round) return tag;
   if (/^gate-resync-(?!.*-r\d+$).+$/.test(tag))
     return `gate-${tag.slice('gate-resync-'.length)}-rresync${String(round)}`;
@@ -1473,6 +1499,9 @@ async function acceptOnce(
   coder: string
 ): Promise<Record<string, unknown> & AcceptResult & { patch: string; delta: string }> {
   const log = join(artifacts, `${tag}.log`);
+  const deltaBaseInput = env('DELTA_BASE') || env('DELTA_BASE_FALLBACK');
+  const previousDiffInput = env('PREV') || env('PREV_FALLBACK');
+  const reviewedDiffInput = env('REVIEWED_DIFF_HASH') || env('REVIEWED_DIFF_HASH_FALLBACK');
   // retries may reuse this tag; cached failures still reference its original output.
   appendFileSync(log, '');
   const ids = env('PKGS').split(',').filter(Boolean);
@@ -1527,7 +1556,7 @@ async function acceptOnce(
           const path = join(artifacts, `${tag}.delta.patch`);
           writeFileSync(
             path,
-            env('DELTA_BASE')
+            deltaBaseInput
               ? git(
                   'log',
                   '--reverse',
@@ -1536,7 +1565,7 @@ async function acceptOnce(
                   '--no-ext-diff',
                   '--no-textconv',
                   '--binary',
-                  `${env('DELTA_BASE')}..HEAD`,
+                  `${deltaBaseInput}..HEAD`,
                   '--'
                 )
               : git(
@@ -1552,8 +1581,8 @@ async function acceptOnce(
           );
           return path;
         })()
-      : env('DELTA_BASE')
-        ? save(`${tag}.delta.patch`, env('DELTA_BASE'))
+      : deltaBaseInput
+        ? save(`${tag}.delta.patch`, deltaBaseInput)
         : patch;
   const noChanges = delta ? readFileSync(delta, 'utf8').length === 0 : undefined;
   const hash = patch ? diffHash(readFileSync(patch)) : '';
@@ -1749,7 +1778,7 @@ async function acceptOnce(
   // prettier-ignore
   if (resourceWaitTimedOut)
     Object.assign(result, { disposition: 'fail', reason: 'resource_wait_timeout', decision: { ...result.decision, kind: 'block', reason: 'resource_wait_timeout' } });
-  const lines = lineBudget(pkgs, tag, env('DELTA_BASE') || changeBase);
+  const lines = lineBudget(pkgs, tag, deltaBaseInput || changeBase);
   if (
     lines &&
     budgetExceeded(lines.limit, lines.used) &&
@@ -1852,8 +1881,8 @@ async function acceptOnce(
     diff_hash: hash,
     contract_hash: contract,
     // 相同 diff 跳过新评审；gate 仍须核验候选、契约与既有独立评审证据。
-    same: env('PREV') !== '' && hash === env('PREV'),
-    reviewed: env('REVIEWED_DIFF_HASH') !== '' && hash === env('REVIEWED_DIFF_HASH'),
+    same: previousDiffInput !== '' && hash === previousDiffInput,
+    reviewed: reviewedDiffInput !== '' && hash === reviewedDiffInput,
     base_results: baseResults,
     ...baseline,
     ...scope,
@@ -1882,10 +1911,13 @@ async function acceptOnce(
           review_eligible: reviewEligible(
             result.disposition,
             scope.review_required || env('EXPLICIT_REVIEW') === '1',
-            !!hash && hash === env('PREV'),
-            !!hash && hash === env('REVIEWED_DIFF_HASH'),
+            !!hash && hash === previousDiffInput,
+            !!hash && hash === reviewedDiffInput,
             carriedHit
           ),
+          artifact_round: /-r(\d+)$/.exec(dynamicArtifactTag(tag))?.[1]
+            ? Number(/-r(\d+)$/.exec(dynamicArtifactTag(tag))?.[1])
+            : dynamicRound,
         }
       : {}),
   };
@@ -1926,7 +1958,7 @@ function finish(
         cwd: process.cwd(),
         base: env('BASE'),
         head: out.head ?? '',
-        deltaBase: env('DELTA_BASE'),
+        deltaBase: env('DELTA_BASE') || env('DELTA_BASE_FALLBACK'),
         resync: tag.startsWith('diff-resync-'),
         scopeBase: env('SCOPE_BASE'),
         acceptance: {
@@ -1937,8 +1969,9 @@ function finish(
         delta: out.delta ?? '',
         environment: environmentIdentity(projectEnvironment(process.env)),
       });
-      const contextLedger = artifactJsonPath(env('CONTEXT_LEDGER'));
-      if (env('CONTEXT_LEDGER') && !contextLedger)
+      const contextLedgerInput = env('CONTEXT_LEDGER') || env('CONTEXT_LEDGER_FALLBACK');
+      const contextLedger = artifactJsonPath(contextLedgerInput);
+      if (contextLedgerInput && !contextLedger)
         throw new Error('context: invalid prior ledger path');
       if (contextLedger) {
         const prior = JSON.parse(readFileSync(contextLedger, 'utf8')) as Ledger;
@@ -2822,15 +2855,7 @@ export function deliveryDecision(input: {
   // 同一份评审里 id 重复（含同 id 既 closed 又 open）：账本无法唯一解释，不放行也不降为债务
   if (reviews.some(r => r && new Set(r.findings.map(f => f.id)).size !== r.findings.length))
     return out('block', 'invalid_review');
-  const lastReview = reviews.at(-1);
-  const stuck =
-    reviews.length >= 3
-      ? ledger.blocking.filter(
-          e =>
-            (e.repair_rounds ?? 0) >= 2 &&
-            (!lastReview || lastReview.findings.every(f => f.id !== e.id || f.status === 'open'))
-        )
-      : [];
+  const stuck = reviews.length >= 3 ? ledger.blocking.filter(e => (e.repair_rounds ?? 0) >= 2) : [];
   if (stuck.length) {
     const first = reviews.length - 3;
     for (const entry of stuck)

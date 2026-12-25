@@ -84,7 +84,6 @@ test.each([false, true])(
         'close findings\n'
       );
       // A milestone retry starts a fresh review attempt while retaining its durable ledger.
-      f.agentCalls = {};
       const retried = await resumeInProcess(f);
       expect(retried.terminal[omit ? 'failed' : 'completed']).toEqual([first.runId]);
       expect(existsSync(join(retried.artifactsDir, 'publish-m1.json'))).toBe(!omit);

@@ -140,7 +140,7 @@ const mutations: Mutation[] = [
   },
   {
     file: 'templates/.archon/scripts/sa-check.ts',
-    from: "lineBudget(pkgs, tag, env('DELTA_BASE') || changeBase)",
+    from: 'lineBudget(pkgs, tag, deltaBaseInput || changeBase)',
     to: 'lineBudget(pkgs, tag, changeBase)',
     test: 'tests/sa-check.test.ts',
     name: 'line budget counts only the current package',

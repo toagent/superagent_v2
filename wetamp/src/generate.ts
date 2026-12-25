@@ -681,6 +681,7 @@ export function buildWorkflow(
         context_file: { type: 'string' },
         prior_ledger: { type: 'string' },
         review_eligible: { type: 'boolean' },
+        artifact_round: { type: 'integer' },
         artifact_path: { type: 'string' },
       },
     };
@@ -1213,6 +1214,7 @@ export function buildWorkflow(
         prior_ledger: { type: 'string' },
         carried_hit: { type: 'boolean' },
         review_eligible: { type: 'boolean' },
+        artifact_round: { type: 'integer' },
         artifact_path: { type: 'string' },
       },
     };
@@ -1222,6 +1224,7 @@ export function buildWorkflow(
         context_file: string;
         active_diff: string;
         prior_ledger: string;
+        artifact_round: number;
         artifact_path: string;
       }
     >(loopDiff);
@@ -1273,7 +1276,7 @@ export function buildWorkflow(
               context_node: handoff,
               ...(m.packages.length === 1 ? { resume_context: '1' } : {}),
               milestone: m.id,
-              round: `$LOOP_PREV.${loopGate}.output.next_round`,
+              round: `$${handoff}.output.round`,
               ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
               accept_log: `$LOOP_PREV.${loopDiff}.output.log`,
               briefs,
@@ -1310,6 +1313,12 @@ export function buildWorkflow(
               }
             : {}),
           explicit_review: m.review ? '1' : '0',
+          ...(!fake
+            ? {
+                round: `$${handoff}.output.round`,
+                artifact_round: `$${handoff}.output.physical_round`,
+              }
+            : {}),
           coder: ref.optionalValue(conditionalOutput<CoderOutput | ''>(loopFix), ''),
           ...(!fake
             ? {
@@ -1321,6 +1330,14 @@ export function buildWorkflow(
           context_ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
           prev: `$LOOP_PREV.${loopDiff}.output.diff_hash`,
           reviewed_diff_hash: `$LOOP_PREV.${loopGate}.output.reviewed_diff_hash`,
+          ...(!fake
+            ? {
+                delta_base_fallback: `$${handoff}.output.delta_base`,
+                context_ledger_fallback: `$${handoff}.output.context_ledger`,
+                prev_fallback: `$${handoff}.output.previous_diff_hash`,
+                reviewed_diff_hash_fallback: `$${handoff}.output.previous_diff_hash`,
+              }
+            : {}),
           acceptance_evidence: `$ARTIFACTS_DIR/${acceptancePrev}.json`,
           ...ledger,
         },
@@ -1341,6 +1358,8 @@ export function buildWorkflow(
         ...attemptInputs(attemptPath(gen, m.id), '', loopReview, loopGate, {
           publish: `publish-${m.id}.json`,
           resume_review: '1',
+          round: ref.required(loopDiffHandle, 'round'),
+          artifact_round: ref.required(loopDiffHandle, 'artifact_round'),
         }),
         output_format: attemptOutputFormat,
       });
@@ -1382,6 +1401,7 @@ export function buildWorkflow(
           ...(!fake ? { replay: `$${handoff}.output.replay` } : {}),
           review_node: loopReview,
           round: ref.required(loopDiffHandle, 'round'),
+          artifact_round: ref.required(loopDiffHandle, 'artifact_round'),
           R1: ref.optionalValue(conditionalOutput<ReviewerOutput>(loopReview), null),
           C1: ref.required(loopDiffHandle, 'artifact_path'),
           C1_HEAD: ref.optional(loopDiffHandle, 'head', ''),
