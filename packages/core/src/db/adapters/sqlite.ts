@@ -224,6 +224,7 @@ export class SqliteAdapter implements IDatabase {
       // WAL initialization itself can contend on the database header.
       this.db.run('PRAGMA busy_timeout = 5000');
       this.db.run('PRAGMA foreign_keys = ON');
+      this.db.run('PRAGMA cache_size = -65536');
       this.initSchema();
     } catch (error) {
       this.db.close();
@@ -298,7 +299,7 @@ export class SqliteAdapter implements IDatabase {
         return { rows: [], rowCount };
       }
     } catch (error) {
-      // A busy statement is retried by query() or withTransaction(), which log the wait.
+      // Standalone statements and BEGIN IMMEDIATE log contention in retryWhileBusy.
       if (!isSqliteBusy(error)) {
         // Driver messages and stacks can echo bound values (e.g. invalid JSON paths).
         getLog().error(
@@ -318,30 +319,21 @@ export class SqliteAdapter implements IDatabase {
   }
 
   async withTransaction<T>(
-    fn: (query: <U>(sql: string, params?: unknown[]) => Promise<QueryResult<U>>) => Promise<T>
+    fn: (query: <U>(sql: string, params?: unknown[]) => Promise<QueryResult<U>>) => Promise<T>,
+    { readOnly = false }: { readOnly?: boolean } = {}
   ): Promise<T> {
     this.assertNotInOwnTransaction();
-    // The block's own statements run directly on the open transaction, without a
-    // per-statement retry: under SQLITE_BUSY_SNAPSHOT the read snapshot is stale for
-    // good, so only rerunning the whole block can succeed.
     const execute = this.execute.bind(this);
-    const runOnce = async (): Promise<T> => {
-      // A busy statement spoils this attempt however the block handles it: callers wrap
-      // errors in their own messages, which would hide the busy code from the retry. So
-      // the adapter remembers it, rolls back, and rethrows the busy error itself.
-      let busy: SQLiteError | undefined;
-      const blockQuery = async <U>(sql: string, params?: unknown[]): Promise<QueryResult<U>> => {
-        try {
-          return await execute<U>(sql, params);
-        } catch (error) {
-          if (isSqliteBusy(error)) busy = error;
-          throw error;
-        }
-      };
-      await execute('BEGIN');
+    return this.serialize(async () => {
+      // Reserve the writer before taking a snapshot so contention never replays the callback.
+      if (readOnly) {
+        await execute('BEGIN');
+      } else {
+        await retryWhileBusy('transaction', () => execute('BEGIN IMMEDIATE'));
+      }
       try {
-        const result = await this.transactionScope.run(this, () => fn(blockQuery));
-        if (busy) throw busy;
+        if (readOnly) await execute('PRAGMA query_only = ON');
+        const result = await this.transactionScope.run(this, () => fn(execute));
         await execute('COMMIT');
         return result;
       } catch (e) {
@@ -350,13 +342,11 @@ export class SqliteAdapter implements IDatabase {
         } catch (rollbackError) {
           getLog().error({ err: rollbackError as Error }, 'db.sqlite_transaction_rollback_failed');
         }
-        throw busy ?? e;
+        throw e;
+      } finally {
+        if (readOnly) await execute('PRAGMA query_only = OFF');
       }
-    };
-    // A busy failure anywhere in the block, COMMIT included, has already rolled back,
-    // so the block reruns from BEGIN against fresh state. Callers' blocks only issue
-    // queries and compute a return value, which makes rerunning them safe.
-    return this.serialize(() => retryWhileBusy('transaction', runOnce));
+    });
   }
 
   /**
