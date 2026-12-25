@@ -3068,13 +3068,22 @@ export async function executeWorkflow(
     // best-effort; this is the durable trace behind it, readable via
     // `archon workflow get <id> --verbose` and the events API.
     if (parseWarnings && parseWarnings.length > 0) {
+      const warnings: string[] = [];
+      let bytes = 0;
+      for (const warning of parseWarnings) {
+        const value = warning;
+        const next = Buffer.byteLength(value, 'utf8') + (warnings.length ? 1 : 0);
+        if (warnings.length >= 20 || bytes + next > 32 * 1024) break;
+        warnings.push(value);
+        bytes += next;
+      }
       deps.store
         .createWorkflowEvent({
           workflow_run_id: workflowRun.id,
           event_type: 'workflow_parse_warnings',
           data: {
             workflowName: workflow.name,
-            warnings: [...parseWarnings],
+            warnings,
           },
         })
         .catch((err: Error) => {

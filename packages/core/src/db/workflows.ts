@@ -44,6 +44,20 @@ import {
   notOriginAnchor,
 } from './workflow-origin-anchor';
 import type { IDatabase } from './adapters/types';
+
+let workflowIndexesReady = false;
+/** Ensure report's range and event-type scans use the same composite indexes on old installs. */
+export async function ensureWorkflowIndexes(): Promise<void> {
+  if (workflowIndexesReady) return;
+  const db = getDatabase();
+  await db.query(
+    'CREATE INDEX IF NOT EXISTS idx_workflow_runs_started_at_id ON remote_agent_workflow_runs(started_at, id)'
+  );
+  await db.query(
+    'CREATE INDEX IF NOT EXISTS idx_workflow_events_run_type_order ON remote_agent_workflow_events(workflow_run_id, event_type, event_order)'
+  );
+  workflowIndexesReady = true;
+}
 import type {
   WorkflowRun,
   WorkflowRunOutcome,
@@ -2360,6 +2374,7 @@ export async function listWorkflowRuns(options?: {
    */
   userId?: string;
 }): Promise<WorkflowRun[]> {
+  await ensureWorkflowIndexes();
   const whereClauses: string[] = [];
   const values: unknown[] = [];
 
