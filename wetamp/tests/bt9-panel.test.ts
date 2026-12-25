@@ -18,7 +18,7 @@ import type { RunView } from '../src/archon';
 import { archonJson } from '../src/archon';
 import { etaInput } from '../src/board/eta';
 import { loadTiers } from '../src/config';
-import type { WorkflowEventRow } from '../../packages/workflows/src/schemas/workflow-event';
+import type { WorkflowEventRow } from '@archon/workflows/schemas/workflow-event';
 
 const keys = [
   'SUPERAGENT_HOME',

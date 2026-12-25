@@ -10,13 +10,13 @@ import type { Job } from './jobs';
 import { isTier, type Tier } from './roles';
 import { shortModel } from './models';
 import { agyPlanner, sessionModel } from './models';
-import type { SerializedNodeData } from '../../packages/workflows/src/node-record-serialization';
+import type { SerializedNodeData } from '@archon/workflows/node-record-serialization';
 import { etaInput, refreshEta, type EtaInput } from './board/eta';
 import type { RunView } from './archon';
-import type { WorkflowEventRow } from '../../packages/workflows/src/schemas/workflow-event';
-import { parseDbTimestamp } from '../../packages/workflows/src/utils/duration';
+import type { WorkflowEventRow } from '@archon/workflows/schemas/workflow-event';
+import { parseDbTimestamp } from '@archon/workflows/duration';
 import { workflowRoles } from './board/workflow';
-import type { TokenUsage } from '../../packages/provider-contract/src/result';
+import type { TokenUsage } from '@archon/provider-contract/result';
 import { redact } from './redact';
 import { repoScope } from './coord';
 

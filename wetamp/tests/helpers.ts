@@ -10,8 +10,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildExecNodeEnvironment } from '../../packages/workflows/src/exec-environment';
-import { newNodeInvocation, startNodeExecution } from '../../packages/workflows/src/node-execution';
+import { buildExecNodeEnvironment } from '@archon/workflows/exec-environment';
+import { newNodeInvocation, startNodeExecution } from '@archon/workflows/node-execution';
 import { loadTiers } from '../src/config';
 import { trackTestRoot } from './preload';
 

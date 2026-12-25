@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildNodeSummaries } from '../../packages/cli/src/commands/workflow';
+import { buildNodeSummaries } from '@archon/cli/commands/workflow';
 import { archonRunIds, reportRuns } from './archon';
 import { engineDateTime, engineDay, home, writeAtomic } from './config';
 import { confined } from './board/workflow';

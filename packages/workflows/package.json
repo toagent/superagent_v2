@@ -58,7 +58,8 @@
     "./dag-executor": "./src/dag-executor.ts",
     "./provider-attempts": "./src/provider-attempts.ts",
     "./utils/duration": "./src/utils/duration.ts",
-    "./workflow-source": "./src/workflow-source.ts"
+    "./workflow-source": "./src/workflow-source.ts",
+    "./exec-environment": "./src/exec-environment.ts"
   },
   "scripts": {
     "test": "bun run ../../scripts/package-tests.ts",

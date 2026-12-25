@@ -23,7 +23,7 @@ import type { Ledger } from '../src/cli';
 import {
   capturedSourceRoots,
   DEFAULT_WORKFLOW_SOURCE_CONFIG,
-} from '../../packages/workflows/src/workflow-source';
+} from '@archon/workflows/workflow-source';
 
 const keys = [
   'SUPERAGENT_HOME',

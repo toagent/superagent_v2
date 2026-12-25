@@ -1,14 +1,11 @@
 // Own the workflow golden fixtures; never edit their YAML by hand.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 import { buildWorkflow } from '../src/generate';
 import { milestones, type Plan } from '../src/plan';
 import fixture from '../tests/fixtures/plan-two-pkgs.json';
 
-const YAML = createRequire(join(import.meta.dir, '../../packages/server/package.json'))('yaml') as {
-  stringify(value: unknown, options: Record<string, unknown>): string;
-};
+import YAML from 'yaml';
 
 const tests = join(import.meta.dir, '../tests');
 const plan = fixture as Plan;

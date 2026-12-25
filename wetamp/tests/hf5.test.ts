@@ -23,7 +23,7 @@ const wetamp = join(import.meta.dir, '..');
 
 test('M2-01 cleanup preload only disables the scheduler; absent or ambiguous target fails closed', async () => {
   const source = readFileSync(
-    join(wetamp, '../packages/core/src/services/cleanup-service.ts'),
+    createRequire(import.meta.url).resolve('@archon/core/services/cleanup-service'),
     'utf8'
   );
   const adapted = disableCleanup(source);

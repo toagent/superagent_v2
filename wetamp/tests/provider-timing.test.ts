@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { providerTiming, slowNodes } from '../src/provider-timing';
-import type { ProviderEventEnvelope } from '../../packages/workflows/src/schemas/provider-event';
+import type { ProviderEventEnvelope } from '@archon/workflows/schemas/provider-event';
 
 const at = (ms: number) => new Date(Date.UTC(2026, 9, 14) + ms).toISOString();
 const row = (

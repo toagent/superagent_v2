@@ -574,8 +574,7 @@ export async function answerDecision(
         };
         let phase = 'respond';
         try {
-          const { createSqlWorkflowOperations } =
-            await import('../../packages/core/src/workflows/sql-host');
+          const { createSqlWorkflowOperations } = await import('@archon/core/workflows/sql-host');
           await createSqlWorkflowOperations().respondToWorkflow(
             d.engine,
             choice,

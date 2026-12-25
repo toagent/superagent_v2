@@ -32,7 +32,8 @@
     "./platforms/types": "./src/platforms/types.ts",
     "./handlers/clone": "./src/handlers/clone.ts",
     "./workflows/sqlite-lease-store": "./src/workflows/sqlite-lease-store.ts",
-    "./config/config-loader": "./src/config/config-loader.ts"
+    "./config/config-loader": "./src/config/config-loader.ts",
+    "./config/run-config": "./src/config/run-config.ts"
   },
   "scripts": {
     "test": "bun run ../../scripts/package-tests.ts",

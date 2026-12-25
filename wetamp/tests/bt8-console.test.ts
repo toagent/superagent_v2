@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import {
   createDemandSnapshot,
   createWorkerSnapshotLoader,
@@ -179,7 +180,7 @@ test('observer loader blocks native dotenv reload, including override:true in AR
       '-e',
       code,
       join(WETAMP, 'src/web/archon.ts'),
-      join(WETAMP, '../packages/paths/src/env-loader.ts'),
+      createRequire(import.meta.url).resolve('@archon/paths/env-loader'),
     ],
     { cwd: root, env: childEnv, stdout: 'pipe', stderr: 'pipe' }
   );

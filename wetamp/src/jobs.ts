@@ -45,7 +45,7 @@ import { scanText } from './secrets/scan';
 import { ROUTE_ROLE, type Tier } from './roles';
 import { envPrecheck, provisionEnvironment } from '../templates/.archon/scripts/env-precheck';
 import { memoryReading, type MemoryReading } from './memory-pressure';
-import type { TokenUsage } from '../../packages/provider-contract/src/result';
+import type { TokenUsage } from '@archon/provider-contract/result';
 export { memoryReading, type MemoryReading } from './memory-pressure';
 export { TIERS, isTier, type Tier } from './roles';
 

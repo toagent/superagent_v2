@@ -10,7 +10,7 @@ import {
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { trackTempRoots } from '../../packages/paths/src/test-utils';
+import { trackTempRoots } from '@archon/paths/test-utils';
 import { Intake, completion, intakeRoot, type Action, type Input } from '../src/intake';
 import { decisionsOf, main, needsOf } from '../src/cli';
 import * as archon from '../src/archon';

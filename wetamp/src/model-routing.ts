@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import Ajv2020 from 'ajv/dist/2020';
 import { join } from 'node:path';
 import {
   CONSOLES,
@@ -48,18 +49,13 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
     } catch {
       throw new Error('/: JSON 格式无效');
     }
-    if (!validate) {
-      const require = createRequire(join(WETAMP, '../packages/workflows/package.json'));
-      const Ajv = require('ajv/dist/2020') as {
-        default: new (options: { allErrors: boolean }) => { compile(schema: unknown): Validator };
-      };
-      validate = new Ajv.default({ allErrors: true }).compile(
-        JSON.parse(readFileSync(join(WETAMP, 'schemas/model-routing.schema.json'), 'utf8'))
-      );
-    }
-    if (!validate(overrides))
+    validate ??= new Ajv2020({ allErrors: true }).compile(
+      JSON.parse(readFileSync(join(WETAMP, 'schemas/model-routing.schema.json'), 'utf8'))
+    ) as Validator;
+    const validator = validate;
+    if (!validator(overrides))
       throw new Error(
-        validate.errors
+        validator.errors
           ?.map(({ instancePath, message, params }) =>
             `${instancePath || '/'} ${message ?? '字段无效'} ${params.additionalProperty ?? ''}`.trim()
           )

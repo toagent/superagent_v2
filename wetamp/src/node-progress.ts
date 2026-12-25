@@ -1,7 +1,7 @@
 import { parseDbTimestamp } from '@archon/workflows/duration';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { providerEventLineSchema } from '../../packages/workflows/src/schemas/provider-event';
+import { providerEventLineSchema } from '@archon/workflows/schemas/provider-event';
 import type { RunView } from './archon';
 import type { Plan, Pkg } from './plan';
 

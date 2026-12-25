@@ -2,7 +2,7 @@ import { clock as utcClock } from './ledger-metrics';
 import {
   providerEventEnvelopeSchema,
   type ProviderEventEnvelope,
-} from '../../packages/workflows/src/schemas/provider-event';
+} from '@archon/workflows/schemas/provider-event';
 import { createRequire } from 'node:module';
 
 const shell = createRequire(import.meta.url)('../hooks/shell.cjs') as {

@@ -2,17 +2,17 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { getAgentProvider, providerRegistry } from '../../packages/providers/src/index';
+import { getAgentProvider, providerRegistry } from '@archon/providers';
 import {
   loadWorkflowRunConfigFile,
   sealWorkflowRunConfig,
   unsealWorkflowRunConfig,
-} from '../../packages/core/src/config/run-config';
+} from '@archon/core/config/run-config';
 import { prepareRunAiConfiguration } from '@archon/workflows/run-preflight';
 import { resolveWorkflow } from '@archon/workflows/graph-plan';
 import { parseWorkflow } from '@archon/workflows/loader';
 import { makeTestResolvedWorkflow } from '@archon/workflows/test-utils';
-import { workflowRunSchema } from '../../packages/workflows/src/schemas/workflow-run';
+import { workflowRunSchema } from '@archon/workflows/schemas/workflow-run';
 import * as archonModule from '../src/archon';
 import * as coordination from '../src/coord';
 import { ledgerPath, loadLedger, main, type Ledger } from '../src/cli';

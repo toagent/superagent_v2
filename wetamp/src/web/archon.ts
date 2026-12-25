@@ -2,7 +2,7 @@
 import { chmodSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { home } from '../config';
-import { getSourceServerEntry } from '../../../packages/paths/src/archon-paths';
+import { getSourceServerEntry } from '@archon/paths/archon-paths';
 export const observerDist = (): string =>
   process.env.SA_CONSOLE_WEB_DIST ?? join(home().sa, 'console/dist');
 export function disableCleanup(source: string): string {
@@ -48,7 +48,7 @@ export async function startObserver(unix: string): Promise<void> {
   try {
     const { startServer } = (await import(
       join(dirname(getSourceServerEntry()), 'index.ts')
-    )) as typeof import('../../../packages/server/src/index');
+    )) as typeof import('@archon/server');
     await startServer({ webDistPath: observerDist(), skipPlatformAdapters: true });
   } finally {
     Bun.serve = native;
