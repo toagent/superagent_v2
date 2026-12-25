@@ -17,7 +17,7 @@ import {
   syncNtfy,
   type NtfyConfig,
 } from './ntfy';
-import { runAttention } from '../../packages/workflows/src/schemas/workflow-run';
+import { runAttention } from '@archon/workflows/schemas/workflow-run';
 // superagent 兼容 CLI：plan.json 协议 → archon workflow 动词。输出 JSON；退出码见 EXIT。
 import {
   frozenModelRouting,
@@ -262,6 +262,7 @@ import {
   workflowIdentity,
   summary,
   classifyRun,
+  nodeEvidenceTag,
   reviewCheckpoints,
   continuation,
   planContinuation,
@@ -381,12 +382,17 @@ export function intakeEvidence(repo: string, query: typeof getRun = getRun): Evi
       if (!run) return undefined;
       const history = decisionsOf(artifactsOf(run), undefined, l);
       if (
-        run.nodes?.some(
-          n =>
-            n.state === 'completed' &&
-            n.nodeId.startsWith('gate-') &&
-            !history.some(d => d.tag === n.nodeId && d.decision)
-        )
+        run.nodes?.some(n => {
+          const authored = authoredNodeId(n.nodeId);
+          if (n.state !== 'completed' || !authored.startsWith('gate-')) return false;
+          if (/-r(?:\d+|resync\d+)$/.test(authored))
+            return !history.some(d => d.tag === authored && d.decision);
+          const resync = /^gate-resync-(.+)$/.exec(authored)?.[1],
+            prefix = resync ? `gate-${resync}-rresync` : `${authored}-r`;
+          return !history
+            .filter(d => d.tag.startsWith(prefix) && /^\d+$/.test(d.tag.slice(prefix.length)))
+            .at(-1)?.decision;
+        })
       )
         return undefined;
       const decisions = currentDecisions(history).map(d => d.decision);
@@ -1983,30 +1989,35 @@ const attemptable = (l: Ledger, scope: string): boolean =>
     scope.startsWith('pkg/') ? `package-attempt-${scope.slice(4)}` : `attempt-${scope}`
   ) ?? false;
 const retryScope = (l: Ledger, node: string): string => {
-  const pkg = /^(verify|settle|code|repair)-/.test(node)
-    ? node.replace(/^(verify|settle|code|repair)-/, '')
+  const local = authoredNodeId(node);
+  const pkg = /^(verify|settle|code|repair)-/.test(local)
+    ? local.replace(/^(verify|settle|code|repair)-/, '')
     : '';
   return pkg && attemptable(l, `pkg/${pkg}`) ? `pkg/${pkg}` : milestoneOf(l, node);
 };
 const resyncMilestone = (node: string): string | undefined => {
-  const local = node.split('.').at(-1) ?? node;
+  const local = authoredNodeId(node);
   return (
     /^gate-(.+)-rresync\d+$/.exec(local)?.[1] ??
-    /^(?:fix|diff|review|handoff)-resync-(.+)-r\d+$/.exec(local)?.[1] ??
+    /^(?:fix|diff|review|gate|handoff)-resync-(.+?)(?:-r\d+)?$/.exec(local)?.[1] ??
     /^(?:attempt-review|review-context)-resync-(.+)-r\d+$/.exec(local)?.[1] ??
-    /^resync-base-(.+)$/.exec(local)?.[1] ??
+    /^resync-(?:base|review)-(.+)$/.exec(local)?.[1] ??
     /^(?:resolve-context-|resolve-)?resync-(.+?)(?:-decision|-ready)?$/.exec(local)?.[1]
   );
 };
-const gateMilestone = (node: string): string => node.replace(/^gate-(.+)-r\d+$/, '$1');
+const gateMilestone = (node: string): string =>
+  authoredNodeId(node)
+    .replace(/-r\d+$/, '')
+    .replace(/^(?:review-loop|gate|diff|fix|review)-/, '');
 const milestoneOf = (l: Ledger, node: string): string => {
+  const local = authoredNodeId(node);
   return (
-    resyncMilestone(node) ??
-    /^diff-(.+)-r\d+$/.exec(node)?.[1] ??
-    (/^(verify|settle|code|repair)-/.test(node)
-      ? (planOf(l).packages.find(p => node.replace(/^(verify|settle|code|repair)-/, '') === p.id)
+    resyncMilestone(local) ??
+    /^(?:review-loop|diff|gate|fix|review)-(.+)$/.exec(local.replace(/-r\d+$/, ''))?.[1] ??
+    (/^(verify|settle|code|repair)-/.test(local)
+      ? (planOf(l).packages.find(p => local.replace(/^(verify|settle|code|repair)-/, '') === p.id)
           ?.milestone ?? 'm1')
-      : gateMilestone(node.replace(/^fix-/, 'gate-')))
+      : gateMilestone(local))
   );
 };
 
@@ -2022,12 +2033,11 @@ function retryGate(
   if (!attemptable(l, m))
     throw new Error(`decide retry: ${node} escalated; fix on ${l.branch} or start a new run`);
   if (run) {
-    const art = artifactsOf(run);
-    const gate = evidenceJson(l, art, `${node}.json`) as
-      | { decision?: DeliveryDecision }
-      | undefined;
+    const art = artifactsOf(run),
+      tag = nodeEvidenceTag(l, art, node);
+    const gate = evidenceJson(l, art, `${tag}.json`) as { decision?: DeliveryDecision } | undefined;
     if (gate?.decision?.reason === 'finding_stuck') {
-      const ledger = evidenceJson(l, art, `${node}.ledger.json`) as
+      const ledger = evidenceJson(l, art, `${tag}.ledger.json`) as
         | { review_rounds_used?: Record<string, unknown> }
         | undefined;
       const used = ledger?.review_rounds_used?.[m];
@@ -2053,7 +2063,8 @@ function retryGate(
           : {
               action: m.startsWith('pkg/')
                 ? 'retry_package'
-                : node.startsWith('review-')
+                : authoredNodeId(node).startsWith('review-') &&
+                    !authoredNodeId(node).startsWith('review-loop-')
                   ? 'review'
                   : 'retry_milestone',
               target: m.startsWith('pkg/') ? m.slice(4) : m,
@@ -2063,10 +2074,14 @@ function retryGate(
   );
 }
 
-const scopedRetry = (l: Ledger, c: Classified, node: string): boolean =>
-  c.state === 'held:gate' ||
-  /^(gate|verify|settle)-/.test(node) ||
-  (/^(code|repair)-/.test(node) && retryScope(l, node).startsWith('pkg/'));
+const scopedRetry = (l: Ledger, c: Classified, node: string): boolean => {
+  const local = authoredNodeId(node);
+  return (
+    c.state === 'held:gate' ||
+    /^(gate|verify|settle|review-loop|resync-review)-/.test(local) ||
+    (/^(code|repair)-/.test(local) && retryScope(l, node).startsWith('pkg/'))
+  );
+};
 
 /** Package holds bump their own count; gates bump the milestone; old coder nodes resume. */
 const retry = (
@@ -2077,7 +2092,8 @@ const retry = (
   run?: RunView,
   newInput = false
 ): RecoverResult => {
-  const node = c.node ?? '';
+  const node = c.node ?? '',
+    local = authoredNodeId(node);
   if (c.state === 'held:scope') {
     const needsNewOutput = run && nodeReason(l, run, c) === 'coder_needs';
     return newInput || needsNewOutput
@@ -2086,8 +2102,10 @@ const retry = (
   }
   const interruptedCheck =
     run &&
-    /^(verify|settle|gate)-/.test(node) &&
-    !decisionOf(evidenceJson(l, artifactsOf(run), `${node}.json`));
+    /^(verify|settle|gate|review-loop|resync-review)-/.test(local) &&
+    !decisionOf(
+      evidenceJson(l, artifactsOf(run), `${nodeEvidenceTag(l, artifactsOf(run), node)}.json`)
+    );
   return scopedRetry(l, c, node) && (!interruptedCheck || newInput)
     ? retryGate(l, c.node ?? '', prepare, onEffect, run)
     : recoverRun(l, prepare, onEffect);
@@ -2998,7 +3016,12 @@ function askHold(
                   clearAutoRecoverPause(l)
                 )
               : p.yes === 'review'
-                ? retryGate(l, `review-${(c.node ?? '').slice(5)}`, undefined, onEffect)
+                ? retryGate(
+                    l,
+                    `review-${authoredNodeId(c.node ?? '').replace(/^(?:gate|review-loop)-/, '')}`,
+                    undefined,
+                    onEffect
+                  )
                 : retry(l, c, undefined, onEffect, run);
       if (res.ok) {
         if (!effect) throw new Error('decision recovery succeeded without an execution receipt');
@@ -3686,8 +3709,9 @@ export function decisionQuestion(
     );
   }
   const plan = planOf(l),
-    node = c.node ?? run.metadata?.approval?.nodeId ?? '恢复节点';
-  const m = hold === 'signoff' ? node.replace(/^human-/, '') : milestoneOf(l, node);
+    node = c.node ?? run.metadata?.approval?.nodeId ?? '恢复节点',
+    localNode = authoredNodeId(node);
+  const m = hold === 'signoff' ? localNode.replace(/^human-/, '') : milestoneOf(l, node);
   const read = (f: string): Record<string, unknown> => {
     try {
       return (evidenceJson(l, artifactsOf(run), f) as Record<string, unknown> | null) ?? {};
@@ -3695,8 +3719,8 @@ export function decisionQuestion(
       return {};
     }
   };
-  const out = read(`${node}.json`),
-    pkg = plan.packages.find(p => p.id === node.replace(/^(verify|settle|code|repair)-/, ''));
+  const out = read(`${nodeEvidenceTag(l, artifactsOf(run), node)}.json`),
+    pkg = plan.packages.find(p => p.id === localNode.replace(/^(verify|settle|code|repair)-/, ''));
   const reason = reasonOf(decisionOf(out)?.reason ?? '')?.description ?? '证据缺失';
   const names = [basename(l.repo), pkg?.title ?? m, node];
   const progress = `已完成${String(

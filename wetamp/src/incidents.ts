@@ -1,7 +1,8 @@
 // 留样只允许判定字段；不复制输出全文、prompt、转录、argv、命令或日志。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { home, writeAtomic } from './config';
+import { authoredNodeId } from './land';
 import type { Plan } from './plan';
 import { CODER_CLASSES, reasonOf } from './reasons';
 const tokens: Partial<Record<string, readonly string[]>> = {
@@ -52,15 +53,27 @@ export function saveIncident(
   mkdirSync(tmp);
   try {
     const data: Record<string, unknown> = {};
-    const pkg = node.replace(/^(verify|settle|code|repair)-/, '');
-    for (const tag of [
-      node,
-      node.replace(/^gate-/, 'diff-'),
-      `${node}.review`,
+    const local = authoredNodeId(node),
+      resync = /^(?:gate-resync|resync-review)-(.+)$/.exec(local)?.[1],
+      dynamicGate = /^(?:gate|review-loop)-(.+)$/.exec(local)?.[1],
+      prefix = resync ? `gate-${resync}-rresync` : dynamicGate ? `gate-${dynamicGate}-r` : '';
+    const base =
+      (prefix && !/-r(?:\d+|resync\d+)$/.test(local) && existsSync(art)
+        ? readdirSync(art)
+            .filter(f => f.startsWith(prefix) && /^\d+\.json$/.test(f.slice(prefix.length)))
+            .sort((a, b) => Number(a.slice(prefix.length, -5)) - Number(b.slice(prefix.length, -5)))
+            .at(-1)
+            ?.slice(0, -5)
+        : undefined) ?? local;
+    const pkg = local.replace(/^(verify|settle|code|repair)-/, '');
+    for (const tag of new Set([
+      base,
+      base.replace(/^gate-/, 'diff-'),
+      `${base}.review`,
       `verify-${pkg}`,
       `verify-${pkg}.coder`,
       `settle-${pkg}.coder`,
-    ]) {
+    ])) {
       const path = join(art, `${tag}.json`);
       if (existsSync(path)) {
         const raw = readFileSync(path, 'utf8');

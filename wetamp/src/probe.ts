@@ -11,6 +11,7 @@ import { basename, join, resolve, sep } from 'node:path';
 import { readPolicyAttempts } from '../templates/.archon/scripts/policy-attempts';
 import { lastJson } from './archon';
 import { WETAMP, type Console } from './config';
+import { authoredNodeId } from './land';
 import { redact } from './redact';
 
 export type ProbeLevel = 'G1' | 'G2';
@@ -162,18 +163,25 @@ function scenarioFailure(
 ): string | undefined {
   const agy = (a: Attempts[number]) => a.provider === 'agy' || a.provider === 'gemini';
   const completed = coding.filter(a => a.status === 'completed');
-  if (!completed.some(a => a.node === 'code-quick')) return 'coding_evidence_missing';
-  if (scenario === 'repair' && (!repairRejected || !completed.some(a => a.node === 'repair-quick')))
+  if (!completed.some(a => authoredNodeId(a.node) === 'code-quick'))
+    return 'coding_evidence_missing';
+  if (
+    scenario === 'repair' &&
+    (!repairRejected || !completed.some(a => authoredNodeId(a.node) === 'repair-quick'))
+  )
     return 'repair_evidence_missing';
   const family = (a: Attempts[number]) => (agy(a) ? 'gemini' : a.provider);
   if (
     scenario === 'review' &&
-    !attempts.some(
-      a =>
-        a.node.startsWith('review-') &&
+    !attempts.some(a => {
+      const local = authoredNodeId(a.node);
+      return (
+        local.startsWith('review-') &&
+        !local.startsWith('review-loop-') &&
         a.status === 'completed' &&
         completed.every(coder => family(coder) !== family(a))
-    )
+      );
+    })
   )
     return 'cross_vendor_review_missing';
   return undefined;

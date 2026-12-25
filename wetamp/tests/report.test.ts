@@ -26,7 +26,8 @@ import {
 import type { Job } from '../src/jobs';
 import type { UsageSession } from '../src/usage';
 import { archonRunIds } from '../src/archon';
-import { main, report as cliReport, type Ledger } from '../src/cli';
+import { main, report as cliReport, summarize, type Ledger } from '../src/cli';
+import { recoveryOutputHashes, summary } from '../src/cli-classify';
 import { gitRepo, tmp } from './helpers';
 import { WETAMP } from '../src/config';
 import { currentDecisions } from '../src/decisions';
@@ -1813,4 +1814,36 @@ test('buildReport with --since and humanDecisions skips historical provider_even
     process.argv = argv;
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   }
+});
+
+// prettier-ignore
+test('callsOf, firstPassOf, measurementOf, summarize and recoveryOutputHashes support loop_group nodes', () => {
+  const lp = (iteration: number) => ({ id: `inv-${String(iteration)}`, startedAt: '2026-10-10T00:00:00.000Z', loopPath: [{ groupId: 'review-loop-m1', iteration }] });
+  const events = [
+    ev('node_completed', 'review-loop-m1.diff-m1', { invocation: lp(1), structured_output: { risk: 'G2' } }),
+    ev('node_completed', 'review-loop-m1.review-m1', { invocation: lp(1), attempt: { id: 'a1', startedAt: '2026-10-10T00:00:02.000Z' }, ...provider('m1', { input: 10, output: 5 }) }),
+    ev('node_completed', 'review-loop-m1.fix-m1', { invocation: lp(2), attempt: { id: 'a2', startedAt: '2026-10-10T00:00:02.000Z' }, ...provider('m2', { input: 10, output: 5 }) }),
+    ev('node_completed', 'review-loop-m1.review-m1', { invocation: lp(2), attempt: { id: 'a3', startedAt: '2026-10-10T00:00:02.000Z' }, ...provider('m1', { input: 10, output: 5 }) }),
+  ];
+  const calls = callsOf('r', events, plan);
+  expect(calls.map(c => [c.node, c.milestone, c.attempt])).toEqual([['review-m1-r1', 'm1', 1], ['fix-m1-r2', 'm1', 1], ['review-m1-r2', 'm1', 1]]);
+  expect(rollup(calls)).toMatchObject({ infra_retries: 0, repair_rounds: 1 });
+  const meas = measurementOf({ id: 'r', status: 'completed', started_at: '2026-10-10T00:00:00.000Z', completed_at: '2026-10-10T00:01:00.000Z' }, events, plan);
+  expect(meas.nodes.find(n => n.node === 'review-loop-m1.review-m1')).toMatchObject({ type: 'review', review_trigger: { reasons: ['runtime:other'] } });
+  const root = tmp(), art = join(root, 'artifacts/runs/r');
+  mkdirSync(art, { recursive: true });
+  writeFileSync(join(root, 'plan.json'), JSON.stringify(plan));
+  writeFileSync(join(art, 'gate-m1-r2.json'), JSON.stringify({ decision: { kind: 'block', reason: 'finding_stuck', evidence: [], debt: [] } }));
+  const l = { run_id: 'r', archon_run_id: 'r', repo: root, gen_dir: root, workflow: 'w', started_at: '2026-10-10T00:00:00Z' } as unknown as Ledger;
+  const run = { id: 'r', status: 'failed' as const, output_root: root, nodes: [{ nodeId: 'review-loop-m1.review-m1', state: 'completed', durationMs: 3000 }, { nodeId: 'review-loop-m1.gate-m1', state: 'failed' }] };
+  expect(summarize([{ ledger: l, run }], false)).toMatchObject({ 'node_s:review': 3 });
+  expect(summarize([{ ledger: l, run }], false)['failed:review-loop']).toBeUndefined();
+  expect(summary(l, run, { state: 'held:gate', exit: 3, node: 'review-loop-m1.gate-m1' })).toMatchObject({ gate: { decision: { kind: 'block', reason: 'finding_stuck' } } });
+  expect(firstPassOf({ ledger: l, run: { ...run, status: 'completed', nodes: [{ nodeId: 'review-loop-m1.fix-m1', state: 'completed' }] } })).toBe(false);
+  const sha = 'a'.repeat(64), dsha = 'b'.repeat(64);
+  expect(recoveryOutputHashes('r', root, () => ({ events: [
+    { event_type: 'node_completed', step_name: 'review-loop-m1.diff-m1', data: { invocation: lp(2), structured_output: { artifact_sha256: dsha } } },
+    { event_type: 'node_completed', step_name: 'review-loop-m1.gate-m1', data: { invocation: lp(2), structured_output: { artifact_sha256: sha } } },
+    { event_type: 'node_completed', step_name: 'review-loop-m1', data: { structured_output: { artifact_sha256: sha, round: 2 } } },
+  ] }))).toMatchObject({ 'diff-m1-r2': dsha, 'gate-m1-r2': sha, 'review-loop-m1': sha });
 });

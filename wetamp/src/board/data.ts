@@ -24,7 +24,8 @@ import {
   type Message,
 } from '../coord';
 import { loadActivity, type Activity } from './activity';
-import { landEvidence, publishProjection } from '../land';
+import { authoredNodeId, landEvidence, publishProjection } from '../land';
+import { nodeEvidenceTag } from '../cli-classify';
 import { milestones } from '../plan';
 import { readUsage, type UsageCache } from '../usage';
 import { readEta, type Estimate } from './eta';
@@ -198,8 +199,9 @@ export function rowOf(
   } catch {
     plan = undefined;
   }
+  const currentAuthored = current ? authoredNodeId(current) : null;
   const pkg = plan?.packages.find(p =>
-    ['code', 'verify', 'repair', 'settle'].some(k => current === `${k}-${p.id}`)
+    ['code', 'verify', 'repair', 'settle'].some(k => currentAuthored === `${k}-${p.id}`)
   );
   const progress = nodeProgress(
     run,
@@ -209,17 +211,23 @@ export function rowOf(
       ? new Set([...opts.roles].flatMap(([id, role]) => (role === 'coder' ? [id] : [])))
       : undefined
   );
+  const roleOf = (id: string): Role | null =>
+    opts.roles?.get(id) ?? opts.roles?.get(authoredNodeId(id)) ?? null;
   const currentMs = pkg
     ? (pkg.milestone ?? 'm1')
     : (ms.find(m =>
-        ['diff', 'review', 'fix', 'gate', 'human', 'attempt', 'start'].some(
-          k => current === `${k}-${m}` || current?.startsWith(`${k}-${m}-`)
+        // prettier-ignore
+        ['diff', 'review', 'fix', 'gate', 'human', 'attempt', 'start', 'review-loop', 'resync-review', 'integrate', 'resync', 'publish', 'sync'].some(
+          k => currentAuthored !== null && (currentAuthored === `${k}-${m}` || currentAuthored.startsWith(`${k}-${m}-`) || currentAuthored === `${k}-resync-${m}` || currentAuthored.startsWith(`${k}-resync-${m}-`))
         )
-      ) ?? (current === 'land' ? ms.at(-1) : null));
+      ) ?? (currentAuthored === 'land' ? ms.at(-1) : null));
   const stats = summarize([{ ledger: l, run }], false);
   let nodeReason = '';
   try {
-    const file = current ? confined(l, join(artifactsOf(run), current + '.json')) : null;
+    const art = artifactsOf(run);
+    const file = current
+      ? confined(l, join(art, `${nodeEvidenceTag(l, art, current)}.json`))
+      : null;
     const value: unknown = file ? JSON.parse(readFileSync(file, 'utf8')) : null;
     nodeReason = decisionOf(value)?.reason ?? '';
   } catch {
@@ -269,24 +277,31 @@ export function rowOf(
       milestones: ms,
       currentMilestone: currentMs ?? null,
       states: nodes
-        .filter(
-          n =>
+        .filter(n => {
+          const id = authoredNodeId(n.nodeId);
+          return (
             !plan ||
             !currentMs ||
-            !['code', 'verify', 'repair', 'settle'].some(k => n.nodeId.startsWith(k + '-')) ||
+            !['code', 'verify', 'repair', 'settle'].some(k => id.startsWith(k + '-')) ||
             plan.packages.some(
               p =>
                 (p.milestone ?? 'm1') === currentMs &&
-                ['code', 'verify', 'repair', 'settle'].some(k => n.nodeId === `${k}-${p.id}`)
+                ['code', 'verify', 'repair', 'settle'].some(k => id === `${k}-${p.id}`)
             )
-        )
-        .filter(
-          n =>
-            !['diff', 'review', 'fix', 'gate', 'human'].some(k => n.nodeId.startsWith(k + '-')) ||
+          );
+        })
+        .filter(n => {
+          const id = authoredNodeId(n.nodeId);
+          return (
+            !['diff', 'review', 'fix', 'gate', 'human'].some(k => id.startsWith(k + '-')) ||
             !currentMs ||
-            n.nodeId.startsWith(`${n.nodeId.split('-')[0]}-${currentMs}-`) ||
-            n.nodeId === `human-${currentMs}`
-        )
+            id === `${id.split('-')[0]}-${currentMs}` ||
+            id.startsWith(`${id.split('-')[0]}-${currentMs}-`) ||
+            id === `${id.split('-')[0]}-resync-${currentMs}` ||
+            id.startsWith(`${id.split('-')[0]}-resync-${currentMs}-`) ||
+            id === `review-loop-${currentMs}`
+          );
+        })
         .map(n => ({ id: n.nodeId, state: n.state })),
       firstPass: firstPassOf({ ledger: l, run }, stats),
       round: Math.max(
@@ -296,7 +311,18 @@ export function rowOf(
           .map(k => Number(k.slice(7))),
         ...nodes
           .filter(n => n.state !== 'skipped' && n.state !== 'pending')
-          .map(n => Number(/-r(\d+)$/.exec(n.nodeId)?.[1] ?? 0))
+          .map(n => {
+            const id = authoredNodeId(n.nodeId),
+              suffix = Number(/-r(\d+)$/.exec(id)?.[1] ?? 0),
+              last = n.execution?.invocation.loopPath.at(-1);
+            return suffix > 0
+              ? suffix
+              : last &&
+                  (/^(?:review-loop|resync-review)-/.test(last.groupId) ||
+                    /^(?:diff|review|fix|gate)-/.test(id))
+                ? last.iteration
+                : 0;
+          })
       ),
       reason:
         l.reason ??
@@ -345,7 +371,7 @@ export function rowOf(
         const m = n.execution?.binding.model;
         return {
           id: n.nodeId,
-          role: opts.roles?.get(n.nodeId) ?? null,
+          role: roleOf(n.nodeId),
           model: m?.resolved.source === 'provider' ? m.resolved.value : (m?.requested ?? null),
           ...(n.startedAt ? { startedAt: n.startedAt } : {}),
           ...(progress[n.nodeId] ? { progress: progress[n.nodeId] } : {}),
@@ -353,7 +379,7 @@ export function rowOf(
       }),
     archon_id: l.archon_run_id,
     coderModel: (() => {
-      const m = nodes.find(n => opts.roles?.get(n.nodeId) === 'coder' && n.execution?.binding.model)
+      const m = nodes.find(n => roleOf(n.nodeId) === 'coder' && n.execution?.binding.model)
         ?.execution?.binding.model;
       return m?.resolved.source === 'provider' ? m.resolved.value : (m?.requested ?? null);
     })(),
@@ -368,7 +394,7 @@ export function rowOf(
       done: nodes.filter(n => n.state === 'completed' || n.state === 'skipped').length,
       total: Math.max(nodes.length, opts.roles?.size ?? 0),
       current,
-      currentRole: current === null ? null : (opts.roles?.get(current) ?? null),
+      currentRole: current === null ? null : roleOf(current),
     },
     started_at: started,
     span,
