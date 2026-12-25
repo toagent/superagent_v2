@@ -659,7 +659,7 @@ describe('quick', () => {
       expect(workflow.nodes).toContainEqual(
         expect.objectContaining({
           id: 'review-loop-m1',
-          loop_group: expect.objectContaining({ max_iterations: 6 }),
+          loop_group: expect.objectContaining({ max_iterations: 12 }),
         })
       );
       expect(() => quickPlan(parseArgs([...args, '--goal', 'conflicting']))).toThrow('not both');

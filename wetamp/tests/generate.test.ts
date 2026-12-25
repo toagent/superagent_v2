@@ -1701,7 +1701,7 @@ describe('buildWorkflow', () => {
     );
     for (const m of milestones(fixture)) {
       const loop = nodesOf(workflow).find(n => n.id === `review-loop-${m.id}`)!.loop_group!;
-      expect(loop.max_iterations).toBe(MAX_ROUNDS);
+      expect(loop.max_iterations).toBe(MAX_ROUNDS * 2);
       expect(loop.nodes.map(n => n.id)).toEqual(
         ['handoff', 'fix', 'diff', 'review-context', 'review', 'gate'].map(k => `${k}-${m.id}`)
       );
@@ -1839,7 +1839,7 @@ describe('buildWorkflow', () => {
     const nodes = nodesOf(
       buildWorkflow(fixture, milestones(fixture), 'round-policy', '/GEN', false, NOW, tiers)
     );
-    expect(nodes.find(n => n.id === 'review-loop-m1')?.loop_group?.max_iterations).toBe(2);
+    expect(nodes.find(n => n.id === 'review-loop-m1')?.loop_group?.max_iterations).toBe(4);
     expect(
       nodes.find(n => n.id === 'review-loop-m1')?.loop_group?.nodes.filter(n => n.id === 'gate-m1')
     ).toHaveLength(1);
@@ -2040,7 +2040,7 @@ describe('buildWorkflow', () => {
   test('review rounds: fix only when the previous gate says fix; later gates see every earlier round', () => {
     const nodes = nodesOf(build(false));
     const n = (id: string): N | undefined => nodes.find(x => x.id === id);
-    expect(n('review-loop-m1')?.loop_group?.max_iterations).toBe(MAX_ROUNDS);
+    expect(n('review-loop-m1')?.loop_group?.max_iterations).toBe(MAX_ROUNDS * 2);
     const body = n('review-loop-m1')!.loop_group!.nodes;
     const find = (id: string) => body.find(node => node.id === id)!;
     expect(find('fix-m1').when).toBe("$handoff-m1.output.run_fix == 'true'");

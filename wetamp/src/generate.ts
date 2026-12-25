@@ -1465,7 +1465,7 @@ export function buildWorkflow(
       id: loopId,
       depends_on: [...new Set([reviewSyncReady, attempt])],
       loop_group: {
-        max_iterations: maxRounds,
+        max_iterations: maxRounds * 2,
         until_bash: `bun -e ${JSON.stringify("const v=await Bun.file(process.env.ARTIFACTS_DIR+'/gate-" + m.id + ".latest.json').json();process.exit(v.verdict==='pass'?0:1)")}`,
         nodes: loopNodes,
       },

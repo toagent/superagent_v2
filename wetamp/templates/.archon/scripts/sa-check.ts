@@ -147,9 +147,18 @@ export const logicalLoopStateFromEvents = (
       attemptStartPhysical: physicalRound,
     };
 
+  const previousAttemptIdx = events.reduce(
+    (index, event, current) =>
+      current < lastAttemptIdx &&
+      event.step_name === `attempt-${milestone}` &&
+      event.event_type === 'node_completed'
+        ? current
+        : index,
+    -1
+  );
   const failedPhysical =
     events
-      .slice(0, Math.max(0, lastAttemptIdx))
+      .slice(previousAttemptIdx + 1, Math.max(0, lastAttemptIdx))
       .map(event => ({ event, physical: eventPhysicalRound(event) }))
       .reverse()
       .find(({ event, physical }) => {
@@ -1584,7 +1593,7 @@ export function reviewEligible(
   syncStatus = 'resolved'
 ): boolean {
   return (
-    syncStatus === 'resolved' &&
+    (syncStatus === 'resolved' || syncStatus === 'merged') &&
     disposition === 'advance' &&
     required &&
     !(same && reviewed) &&
@@ -2116,8 +2125,13 @@ async function accept(): Promise<void> {
     attempt = env('ATTEMPT');
   if (!carried || attempt !== '0') {
     if (tag.startsWith('diff-resync-') && loopIteration() > 1) {
+      const currentMilestone = env('MILESTONE');
+      const currentRound = loopIteration();
       const priorFiles = readdirSync(artifacts)
-        .filter(file => /^gate-.+-rresync\d+\.json$/.test(file))
+        .filter(file => {
+          const match = new RegExp(`^gate-${currentMilestone}-rresync(\\d+)\\.json$`).exec(file);
+          return Boolean(match && Number(match[1]) < currentRound);
+        })
         .sort(
           (a, b) =>
             Number(/resync(\d+)/.exec(b)?.[1] ?? 0) - Number(/resync(\d+)/.exec(a)?.[1] ?? 0)
@@ -3217,7 +3231,7 @@ export function persistedFix(node: string, iteration: number): unknown {
         ['node_started', 'node_completed', 'node_failed'].includes(e.event_type)
     );
   if (!terminal) return null;
-  if (terminal.event_type !== 'node_completed') throw new Error('fix: effects unknown');
+  if (terminal.event_type !== 'node_completed') return null;
   const output: unknown =
     terminal.data?.structured_output ?? JSON.parse(terminal.data?.node_output ?? '');
   if (!output || typeof output !== 'object' || !('status' in output) || !output.status)
@@ -3778,6 +3792,7 @@ function gate(): void {
         runEvidence
       )
     : null;
+  const tag = dynamicArtifactTag(env('TAG'));
   if (env('REPLAY') === 'true') {
     const priorTag = dynamicArtifactTag(env('TAG'));
     const bytes = readFileSync(join(artifacts, `${priorTag}.json`));
@@ -3796,6 +3811,9 @@ function gate(): void {
       sha(readFileSync(diffFile(round), 'utf8')) !== env('C1_SHA256')
     )
       throw new Error('gate: durable repair evidence mismatch');
+    writeFileSync(join(artifacts, `${tag}.json`), bytes);
+    if (/^gate-(.+)-r(?:\d+|resync\d+)$/.test(tag))
+      writeFileSync(join(artifacts, `gate-${env('MILESTONE')}.latest.json`), bytes);
     emit({ ...previous, artifact_sha256: sha(bytes.toString()) });
     return;
   }
@@ -3839,7 +3857,6 @@ function gate(): void {
   }
   if (recovery && rechecks.at(-1)?.head !== recovery.candidate)
     throw new Error('recovery: acceptance candidate drift');
-  const tag = dynamicArtifactTag(env('TAG'));
   if (
     dynamic &&
     round === 1 &&
