@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -7,6 +8,7 @@ import {
   gateHashes,
   IntegrationError,
   landEvidence,
+  lastGate,
   reclaimAdmission,
   reclaimPublish,
   runDeliveryEntry,
@@ -70,23 +72,84 @@ test('gateHashes uses only the terminal gate hash for a multi-round loop', () =>
 });
 
 // prettier-ignore
+test('lastGate validates only the terminal multi-round gate hash', () => {
+  const root = tmp(), artifacts = join(root, 'artifacts');
+  mkdirSync(artifacts, { recursive: true });
+  const first = JSON.stringify({ verdict: 'pass', round: 1 });
+  const second = JSON.stringify({ verdict: 'pass', round: 2 });
+  writeFileSync(join(artifacts, 'gate-m1-r1.json'), first);
+  writeFileSync(join(artifacts, 'gate-m1-r2.json'), second);
+  const saved = { ARTIFACTS_DIR: process.env.ARTIFACTS_DIR, INPUTS_GATE_SHA256: process.env.INPUTS_GATE_SHA256 };
+  try {
+    process.env.ARTIFACTS_DIR = artifacts;
+    process.env.INPUTS_GATE_SHA256 = createHash('sha256').update(second).digest('hex');
+    expect(lastGate('m1')).toMatchObject({ verdict: 'pass', round: 2 });
+    process.env.INPUTS_GATE_SHA256 = createHash('sha256').update(first).digest('hex');
+    expect(() => lastGate('m1')).toThrow('integration: gate evidence mismatch gate-m1-r2.json');
+  } finally {
+    if (saved.ARTIFACTS_DIR === undefined) delete process.env.ARTIFACTS_DIR;
+    else process.env.ARTIFACTS_DIR = saved.ARTIFACTS_DIR;
+    if (saved.INPUTS_GATE_SHA256 === undefined) delete process.env.INPUTS_GATE_SHA256;
+    else process.env.INPUTS_GATE_SHA256 = saved.INPUTS_GATE_SHA256;
+  }
+});
+
 test('reclaim admission waits through transfer, passes without a journal, and times out bounded', async () => {
-  let now = 0, reads = 0, attempts = 0;
-  const states = ['transferring', 'transferred', 'reauthorized'], read = () => [{ run: 'r', state: states[Math.min(reads++, states.length - 1)] }];
-  const deps = { read, now: () => now, sleep: (ms: number) => { now += ms; } };
+  let now = 0,
+    reads = 0,
+    attempts = 0;
+  const states = ['transferring', 'transferred', 'reauthorized'],
+    read = () => [{ run: 'r', state: states[Math.min(reads++, states.length - 1)] }];
+  const deps = {
+    read,
+    now: () => now,
+    sleep: (ms: number) => {
+      now += ms;
+    },
+  };
   expect(reclaimAdmission('r', () => ++attempts, deps)).toBe(1);
   expect([now, reads, attempts]).toEqual([30_000, 3, 1]);
   now = reads = attempts = 0;
-  expect(reclaimAdmission('r', () => { if (!attempts++) throw new IntegrationError('reclaim_pending', 'race'); return 'renewed'; },
-    { ...deps, read: () => reads++ ? [{ run: 'r', state: reads === 2 ? 'transferred' : 'reauthorized' }] : [] })).toBe('renewed');
+  expect(
+    reclaimAdmission(
+      'r',
+      () => {
+        if (!attempts++) throw new IntegrationError('reclaim_pending', 'race');
+        return 'renewed';
+      },
+      {
+        ...deps,
+        read: () =>
+          reads++ ? [{ run: 'r', state: reads === 2 ? 'transferred' : 'reauthorized' }] : [],
+      }
+    )
+  ).toBe('renewed');
   expect([now, attempts]).toEqual([15_000, 2]);
-  now = 0; const artifacts = tmp();
-  expect(() => waitForReclaim('r', { ...deps, read: () => [{ run: 'r', state: 'transferred' }] })).toThrow('reclaim authorization is still pending');
+  now = 0;
+  const artifacts = tmp();
+  expect(() =>
+    waitForReclaim('r', { ...deps, read: () => [{ run: 'r', state: 'transferred' }] })
+  ).toThrow('reclaim authorization is still pending');
   expect(now).toBe(600_000);
-  runDeliveryEntry(() => { throw new IntegrationError('reclaim_pending', 'pending'); }, fixtureEnv({ ARTIFACTS_DIR: artifacts, INPUTS_OUTPUT: 'publish-m1' }));
-  expect(await Bun.file(join(artifacts, 'publish-m1.json')).json()).toMatchObject({ reason: 'reclaim_pending' });
-  runDeliveryEntry(() => { throw new IntegrationError('lock_timeout', 'locked'); }, fixtureEnv({ ARTIFACTS_DIR: artifacts, INPUTS_OUTPUT: 'publish-lock' }));
-  expect(await Bun.file(join(artifacts, 'publish-lock.json')).json()).toMatchObject({ status: 'rejected', reason: 'lock_timeout' });
+  runDeliveryEntry(
+    () => {
+      throw new IntegrationError('reclaim_pending', 'pending');
+    },
+    fixtureEnv({ ARTIFACTS_DIR: artifacts, INPUTS_OUTPUT: 'publish-m1' })
+  );
+  expect(await Bun.file(join(artifacts, 'publish-m1.json')).json()).toMatchObject({
+    reason: 'reclaim_pending',
+  });
+  runDeliveryEntry(
+    () => {
+      throw new IntegrationError('lock_timeout', 'locked');
+    },
+    fixtureEnv({ ARTIFACTS_DIR: artifacts, INPUTS_OUTPUT: 'publish-lock' })
+  );
+  expect(await Bun.file(join(artifacts, 'publish-lock.json')).json()).toMatchObject({
+    status: 'rejected',
+    reason: 'lock_timeout',
+  });
 });
 test('reclaim pending is classified as auto-recoverable', () => {
   const root = tmp(),

@@ -1100,6 +1100,7 @@ describe('buildWorkflow', () => {
       const first = nodes.find(n => n.id === 'diff-m1');
       expect(nodes.find(n => n.id === 'review-loop-m1')?.depends_on).toEqual([
         'sync-review-m1-ready',
+        'attempt-m1',
       ]);
       expect(first?.depends_on).toEqual(['fix-m1', 'handoff-m1']);
       expect(first?.with?.acceptance_evidence).toBe(`$ARTIFACTS_DIR/settle-${last}.json`);

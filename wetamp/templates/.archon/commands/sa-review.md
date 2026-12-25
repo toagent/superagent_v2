@@ -32,7 +32,7 @@ codegraph 的 projectPath 使用职责 manifest 中的主检出路径，index_sh
 
 - 每个失败给出 `failure_class`（枚举以本节点 output schema 为准），判据为“改产品代码能否修好”；分类不明填 unknown，保持阻塞等待诊断；已证明非产品类别必须在 `evidence` 附证据路径，涉及验收命令时 `command` 填原命令，否则填 null。不信 coder 自报；已证明非产品类别记已知问题/debt，不计入 FAIL 的阻塞发现。
 - 每条发现给出 `id`（新增从 R<本轮轮次>-1 起）、`severity`（blocker/high/medium/low）、`file`、`line`、新增项 `status: open`、`carry_over: false`、`evidence`（可核对的事实，不贴 secret）。
-- `status`：存在 open 的 blocker，或 $INPUTS.risk 为 G2 时存在 open 的 high → `FAIL`；medium/low 一律写入 `debt`，否则 `PASS`；无法完成评审（diff 不可读、证据缺失）→ `INCOMPLETE` 并在 `notes` 说明。
+- `status`：第 1 轮存在 open 的 blocker，或 $INPUTS.risk 为 G2 时存在 open 的 high → `FAIL`；第 2 轮起存在仍 open 的 `carry_over.blocking` 遗留项，或新增 open 的 blocker → `FAIL`（新增非 blocker 发现按上方增量规则写入 `debt`，medium/low 一律写入 `debt`）；其余情况 → `PASS`；无法完成评审（diff 不可读、证据缺失）→ `INCOMPLETE` 并在 `notes` 说明。
 - 不阻塞的问题写进 `debt`（一句话一条）。`fixture_confirmations` 仅在 diff 新增测试夹具时填写，否则为空数组。
 
 最后一条回复只输出符合 output_format 的 JSON。

@@ -407,7 +407,10 @@ if (import.meta.main) {
     const contextNode = process.env.INPUTS_CONTEXT_NODE;
     const physicalRound = engineLoopIteration();
     const inputRound = Number(process.env.INPUTS_ROUND ?? 0);
-    const milestone = contextNode?.startsWith('fix-') ? contextNode.slice(4) : '';
+    const reviewMilestone = /^review-(.+?)(?:-r\d+)?$/.exec(reviewId);
+    const milestone = contextNode?.startsWith('fix-')
+      ? contextNode.slice(4)
+      : (process.env.INPUTS_MILESTONE ?? (reviewMilestone ? reviewMilestone[1] : ''));
     const loopState = milestone ? logicalLoopState(milestone) : undefined;
     const logicalRound = contextNode?.startsWith('fix-')
       ? inputRound > 0
@@ -420,11 +423,15 @@ if (import.meta.main) {
     // A completed fix is reusable only for the current physical invocation.
     // Looking at the next physical iteration can mistake the previous attempt's
     // completion for the current logical round during retry.
-    const persistedCurrent = contextNode?.startsWith('fix-')
-      ? physicalRound > 0
-        ? (persistedFix(persistedStep, physicalRound) ?? persistedFix(persistedStep, logicalRound))
-        : persistedFix(persistedStep, logicalRound)
-      : null;
+    const canReadPersisted = Boolean(process.env.WORKFLOW_ID) && physicalRound > 0;
+    const persistedCurrent =
+      contextNode?.startsWith('fix-') && canReadPersisted
+        ? persistedFix(persistedStep, physicalRound)
+        : null;
+    const persistedNext =
+      contextNode?.startsWith('fix-') && canReadPersisted
+        ? persistedFix(persistedStep, physicalRound + 1)
+        : null;
     const iteration = logicalRound;
     const suffix =
       iteration && reviewId && !/-r\d+$/.test(reviewId) ? `-r${String(iteration)}` : '';
@@ -454,7 +461,7 @@ if (import.meta.main) {
       const attemptsDir = join(artifacts, 'attempts');
       mkdirSync(attemptsDir, { recursive: true });
       const marker = join(attemptsDir, `archived-before-a${attempt}-${milestone}.json`);
-      if (!existsSync(marker)) {
+      if (!loopState?.replay && !existsSync(marker)) {
         const gates = readdirSync(artifacts)
           .filter(
             file => /^gate-.+-r\d+\.json$/.test(file) && file.startsWith(`gate-${milestone}-r`)
@@ -561,7 +568,10 @@ if (import.meta.main) {
         previousVerdict = typeof prior?.verdict === 'string' ? prior.verdict : '';
       }
       const saved = persistedCurrent;
-      const replay = Boolean(loopState?.replay);
+      const replay =
+        Boolean(loopState?.replay) ||
+        (!persistedCurrent && Boolean(persistedNext)) ||
+        Boolean(persistedCurrent && persistedNext);
       if (iteration > 1 && previousVerdict !== 'fix' && !saved && !replay)
         throw new Error('fix: previous gate did not request repair');
       const contextLedger =
@@ -668,7 +678,9 @@ if (import.meta.main) {
       if (review && !completedReview) {
         if (pointer === 'unknown') throw new Error('context: missing prepared review');
         if (pointer.attempt !== Number(attempt)) {
-          const current = read(join(artifacts, `diff-${milestone}-r${String(iteration)}.json`));
+          const current = milestone
+            ? read(join(artifacts, `diff-${milestone}-r${String(iteration)}.json`))
+            : 'unknown';
           if (current !== 'unknown' && context !== 'unknown') {
             const acceptance = current as Accept;
             context = roleContext({

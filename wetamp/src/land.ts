@@ -292,7 +292,7 @@ const integrationSync = (): void => { reclaimAdmission(process.env.INPUTS_RUN ??
       process.exitCode = 1;
 }); };
 
-const lastGate = (milestone: string): Record<string, unknown> => {
+export const lastGate = (milestone: string): Record<string, unknown> => {
   const artifacts = process.env.ARTIFACTS_DIR ?? '';
   const files = readdirSync(artifacts)
     .filter(name => new RegExp(`^gate-${milestone}-r(?:\\d+|resync\\d+)\\.json$`).test(name))

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
@@ -218,7 +218,18 @@ function runtimeExecution(
         resync && !dynamic && i === 0
           ? `final-accept-${route.milestone}`
           : `${prefix}-${route.milestone}-r${String(i + 1)}`;
-      return JSON.parse(readFileSync(join(artifacts, `${tag}.json`), 'utf8')) as { risk?: string };
+      const beforeDirs = existsSync(join(artifacts, 'attempts'))
+        ? readdirSync(join(artifacts, 'attempts'), { withFileTypes: true })
+            .filter(entry => entry.isDirectory() && /^before-a\d+$/.test(entry.name))
+            .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
+        : [];
+      const candidates = [
+        join(artifacts, `${tag}.json`),
+        ...beforeDirs.map(entry => join(artifacts, 'attempts', entry.name, `${tag}.json`)),
+      ];
+      const path = candidates.find(existsSync);
+      if (!path) throw new Error(`policy: missing evidence ${tag}.json`);
+      return JSON.parse(readFileSync(path, 'utf8')) as { risk?: string };
     });
     route.risk = effectiveRisk(route.risk, evidence);
   }
@@ -277,7 +288,9 @@ function runtimeExecution(
   };
   const agyContext = (send: IAgentProvider['sendQuery']): IAgentProvider['sendQuery'] =>
     async function* (prompt, dir, resume, opts) {
-      const pack = join(artifacts, 'contexts', `${contract}.md`);
+      const contractPack = join(artifacts, 'contexts', `${contract}.md`);
+      const nodePack = join(artifacts, 'contexts', `${node}.md`);
+      const pack = existsSync(contractPack) || node === contract ? contractPack : nodePack;
       const variant = `${pack}.no-skills.md`;
       let next = prompt;
       if (!agyCapabilities.skills && prompt.includes(pack)) {

@@ -1580,9 +1580,16 @@ export function reviewEligible(
   required: boolean,
   same: boolean,
   reviewed: boolean,
-  carried: boolean
+  carried: boolean,
+  syncStatus = 'resolved'
 ): boolean {
-  return disposition === 'advance' && required && !(same && reviewed) && !carried;
+  return (
+    syncStatus === 'resolved' &&
+    disposition === 'advance' &&
+    required &&
+    !(same && reviewed) &&
+    !carried
+  );
 }
 
 async function acceptOnce(
@@ -2004,7 +2011,8 @@ async function acceptOnce(
             scope.review_required || env('EXPLICIT_REVIEW') === '1',
             !!hash && hash === previousDiffInput,
             !!hash && hash === reviewedDiffInput,
-            carriedHit
+            carriedHit,
+            env('SYNC_STATUS') || 'resolved'
           ),
           artifact_round: /-r(\d+)$/.exec(dynamicArtifactTag(tag))?.[1]
             ? Number(/-r(\d+)$/.exec(dynamicArtifactTag(tag))?.[1])
@@ -2108,10 +2116,24 @@ async function accept(): Promise<void> {
     attempt = env('ATTEMPT');
   if (!carried || attempt !== '0') {
     if (tag.startsWith('diff-resync-') && loopIteration() > 1) {
-      const previous = `gate-${env('MILESTONE')}-rresync${String(loopIteration() - 1)}.json`;
+      const priorFiles = readdirSync(artifacts)
+        .filter(file => /^gate-.+-rresync\d+\.json$/.test(file))
+        .sort(
+          (a, b) =>
+            Number(/resync(\d+)/.exec(b)?.[1] ?? 0) - Number(/resync(\d+)/.exec(a)?.[1] ?? 0)
+        );
+      let reviewedHead = '';
+      for (const file of priorFiles) {
+        const value = JSON.parse(readFileSync(join(artifacts, file), 'utf8')) as {
+          reviewed_head?: string;
+        };
+        if (value.reviewed_head) {
+          reviewedHead = value.reviewed_head;
+          break;
+        }
+      }
       process.env.INPUTS_DELTA_BASE =
-        (JSON.parse(readFileSync(join(artifacts, previous), 'utf8')) as { head?: string }).head ??
-        '';
+        reviewedHead || env('DELTA_BASE_FALLBACK') || env('DELTA_BASE');
     }
     if (env('REPLAY') === 'true') {
       const bytes = readFileSync(join(artifacts, `${tag}.json`));

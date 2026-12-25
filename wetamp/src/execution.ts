@@ -114,7 +114,7 @@ export function executionTable(plan: Plan, tiers: Tiers): Record<string, Executi
       );
       table[`review-${m.id}-r${String(round)}`] = review;
       if (round === 1) table[`review-${m.id}`] = review;
-      if (round > 1)
+      if (round >= 1)
         table[`fix-${m.id}-r${String(round)}`] = describeExecution(
           tiers,
           'repair',

@@ -564,6 +564,9 @@ export function buildWorkflow(
     const readyHandle = output<SyncOutput>(syncReady);
     const resolveHandle = conditionalOutput<CoderOutput | ''>(resolveId);
     const publishHandle = output<PublishOutput>(publishId);
+    const outerReviewNode =
+      gateBindings.find(binding => binding.node.startsWith('review-loop-'))?.node ??
+      gateBindings.at(-1)?.node;
     const gateHashes = Object.fromEntries(
       gateBindings.map(binding => [
         binding.node.startsWith('review-loop-')
@@ -747,6 +750,8 @@ export function buildWorkflow(
           tag: resyncDiff,
           delta_remerge: '1',
           delta_base: ref.value(output<string>(resyncBase)),
+          prev: `$LOOP_PREV.${resyncDiff}.output.diff_hash`,
+          reviewed_diff_hash: `$LOOP_PREV.${resyncGate}.output.reviewed_diff_hash`,
           terminal: 'unless_resolved',
           sync_status: ref.required(readyHandle, 'status'),
           coder: ref.optionalValue(conditionalOutput<CoderOutput | ''>(resyncFix), ''),
@@ -853,7 +858,9 @@ export function buildWorkflow(
                 target_tip: ref.required(readyHandle, 'target_tip'),
                 review_explicit: explicitReview ? '1' : '0',
                 review_outer: ref.optional(
-                  conditionalOutput<{ review_required: boolean }>(`review-loop-${m.id}`),
+                  conditionalOutput<{ review_required: boolean }>(
+                    outerReviewNode ?? `gate-${m.id}-r1`
+                  ),
                   'review_required',
                   false
                 ),
@@ -1456,7 +1463,7 @@ export function buildWorkflow(
     );
     nodes.push({
       id: loopId,
-      depends_on: [reviewSyncReady],
+      depends_on: [...new Set([reviewSyncReady, attempt])],
       loop_group: {
         max_iterations: maxRounds,
         until_bash: `bun -e ${JSON.stringify("const v=await Bun.file(process.env.ARTIFACTS_DIR+'/gate-" + m.id + ".latest.json').json();process.exit(v.verdict==='pass'?0:1)")}`,
