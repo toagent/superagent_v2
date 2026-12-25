@@ -200,6 +200,7 @@ describe('SqliteAdapter upgrade path', () => {
         expect(run.mock.calls.map(([sql]) => sql)).toEqual([
           'PRAGMA busy_timeout = 5000',
           'PRAGMA foreign_keys = ON',
+          'PRAGMA cache_size = -65536',
         ]);
       } finally {
         await db.close();
@@ -1407,7 +1408,7 @@ describe('SqliteAdapter busy locks', () => {
     expect(await codebaseCount()).toBe(1);
   });
 
-  test('a transaction rolls back and reruns from BEGIN until the lock clears', async () => {
+  test('a writer waits for the lock before invoking the callback once', async () => {
     await lockedAdapter();
     const released = Bun.sleep(150).then(() => holder.run('COMMIT'));
     let attempts = 0;
@@ -1421,37 +1422,37 @@ describe('SqliteAdapter busy locks', () => {
     });
     await released;
 
-    expect(attempts).toBeGreaterThan(1);
+    expect(attempts).toBe(1);
     expect(await codebaseCount()).toBe(1);
   });
 
-  test('a block that wraps the busy error in its own still reruns from BEGIN', async () => {
+  test('readOnly permits concurrent reads and restores writes after commit and rollback', async () => {
     await lockedAdapter();
-    const released = Bun.sleep(150).then(() => holder.run('COMMIT'));
-    let attempts = 0;
+    const options = { readOnly: true };
+    const result = await adapter.withTransaction(query => query('SELECT 1 AS n'), options);
+    expect(result.rows).toEqual([{ n: 1 }]);
+    holder.run('COMMIT');
+    await insertCodebase(adapter, 'after-read');
 
-    await adapter.withTransaction(async query => {
-      attempts++;
-      try {
-        await query(
-          `INSERT INTO remote_agent_codebases (id, name, default_cwd) VALUES ($1, $2, $3)`,
-          ['cb-wrapped', 'cb-wrapped', '/tmp/test-cwd']
-        );
-      } catch (error) {
-        throw new Error(`Failed to create codebase: ${(error as Error).message}`);
-      }
-    });
-    await released;
-
-    expect(attempts).toBeGreaterThan(1);
-    expect(await codebaseCount()).toBe(1);
+    await expect(
+      adapter.withTransaction(
+        query =>
+          query(
+            "INSERT INTO remote_agent_codebases (id, name, default_cwd) VALUES ('ro', 'ro', '/tmp')"
+          ),
+        options
+      )
+    ).rejects.toMatchObject({ code: 'SQLITE_READONLY' });
+    await insertCodebase(adapter, 'after-rollback');
+    expect(await codebaseCount()).toBe(2);
   });
 
-  test('a stale snapshot reruns the transaction instead of retrying the statement', async () => {
+  test('a writer reads the latest committed snapshot on its only attempt', async () => {
     await lockedAdapter();
     holder.run(
       "INSERT INTO remote_agent_codebases (id, name, default_cwd) VALUES ('cb-holder', 'cb-holder', '/tmp')"
     );
+    const released = Bun.sleep(100).then(() => holder.run('COMMIT'));
     const seen: number[] = [];
 
     await adapter.withTransaction(async query => {
@@ -1459,16 +1460,14 @@ describe('SqliteAdapter busy locks', () => {
         'SELECT COUNT(*) AS cnt FROM remote_agent_codebases'
       );
       seen.push(Number(before.rows[0]?.cnt));
-      // The holder commits after this transaction took its read snapshot, so the
-      // first write fails with SQLITE_BUSY_SNAPSHOT however long it waits.
-      if (holder.inTransaction) holder.run('COMMIT');
       await query(
         `INSERT INTO remote_agent_codebases (id, name, default_cwd) VALUES ($1, $2, $3)`,
         ['cb-snapshot', 'cb-snapshot', '/tmp/test-cwd']
       );
     });
 
-    expect(seen).toEqual([0, 1]);
+    await released;
+    expect(seen).toEqual([1]);
     expect(await codebaseCount()).toBe(2);
   });
 
