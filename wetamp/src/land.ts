@@ -265,7 +265,11 @@ const roundGateHashes = (round: string, env: NodeJS.ProcessEnv = process.env): s
 export const gateHashes = (round: string, env: NodeJS.ProcessEnv = process.env): string[] => {
   const single =
     env[round.startsWith('resync') ? 'INPUTS_RESYNC_GATE_SHA256' : 'INPUTS_GATE_SHA256'];
-  return [...new Set([...roundGateHashes(round, env), ...(single ? [single] : [])])];
+  if (single) {
+    const terminal = round.startsWith('resync') ? undefined : env[`INPUTS_GATE_${round}_SHA256`];
+    return terminal && terminal !== single ? [] : [single];
+  }
+  return roundGateHashes(round, env);
 };
 
 // prettier-ignore

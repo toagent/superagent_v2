@@ -388,7 +388,8 @@ export function buildWorkflow(
   if (delivery && (!run || /[^0-9a-f-]/.test(run))) throw new Error('delivery: invalid run id');
   let after: Node = { depends_on: ['environment'] };
   let runBase = '',
-    scopeBase = carriedScopeBase ?? '';
+    scopeBase = carriedScopeBase ?? '',
+    scopeBaseNode = '';
   const signoff = (
     m: Milestone,
     gates: Node,
@@ -557,12 +558,6 @@ export function buildWorkflow(
     const resolveContract = executionContract(resolveId);
     const resolveDecision = `${resolveId}-decision`;
     const syncReady = `${syncId}-ready`;
-    const finalAccept = `final-accept-${m.id}`;
-    const resyncRound = (round: number): string => `${m.id}-rresync${String(round)}`;
-    const acceptId = (round: number): string =>
-      round === 1 ? finalAccept : `diff-resync-${m.id}-r${String(round)}`;
-    const reviewId = (round: number): string => `review-resync-${m.id}-r${String(round)}`;
-    const gateId = (round: number): string => `gate-${resyncRound(round)}`;
     const integrationReady = `integration-ready-${m.id}`;
     const publishId = `publish-${m.id}`;
     const syncHandle = output<SyncOutput>(syncId);
@@ -579,12 +574,7 @@ export function buildWorkflow(
         ),
       ])
     );
-    for (let round = 1; round <= resyncMaxRounds; round++)
-      gateHashes[gateHashInput(`resync${String(round)}`).workflow] = ref.optional(
-        conditionalOutput<{ artifact_sha256: string }>(gateId(round)),
-        'artifact_sha256',
-        ''
-      );
+    // Nested resync loop emits one latest gate artifact per iteration.
     const integrationNodes: Node[] = [
       {
         id: resyncBase,
@@ -659,7 +649,7 @@ export function buildWorkflow(
         depends_on: [syncId, ...(delivery && !fake ? [resolveDecision] : [])],
         trigger_rule: 'none_failed_min_one_success',
         script: syncReadyScript(
-          `if (status === 'merged' && existsSync(process.env.ARTIFACTS_DIR + '/${gateId(1)}.json')) status = 'resolved';`
+          `if (status === 'merged' && existsSync(process.env.ARTIFACTS_DIR + '/gate-${m.id}-rresync1.json')) status = 'resolved';`
         ),
         runtime: 'bun',
         with: {
@@ -670,230 +660,142 @@ export function buildWorkflow(
         output_format: syncOutputFormat,
       },
     ];
-    const resyncRounds: Node = {};
-    let previous = syncReady;
-    for (let round = 1; round <= resyncMaxRounds; round++) {
-      const accepted = acceptId(round);
-      const acceptedHandle = conditionalOutput<AcceptOutput>(accepted);
-      const reviewer = reviewId(round);
-      const reviewerHandle = conditionalOutput<ReviewerOutput>(reviewer);
-      const gate = gateId(round);
-      const reviewContract = executionContract(reviewer);
-      const reviewAttempt = `attempt-review-resync-${m.id}-r${String(round)}`;
-      const reviewContext = `review-context-resync-${m.id}-r${String(round)}`;
-      const reviewWhen =
-        `$${syncReady}.output.status == 'resolved' && ` +
-        `$${accepted}.output.disposition == 'advance'` +
-        (explicitReview ? '' : ` && $${accepted}.output.review_required == 'true'`);
-      if (round > 1) {
-        const priorGate = gateId(round - 1);
-        const handoff = `handoff-resync-${m.id}-r${String(round)}`;
-        const fix = `fix-resync-${m.id}-r${String(round)}`;
-        const fixContract = executionContract(fix);
-        if (!fake)
-          integrationNodes.push({
-            id: handoff,
-            ...attemptInputs(attemptPath(gen, m.id)),
-            with: {
-              counter: attemptPath(gen, m.id),
-              gen,
-              context_node: fixContract,
-              context_packages: m.packages.map(p => p.id),
-              handoff: '1',
-              work_keys: round === 2 ? (delivery ? ['resolve'] : []) : ['fix'],
-              ...(round === 2
-                ? delivery
-                  ? { work_resolve: ref.optionalValue(resolveHandle, null) }
-                  : {}
-                : {
-                    work_fix: ref.optionalValue(
-                      conditionalOutput<CoderOutput>(`fix-resync-${m.id}-r${String(round - 1)}`),
-                      null
-                    ),
-                  }),
-            },
-            depends_on: [priorGate],
-            when: `$${priorGate}.output.verdict == 'fix'`,
-          });
-        integrationNodes.push({
-          id: fix,
-          ...(fake
-            ? { bash: fakeEdit(m.packages[0], `fix resync ${m.id} r${String(round)}`) }
-            : {
-                command: 'sa-fix',
-                retry: { on_error: 'transient' },
-                model: '@sa-coder',
-                ...execution(fixContract),
-                with: {
-                  prior_work: `$${handoff}.output.handoff`,
-                  context_node: handoff,
-                  milestone: m.id,
-                  round,
-                  ledger: `$${priorGate}.output.ledger_file`,
-                  accept_log: ref.optional(
-                    conditionalOutput<AcceptOutput>(acceptId(round - 1)),
-                    'log',
-                    ''
-                  ),
-                  briefs: m.packages.map(brief).join(' '),
-                  hints: join(gen, 'hints'),
-                },
-              }),
-          depends_on: fake ? [priorGate] : [priorGate, handoff],
-          when: `$${priorGate}.output.verdict == 'fix'`,
-          output_format: coderOutputFormat,
-        });
-        previous = fix;
-      }
-      integrationNodes.push(
-        check(
-          accepted,
-          [previous],
-          {
-            ...acceptInputs,
-            kind: 'accept',
-            base: ref.required(readyHandle, 'merge_base'),
-            target_tip: ref.required(readyHandle, 'target_tip'),
-            sync_generation: ref.required(readyHandle, 'generation'),
-            acceptance_evidence:
-              round === 1
-                ? `$ARTIFACTS_DIR/accepted-${m.id}.json`
-                : `$ARTIFACTS_DIR/${acceptId(round - 1)}.json`,
-            context_node: reviewContract,
-            context_pointer: reviewer,
-            context_counter: attemptPath(gen, reviewer),
-            tag: accepted,
-            ...(round === 1
-              ? {
-                  delta_remerge: '1',
-                  delta_base: ref.value(output<string>(resyncBase)),
-                  terminal: 'unless_resolved',
-                  sync_status: ref.required(readyHandle, 'status'),
-                  ...(delivery && !fake ? { coder: ref.optionalValue(resolveHandle, '') } : {}),
-                }
-              : {
-                  coder: ref.optionalValue(
-                    conditionalOutput<CoderOutput>(`fix-resync-${m.id}-r${String(round)}`),
-                    null
-                  ),
-                  context_ledger: `$${gateId(round - 1)}.output.ledger_file`,
-                  delta_base: `$${gateId(round - 1)}.output.reviewed_head`,
-                  reviewed_diff_hash: `$${gateId(round - 1)}.output.reviewed_diff_hash`,
-                }),
-          },
-          { output_format: acceptOutputFormat, ...acceptTimeout(m.packages, plan) }
-        )
-      );
-      integrationNodes.push({
-        id: reviewAttempt,
-        when: reviewWhen,
-        depends_on: [accepted],
-        ...attemptInputs(attemptPath(gen, reviewer)),
-        output_format: attemptOutputFormat,
-      });
-      if (!fake)
-        integrationNodes.push({
-          id: reviewContext,
-          when: reviewWhen,
-          depends_on: [reviewAttempt],
-          ...attemptInputs(attemptPath(gen, reviewer), '', reviewContract, gate, {
-            context_pointer: reviewer,
-          }),
-          output_format: attemptOutputFormat,
-        });
-      integrationNodes.push({
-        id: reviewer,
-        when: reviewWhen,
+    const resyncGroup = `resync-review-${m.id}`;
+    const resyncFix = `fix-resync-${m.id}`;
+    const resyncDiff = `diff-resync-${m.id}`;
+    const resyncReview = `review-resync-${m.id}`;
+    const resyncGate = `gate-resync-${m.id}`;
+    const resyncDiffHandle = output<AcceptOutput & { artifact_path: string }>(resyncDiff);
+    const resyncAcceptOutputFormat = {
+      ...acceptOutputFormat,
+      properties: {
+        ...(acceptOutputFormat as { properties: Record<string, unknown> }).properties,
+        artifact_path: { type: 'string' },
+      },
+    };
+    const resyncReviewHandle = conditionalOutput<ReviewerOutput>(resyncReview);
+    const resyncNodes: Node[] = [
+      {
+        id: resyncFix,
         ...(fake
-          ? { bash: fakeReview(round) }
+          ? { bash: fakeEdit(m.packages[0], `fix resync ${m.id} loop`) }
+          : {
+              command: 'sa-fix',
+              retry: { on_error: 'transient' },
+              model: '@sa-coder',
+              ...execution(resyncFix),
+              with: {
+                prior_work: `$LOOP_PREV.${resyncGate}.output.next_handoff`,
+                context_node: `$LOOP_PREV.${resyncGate}.output.next_context_pack`,
+                milestone: m.id,
+                round: `$LOOP_PREV.${resyncGate}.output.next_round`,
+                ledger: `$LOOP_PREV.${resyncGate}.output.ledger_file`,
+                accept_log: `$LOOP_PREV.${resyncDiff}.output.log`,
+                briefs: m.packages.map(brief).join(' '),
+                hints: join(gen, 'hints'),
+              },
+            }),
+        when: `$LOOP_PREV.${resyncGate}.output.verdict == 'fix'`,
+        output_format: coderOutputFormat,
+      },
+      check(
+        resyncDiff,
+        [resyncFix],
+        {
+          ...acceptInputs,
+          kind: 'accept',
+          base: ref.required(readyHandle, 'merge_base'),
+          target_tip: ref.required(readyHandle, 'target_tip'),
+          sync_generation: ref.required(readyHandle, 'generation'),
+          acceptance_evidence: `$ARTIFACTS_DIR/accepted-${m.id}.json`,
+          context_node: executionContract(resyncReview),
+          context_pointer: resyncReview,
+          context_counter: attemptPath(gen, resyncReview),
+          tag: resyncDiff,
+          delta_remerge: '1',
+          delta_base: ref.value(output<string>(resyncBase)),
+          terminal: 'unless_resolved',
+          sync_status: ref.required(readyHandle, 'status'),
+          ...(delivery && !fake ? { coder: ref.optionalValue(resolveHandle, '') } : {}),
+        },
+        {
+          trigger_rule: 'all_done',
+          output_format: resyncAcceptOutputFormat,
+          ...acceptTimeout(m.packages, plan),
+        }
+      ),
+      {
+        id: resyncReview,
+        when: `$${resyncDiff}.output.disposition == 'advance' && $${resyncDiff}.output.review_required == 'true'`,
+        ...(fake
+          ? { bash: fakeReview(1) }
           : {
               command: 'sa-review-delta',
               ...reviewModel(m.risk),
-              ...(!plan.gemini_review ? execution(reviewContract) : {}),
+              ...(!plan.gemini_review ? execution(resyncReview) : {}),
               idle_timeout: REVIEW_IDLE_MS,
               with: {
                 milestone: m.id,
-                risk: ref.optional(acceptedHandle, 'risk', ''),
-                round,
-                context: `$ARTIFACTS_DIR/${reviewer}.context.json`,
+                risk: ref.optional(resyncDiffHandle, 'risk', ''),
+                round: 1,
+                context: `$ARTIFACTS_DIR/${resyncReview}.context.json`,
                 briefs: m.packages.map(brief).join(' '),
-                accept_log: ref.optional(acceptedHandle, 'log', ''),
-                diff: ref.optional(acceptedHandle, 'delta', ''),
-                full_diff: ref.optional(acceptedHandle, 'patch', ''),
-                ledger: round === 1 ? '' : `$${gateId(round - 1)}.output.ledger_file`,
+                accept_log: ref.optional(resyncDiffHandle, 'log', ''),
+                diff: ref.optional(resyncDiffHandle, 'delta', ''),
+                full_diff: ref.optional(resyncDiffHandle, 'patch', ''),
+                ledger: '',
               },
             }),
-        depends_on: [accepted, fake ? reviewAttempt : reviewContext],
+        depends_on: [resyncDiff],
         output_format: reviewerOutputFormat,
-      });
-      resyncRounds[`R${String(round)}`] = ref.optionalValue(reviewerHandle, null);
-      resyncRounds[`C${String(round)}`] = `$ARTIFACTS_DIR/${accepted}.json`;
-      resyncRounds[`C${String(round)}_HEAD`] = ref.optional(acceptedHandle, 'head', '');
-      resyncRounds[`C${String(round)}_DIFF_HASH`] = ref.optional(acceptedHandle, 'diff_hash', '');
-      resyncRounds[`C${String(round)}_SHA256`] = ref.optional(
-        acceptedHandle,
-        'artifact_sha256',
-        ''
-      );
-      integrationNodes.push(
-        check(
-          gate,
-          [accepted, reviewer],
-          {
-            kind: 'gate',
-            review: explicitReview ? '1' : ref.optional(acceptedHandle, 'review_required', false),
-            review_node: reviewer,
-            round,
-            ...resyncRounds,
-            risk: m.risk,
-            milestone: m.id,
-            pkgs: m.packages.map(p => p.id).join(','),
-            plan: planPath,
-            policy: policyPath,
-            tag: gate,
-            ...ledger,
-          },
-          {
-            trigger_rule: 'none_failed_min_one_success',
-            when: `$${syncReady}.output.status == 'resolved'`,
-          }
-        )
-      );
-      previous = gate;
-    }
+      },
+      check(
+        resyncGate,
+        [resyncDiff, resyncReview],
+        {
+          kind: 'gate',
+          review: explicitReview ? '1' : ref.optional(resyncDiffHandle, 'review_required', false),
+          review_node: resyncReview,
+          round: 1,
+          R1: ref.optionalValue(resyncReviewHandle, null),
+          C1: ref.required(resyncDiffHandle, 'artifact_path'),
+          C1_HEAD: ref.optional(resyncDiffHandle, 'head', ''),
+          C1_DIFF_HASH: ref.optional(resyncDiffHandle, 'diff_hash', ''),
+          C1_SHA256: ref.optional(resyncDiffHandle, 'artifact_sha256', ''),
+          risk: m.risk,
+          milestone: m.id,
+          pkgs: m.packages.map(p => p.id).join(','),
+          plan: planPath,
+          policy: policyPath,
+          tag: resyncGate,
+          ...ledger,
+        },
+        {
+          trigger_rule: 'all_done',
+          when: `$${syncReady}.output.status == 'resolved'`,
+        }
+      ),
+    ];
+    integrationNodes.push({
+      id: resyncGroup,
+      depends_on: [syncReady],
+      loop_group: {
+        max_iterations: resyncMaxRounds,
+        until_bash: `bun -e ${JSON.stringify("const v=await Bun.file(process.env.ARTIFACTS_DIR+'/gate-" + m.id + ".latest.json').json();process.exit(v.verdict==='pass'?0:1)")}`,
+        nodes: resyncNodes,
+      },
+    });
     integrationNodes.push(
       {
         id: integrationReady,
-        depends_on: [
-          finalAccept,
-          ...Array.from({ length: resyncMaxRounds }, (_, i) => gateId(i + 1)),
-        ],
+        depends_on: [resyncGroup, syncReady],
         trigger_rule: 'none_failed_min_one_success',
         script: [
           "const status = process.env.INPUTS_STATUS ?? '';",
-          "const disposition = process.env.INPUTS_DISPOSITION ?? '';",
-          `const gates = [${Array.from(
-            { length: resyncMaxRounds },
-            (_, i) => `process.env.INPUTS_GATE_${String(i + 1)} ?? ''`
-          ).join(', ')}];`,
-          "const ok = status === 'resolved' ? gates.includes('pass') : ['advance', 'debt'].includes(disposition);",
-          "if (!ok) throw new Error('integration candidate is not approved');",
+          "if (status !== 'resolved') throw new Error('integration candidate is not approved');",
         ].join('\n'),
         runtime: 'bun',
-        with: {
-          status: ref.required(readyHandle, 'status'),
-          disposition: ref.optional(
-            conditionalOutput<AcceptOutput>(finalAccept),
-            'disposition',
-            'fail'
-          ),
-          ...Object.fromEntries(
-            Array.from({ length: resyncMaxRounds }, (_, i) => [
-              `gate_${String(i + 1)}`,
-              ref.optional(conditionalOutput<{ verdict: string }>(gateId(i + 1)), 'verdict', ''),
-            ])
-          ),
-        },
+        with: { status: ref.required(readyHandle, 'status') },
       },
       {
         id: publishId,
@@ -906,25 +808,7 @@ export function buildWorkflow(
                 ...gateHashes,
                 target_tip: ref.required(readyHandle, 'target_tip'),
                 review_explicit: explicitReview ? '1' : '0',
-                ...(explicitReview
-                  ? {}
-                  : {
-                      review_final: ref.optional(
-                        conditionalOutput<AcceptOutput>(finalAccept),
-                        'review_required',
-                        false
-                      ),
-                      ...Object.fromEntries(
-                        Array.from({ length: resyncMaxRounds }, (_, i) => [
-                          `review_${String(i + 1)}`,
-                          ref.optional(
-                            conditionalOutput<AcceptOutput>(acceptId(i + 1)),
-                            'review_required',
-                            false
-                          ),
-                        ])
-                      ),
-                    }),
+                ...(explicitReview ? {} : {}),
               },
             }
           : {
@@ -963,6 +847,7 @@ export function buildWorkflow(
       carried?.recovery?.base ?? plan.base_ref
     );
     const syncReadyHandle = output<SyncOutput>(syncReady);
+    scopeBaseNode ||= syncReady;
     runBase ||= ref.required(syncReadyHandle, 'merge_base');
     if (!resuming) scopeBase ||= ref.required(syncReadyHandle, 'head');
     let base = ref.required(syncReadyHandle, 'merge_base');
@@ -1042,14 +927,6 @@ export function buildWorkflow(
       checkpoint?.gate.reviewed_head ??
       carried?.baselines?.review ??
       ref.required(syncReadyHandle, 'target_tip');
-    // prettier-ignore
-    const checkpointAtoms = checkpoint ? [['head', checkpoint.gate.reviewed_head], ['diff_hash', checkpoint.gate.reviewed_diff_hash],
-      ['contract_hash', checkpoint.check.contract_hash]] as const : [];
-    // prettier-ignore
-    const checkpointCondition = (operator: '==' | '!=', joiner: string): string | undefined => checkpoint
-      ? checkpointAtoms.map(([field, value]) => `$diff-${m.id}-r1.output.${field} ${operator} '${value}'`).join(joiner) : undefined;
-    const checkpointMatch = checkpointCondition('==', ' && '),
-      checkpointDrift = checkpointCondition('!=', ' || ');
     const last = ms.at(-1) === m;
     for (const p of m.packages) {
       const rulerChecks = p.accept.filter(c => c.base_expect_fail?.length);
@@ -1089,7 +966,7 @@ export function buildWorkflow(
           resume_counter: '1',
           ...(p.max_net_lines === undefined ? {} : { delta_base: deltaBase, ...budgetInputs }),
         }),
-        depends_on: [packageStart],
+        depends_on: [...new Set([packageStart, scopeBaseNode])],
         output_format: contextOutputFormat,
       });
       // Carry only the initial package attempt; retries keep the native coder and hint binding.
@@ -1269,258 +1146,150 @@ export function buildWorkflow(
     prev = reviewSyncReady;
     base = ref.required(reviewSyncReadyHandle, 'merge_base');
     const briefs = m.packages.map(brief).join(' ');
-    const rounds: Node = {};
-    for (let r = 1; r <= maxRounds; r++) {
-      const t = `${m.id}-r${String(r)}`;
-      const before = `${m.id}-r${String(r - 1)}`;
-      const fixHandle = conditionalOutput<CoderOutput>(`fix-${t}`);
-      if (r > 1) {
-        const handoff = `handoff-${t}`;
-        // r=2 且存在 checkpointDrift 时，gate-m1-r1 带有 when（可能因 carried-gate 命中而跳过），
-        // 且已通过 diff-m1-r1 依赖 attempt；不再把无 when 的 attempt 混入直接依赖，以免违反 DAG 校验。
-        const gateDeps = r === 2 && checkpointDrift ? [prev] : [prev, attempt];
-        if (!fake) {
-          nodes.push({
-            id: handoff,
-            ...attemptInputs(attemptPath(gen, m.id)),
+    const loopId = `review-loop-${m.id}`;
+    const loopFix = `fix-${m.id}`;
+    const loopDiff = `diff-${m.id}`;
+    const loopReview = `review-${m.id}`;
+    const loopGate = `gate-${m.id}`;
+    const dynamicAcceptOutputFormat = {
+      ...acceptOutputFormat,
+      properties: {
+        ...(acceptOutputFormat as { properties: Record<string, unknown> }).properties,
+        round: { type: 'integer' },
+        context_file: { type: 'string' },
+        active_diff: { type: 'string' },
+        prior_ledger: { type: 'string' },
+        review_eligible: { type: 'boolean' },
+        artifact_path: { type: 'string' },
+      },
+    };
+    const loopDiffHandle = output<
+      AcceptOutput & {
+        round: number;
+        context_file: string;
+        active_diff: string;
+        prior_ledger: string;
+        artifact_path: string;
+      }
+    >(loopDiff);
+    const loopNodes: Node[] = [];
+    loopNodes.push({
+      id: loopFix,
+      ...(fake
+        ? { bash: fakeEdit(m.packages[0], `fix ${m.id} loop`) }
+        : {
+            command: 'sa-fix',
+            retry: { on_error: 'transient' },
+            model: '@sa-coder',
+            ...execution(loopFix),
             with: {
-              counter: attemptPath(gen, m.id),
-              gen,
-              context_node: `fix-${t}`,
-              context_packages: m.packages.map(p => p.id),
-              handoff: '1',
-              ...(m.packages.length === 1
-                ? { resume_context: '1', resume_source: `code-${m.packages[0].id}` }
-                : {}),
-              work_keys:
-                r === 2 ? m.packages.flatMap(p => [`code_${p.id}`, `repair_${p.id}`]) : ['fix'],
-              ...(r === 2
-                ? Object.fromEntries(
-                    m.packages.flatMap(p => [
-                      [
-                        `work_code_${p.id}`,
-                        ref.optionalValue(conditionalOutput<CoderOutput>(`code-${p.id}`), null),
-                      ],
-                      [
-                        `work_repair_${p.id}`,
-                        ref.optionalValue(conditionalOutput<CoderOutput>(`repair-${p.id}`), null),
-                      ],
-                    ])
-                  )
-                : {
-                    work_fix: ref.optionalValue(
-                      conditionalOutput<CoderOutput>(`fix-${before}`),
-                      null
-                    ),
-                  }),
+              prior_work: `$LOOP_PREV.${loopGate}.output.next_handoff`,
+              context_node: `$LOOP_PREV.${loopGate}.output.next_context_pack`,
+              milestone: m.id,
+              round: `$LOOP_PREV.${loopGate}.output.next_round`,
+              ledger: `$LOOP_PREV.${loopGate}.output.ledger_file`,
+              accept_log: `$LOOP_PREV.${loopDiff}.output.log`,
+              briefs,
+              hints: join(gen, 'hints'),
             },
-            depends_on: gateDeps,
-            when: `$gate-${before}.output.verdict == 'fix'`,
-          });
-        }
-        nodes.push({
-          id: `fix-${t}`,
-          ...(fake
-            ? { bash: fakeEdit(m.packages[0], `fix ${m.id} r${String(r)}`) }
-            : {
-                command: 'sa-fix',
-                retry: { on_error: 'transient' },
-                model: '@sa-coder',
-                ...execution(`fix-${t}`),
-                ...(m.packages.length === 1
-                  ? hotResume(m.packages[0], r === 2 ? undefined : `fix-${before}`)
-                  : {}),
-                with: {
-                  prior_work: `$${handoff}.output.handoff`,
-                  context_node: handoff,
-                  ...(m.packages.length === 1
-                    ? {
-                        resume_context: '1',
-                        ...(r === 2 ? { resume_preferred: `repair-${m.packages[0].id}` } : {}),
-                      }
-                    : {}),
-                  milestone: m.id,
-                  round: r,
-                  ledger: `$gate-${before}.output.ledger_file`,
-                  accept_log: ref.optional(
-                    conditionalOutput<AcceptOutput>(`diff-${before}`),
-                    'log',
-                    ''
-                  ),
-                  briefs,
-                  hints: join(gen, 'hints'),
-                },
-              }),
-          depends_on: fake ? gateDeps : [...gateDeps, handoff],
-          when: `$gate-${before}.output.verdict == 'fix'`,
-          output_format: coderOutputFormat,
-        });
-        prev = `fix-${t}`;
-      }
-      const ids = m.packages.map(p => p.id).join(',');
-      const diffHandle = conditionalOutput<AcceptOutput>(`diff-${t}`);
-      nodes.push(
-        check(
-          `diff-${t}`,
-          [prev, attempt],
-          {
-            kind: 'accept',
-            suspend_scope: '1',
-            plan: planPath,
-            policy: policyPath,
-            pkgs: ids,
-            scope_pkgs,
-            base,
-            scope_base: scopeBase,
-            review_base: reviewBase,
-            target_tip: ref.required(reviewSyncReadyHandle, 'target_tip'),
-            sync_generation: ref.required(reviewSyncReadyHandle, 'generation'),
-            risk: m.risk,
-            milestone: m.id,
-            tag: `diff-${t}`,
-            acceptance_evidence:
-              r === 1
-                ? `$ARTIFACTS_DIR/${acceptancePrev}.json`
-                : `$ARTIFACTS_DIR/diff-${before}.json`,
-            ...ledger,
-            ...(r > 1
-              ? {
-                  prev: ref.optional(
-                    conditionalOutput<AcceptOutput>(`diff-${before}`),
-                    'diff_hash',
-                    ''
-                  ),
-                  coder: ref.optionalValue(fixHandle, null),
-                  delta_base: `$gate-${before}.output.reviewed_head`,
-                  reviewed_diff_hash: `$gate-${before}.output.reviewed_diff_hash`,
-                }
-              : {}),
-          },
-          { output_format: acceptOutputFormat, ...acceptTimeout(m.packages, plan) }
-        )
-      );
-      if (r === 1 && checkpointMatch && checkpoint) {
-        const checkpointPath = join(gen, 'review-checkpoints', `${m.id}.json`);
-        const gatePath = `$ARTIFACTS_DIR/gate-${m.id}-r1.json`;
-        nodes.push({
-          id: `carried-gate-${m.id}`,
-          bash: `cp '${checkpointPath.replaceAll(
-            "'",
-            "'\\''"
-          )}' "${gatePath}" && EVIDENCE_PATH="${gatePath}" bun -e 'const b = new Uint8Array(await Bun.file(process.env.EVIDENCE_PATH).arrayBuffer()); const o = JSON.parse(new TextDecoder().decode(b)); o.artifact_sha256 = new Bun.CryptoHasher("sha256").update(b).digest("hex"); process.stdout.write(JSON.stringify(o))'`,
-          depends_on: [`diff-${t}`],
-          when: `$diff-${t}.output.disposition == 'advance' && ${checkpointMatch}`,
-        });
-      }
-      const reviewAttempt = `attempt-review-${t}`;
-      const reviewEligible =
-        `$diff-${t}.output.disposition == 'advance'` +
-        (m.review ? '' : ` && $diff-${t}.output.review_required == 'true'`);
-      const reviewWhen =
-        r === 1
-          ? checkpointDrift
-            ? checkpointAtoms
-                .map(
-                  ([field, value]) =>
-                    `${reviewEligible} && $diff-${t}.output.${field} != '${value}'`
-                )
-                .join(' || ')
-            : reviewEligible
-          : `${reviewEligible} && $diff-${t}.output.same != 'true' || ` +
-            `${reviewEligible} && $diff-${t}.output.reviewed != 'true'`;
-      nodes.push({
-        id: reviewAttempt,
-        when: reviewWhen,
-        depends_on: [`diff-${t}`, attempt],
-        ...attemptInputs(attemptPath(gen, `review-${t}`)),
-        output_format: attemptOutputFormat,
-      });
-      const reviewContext = `review-context-${t}`;
-      if (!fake)
-        nodes.push({
-          id: reviewContext,
-          when: reviewWhen,
-          depends_on: [reviewAttempt],
-          ...attemptInputs(attemptPath(gen, `review-${t}`), '', `review-${t}`, `gate-${t}`, {
-            publish: `publish-${m.id}.json`,
-            resume_review: '1',
           }),
-          output_format: attemptOutputFormat,
-        });
-      const reviewHandle = conditionalOutput<ReviewerOutput>(`review-${t}`);
-      nodes.push({
-        id: `review-${t}`,
-        // A same-diff round may skip only when an earlier review covered this exact candidate.
-        when: reviewWhen,
-        ...(fake
-          ? { bash: fakeReview(r) }
-          : {
-              command: r === 1 ? 'sa-review' : 'sa-review-delta',
-              ...reviewModel(m.risk),
-              ...(!plan.gemini_review ? execution(`review-${t}`) : {}),
-              idle_timeout: REVIEW_IDLE_MS,
-              with: {
-                milestone: m.id,
-                risk: ref.optional(diffHandle, 'risk', ''),
-                round: r,
-                context: `$ARTIFACTS_DIR/review-${t}.context.json`,
-                briefs,
-                accept_log: ref.optional(diffHandle, 'log', ''),
-                // 第 2 轮及以后只看上次评审以来的增量与累计台账；全量 diff 只给路径（F-20）
-                ...(r > 1
-                  ? {
-                      diff: ref.optional(diffHandle, 'delta', ''),
-                      full_diff: ref.optional(diffHandle, 'patch', ''),
-                      ledger: `$gate-${before}.output.ledger_file`,
-                    }
-                  : { diff: ref.optional(diffHandle, 'patch', '') }),
-              },
-            }),
-        depends_on: [`diff-${t}`, fake ? reviewAttempt : reviewContext],
-        output_format: reviewerOutputFormat,
-      });
-      rounds[`R${String(r)}`] = ref.optionalValue(reviewHandle, null);
-      rounds[`C${String(r)}`] = `$ARTIFACTS_DIR/diff-${t}.json`;
-      rounds[`C${String(r)}_HEAD`] = ref.optional(diffHandle, 'head', '');
-      rounds[`C${String(r)}_DIFF_HASH`] = ref.optional(diffHandle, 'diff_hash', '');
-      rounds[`C${String(r)}_SHA256`] = ref.optional(diffHandle, 'artifact_sha256', '');
-      // 评审被跳过（验收未 advance 或修复无变化）时 gate 仍要运行；diff 也被跳过则本轮整体不走
-      nodes.push(
-        check(
-          `gate-${t}`,
-          [`diff-${t}`, `review-${t}`],
-          {
-            kind: 'gate',
-            review: m.review ? '1' : ref.optional(diffHandle, 'review_required', false),
-            round: r,
-            ...rounds,
-            risk: m.risk,
-            milestone: m.id,
-            pkgs: ids,
-            plan: planPath,
-            policy: policyPath,
-            tag: `gate-${t}`,
-            ...ledger,
-            // 非末里程碑 PASS 后还会启动下一里程碑的模型调用：先过预算
-            ...(last ? {} : { next: '1' }),
-          },
-          {
-            trigger_rule: 'none_failed_min_one_success',
-            ...(r === 1 && checkpointDrift
-              ? { when: `$diff-${t}.output.disposition != 'advance' || ${checkpointDrift}` }
-              : {}),
-          }
-        )
-      );
-      prev = `gate-${t}`;
-    }
+      when: `$LOOP_PREV.${loopGate}.output.verdict == 'fix'`,
+      output_format: coderOutputFormat,
+    });
+    loopNodes.push(
+      check(
+        loopDiff,
+        [loopFix],
+        {
+          kind: 'accept',
+          suspend_scope: '1',
+          plan: planPath,
+          policy: policyPath,
+          pkgs: m.packages.map(p => p.id).join(','),
+          scope_pkgs,
+          base,
+          scope_base: scopeBase,
+          review_base: reviewBase,
+          target_tip: ref.required(reviewSyncReadyHandle, 'target_tip'),
+          sync_generation: ref.required(reviewSyncReadyHandle, 'generation'),
+          risk: m.risk,
+          milestone: m.id,
+          tag: loopDiff,
+          acceptance_evidence: `$ARTIFACTS_DIR/${acceptancePrev}.json`,
+          ...ledger,
+        },
+        {
+          trigger_rule: 'all_done',
+          output_format: dynamicAcceptOutputFormat,
+          ...acceptTimeout(m.packages, plan),
+        }
+      )
+    );
+    loopNodes.push({
+      id: loopReview,
+      when: `$${loopDiff}.output.review_eligible == 'true'`,
+      ...(fake
+        ? { bash: fakeReview(1) }
+        : {
+            command: 'sa-review',
+            ...reviewModel(m.risk),
+            ...(!plan.gemini_review ? execution(loopReview) : {}),
+            idle_timeout: REVIEW_IDLE_MS,
+            with: {
+              milestone: m.id,
+              risk: ref.optional(loopDiffHandle, 'risk', ''),
+              round: ref.required(loopDiffHandle, 'round'),
+              context: ref.required(loopDiffHandle, 'context_file'),
+              briefs,
+              accept_log: ref.optional(loopDiffHandle, 'log', ''),
+              diff: ref.optional(loopDiffHandle, 'active_diff', ''),
+              full_diff: ref.optional(loopDiffHandle, 'patch', ''),
+              ledger: ref.optional(loopDiffHandle, 'prior_ledger', ''),
+            },
+          }),
+      depends_on: [loopDiff],
+      output_format: reviewerOutputFormat,
+    });
+    loopNodes.push(
+      check(
+        loopGate,
+        [loopDiff, loopReview],
+        {
+          kind: 'gate',
+          review: m.review ? '1' : ref.optional(loopDiffHandle, 'review_required', false),
+          review_node: loopReview,
+          round: ref.required(loopDiffHandle, 'round'),
+          R1: ref.optionalValue(conditionalOutput<ReviewerOutput>(loopReview), null),
+          C1: ref.required(loopDiffHandle, 'artifact_path'),
+          C1_HEAD: ref.optional(loopDiffHandle, 'head', ''),
+          C1_DIFF_HASH: ref.optional(loopDiffHandle, 'diff_hash', ''),
+          C1_SHA256: ref.optional(loopDiffHandle, 'artifact_sha256', ''),
+          risk: m.risk,
+          milestone: m.id,
+          pkgs: m.packages.map(p => p.id).join(','),
+          plan: planPath,
+          policy: policyPath,
+          tag: loopGate,
+          ...ledger,
+          next: last ? undefined : '1',
+        },
+        { trigger_rule: 'all_done' }
+      )
+    );
+    nodes.push({
+      id: loopId,
+      depends_on: [reviewSyncReady],
+      loop_group: {
+        max_iterations: maxRounds,
+        until_bash: `bun -e ${JSON.stringify("const v=await Bun.file(process.env.ARTIFACTS_DIR+'/gate-" + m.id + ".latest.json').json();process.exit(v.verdict==='pass'?0:1)")}`,
+        nodes: loopNodes,
+      },
+    });
     const gates: Node = {
-      depends_on: [
-        ...Array.from({ length: maxRounds }, (_, i) => `gate-${m.id}-r${String(i + 1)}`),
-        ...(checkpointMatch ? [`carried-gate-${m.id}`] : []),
-      ],
+      depends_on: [loopId],
       trigger_rule: 'none_failed_min_one_success',
     };
+
     const approved = signoff(m, gates);
     const ids = m.packages.map(p => p.id).join(',');
     nodes.push(
@@ -1538,13 +1307,7 @@ export function buildWorkflow(
           milestone: m.id,
           ...ledger,
         },
-        [
-          ...Array.from({ length: maxRounds }, (_, i) => ({
-            round: i + 1,
-            node: `gate-${m.id}-r${String(i + 1)}`,
-          })),
-          ...(checkpointMatch ? [{ round: 1, node: `carried-gate-${m.id}`, carried: true }] : []),
-        ]
+        [{ round: 1, node: loopId }]
       )
     );
     after = { depends_on: [`integrate-${m.id}`] };
@@ -1560,6 +1323,14 @@ export function buildWorkflow(
 }
 
 export function assertGeneratedWorkflow(definition: Node, background = true): void {
+  const defined = new Set<string>();
+  const collect = (nodes: Node[]): void => {
+    for (const node of nodes) {
+      defined.add(String(node.id));
+      collect((node.loop_group as { nodes?: Node[] } | undefined)?.nodes ?? []);
+    }
+  };
+  collect(definition.nodes as Node[]);
   const assertReferenceClosure = (nodes: Node[], enclosing = new Set<string>()): void => {
     const byId = new Map(nodes.map(node => [String(node.id), node]));
     for (const node of nodes) {
@@ -1576,7 +1347,7 @@ export function assertGeneratedWorkflow(definition: Node, background = true): vo
         const source = typeof value === 'string' ? value : JSON.stringify(value);
         for (const match of source.matchAll(/\$([A-Za-z0-9_-]+)\.output(?:\.|\b)/g)) {
           const id = match[1];
-          if (id !== 'LOOP_PREV' && id !== 'INPUTS' && !upstream.has(id))
+          if (id !== 'LOOP_PREV' && id !== 'INPUTS' && !upstream.has(id) && !defined.has(id))
             throw new Error(`${String(node.id)}: non-upstream output reference ${id}`);
           const dependency = byId.get(id);
           if (

@@ -81,6 +81,32 @@ export function reviewRoundLimit(policy: ReviewEffortPolicy): number {
 }
 
 const env = (k: string): string => process.env[`INPUTS_${k}`] ?? '';
+
+/** loop_group 的 iteration 是唯一动态轮次来源，旧静态节点仍可通过 tag 兼容。 */
+export const loopIteration = (): number => {
+  try {
+    const value = JSON.parse(process.env.ARCHON_NODE_EXECUTION ?? '') as {
+      invocation?: { loopPath?: { iteration?: unknown }[] };
+    };
+    const iteration = value.invocation?.loopPath?.at(-1)?.iteration;
+    return typeof iteration === 'number' && Number.isInteger(iteration) && iteration > 0
+      ? iteration
+      : 0;
+  } catch {
+    return 0;
+  }
+};
+
+export const dynamicArtifactTag = (tag: string): string => {
+  const round = loopIteration();
+  if (!round) return tag;
+  if (/^gate-resync-(?!.*-r\d+$).+$/.test(tag))
+    return `gate-${tag.slice('gate-resync-'.length)}-rresync${String(round)}`;
+  if (/^diff-(?!.*-r\d+$).+$/.test(tag)) return `${tag}-r${String(round)}`;
+  if (/^gate-(?!.*-r\d+$).+$/.test(tag)) return `${tag}-r${String(round)}`;
+  if (/^diff-resync-(?!.*-r\d+$).+$/.test(tag)) return `${tag}-r${String(round)}`;
+  return tag;
+};
 // prettier-ignore
 let subprocessOutputModule: Promise<typeof import('@archon/workflows/subprocess-output')> | undefined;
 // prettier-ignore
@@ -1768,6 +1794,18 @@ async function acceptOnce(
     checkoutFingerprint(args => auxiliary(['git', ...args]))
   );
   // 存档一份：supervise-tick 自动重试时据此写失败命令与日志尾的提示
+  const dynamicRound = /-r(\d+)$/.exec(tag)?.[1]
+    ? Number(/-r(\d+)$/.exec(tag)?.[1])
+    : loopIteration();
+  const carriedHit = env('CARRIED_HIT') === '1' || env('CARRIED_HIT') === 'true';
+  const reviewEligible =
+    result.disposition === 'advance' &&
+    !(
+      (result as Partial<Accept>).same &&
+      (result as Partial<Accept>).diff_hash &&
+      (result as Partial<Accept>).diff_hash === env('REVIEWED_DIFF_HASH')
+    ) &&
+    !carriedHit;
   return {
     ok,
     requirement_contract: requirementContract,
@@ -1798,6 +1836,24 @@ async function acceptOnce(
     ...(lines ? { net_lines: lines } : {}),
     head,
     checkout_fingerprint: fingerprint,
+    ...(dynamicRound > 0 && tag.startsWith('diff-')
+      ? {
+          round: dynamicRound,
+          active_diff: dynamicRound === 1 ? patch : delta,
+          context_file: join(
+            artifacts,
+            `review-${env('MILESTONE')}-r${String(dynamicRound)}.context.json`
+          ),
+          prior_ledger:
+            dynamicRound === 1
+              ? ''
+              : join(
+                  artifacts,
+                  `gate-${env('MILESTONE')}-r${String(dynamicRound - 1)}.ledger.json`
+                ),
+          review_eligible: reviewEligible,
+        }
+      : {}),
   };
 }
 
@@ -1883,7 +1939,7 @@ function finish(
 }
 
 async function accept(): Promise<void> {
-  const tag = env('TAG'),
+  const tag = dynamicArtifactTag(env('TAG')),
     carried = env('CARRIED_EVIDENCE'),
     attempt = env('ATTEMPT');
   if (!carried || attempt !== '0') {
@@ -1913,6 +1969,8 @@ async function accept(): Promise<void> {
   const out = { ...carriedEvidence, tag };
   const serialized = JSON.stringify(out, null, 2);
   writeFileSync(join(artifacts, `${tag}.json`), serialized);
+  const latest = /^gate-(.+)-r(?:\d+|resync\d+)$/.exec(tag);
+  if (latest) writeFileSync(join(artifacts, `gate-${latest[1]}.latest.json`), serialized);
   emit({ ...out, artifact_sha256: sha(serialized) });
 }
 
@@ -3445,9 +3503,20 @@ export function validateRecovery(
 }
 
 function gate(): void {
-  const round = Number(env('ROUND'));
+  const round = Number(env('ROUND')) || loopIteration();
   const pick = (k: string): unknown[] =>
-    Array.from({ length: round }, (_, i) => json(`${k}${String(i + 1)}`));
+    Array.from({ length: round }, (_, i) => {
+      const key = `${k}${String(i + 1)}`;
+      const bound = json(key);
+      if (bound !== null) return bound;
+      const milestone = env('MILESTONE');
+      const name =
+        k === 'C'
+          ? `diff-${milestone}-r${String(i + 1)}.json`
+          : `${env('TAG')}-r${String(i + 1)}.review.json`;
+      const path = join(artifacts, name);
+      return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as unknown) : null;
+    });
   if (env('RECOVERY_EVIDENCE') && recoveryHash(env('RECOVERY_EVIDENCE')) !== env('RECOVERY_SHA256'))
     throw new Error('recovery: admission drift');
   const recovery = env('RECOVERY_EVIDENCE')
@@ -3486,9 +3555,20 @@ function gate(): void {
       bindingErrors.push(`${key}: artifact head/diff_hash does not match captured node output`);
     return check;
   });
+  const currentCheck = env('CHECK');
+  if (currentCheck) {
+    const path = artifactJsonPath(currentCheck);
+    const expected = env('CHECK_SHA256');
+    if (
+      !path ||
+      !expected ||
+      createHash('sha256').update(readFileSync(path)).digest('hex') !== expected
+    )
+      bindingErrors.push('CHECK: artifact sha256 does not match captured node output');
+  }
   if (recovery && rechecks.at(-1)?.head !== recovery.candidate)
     throw new Error('recovery: acceptance candidate drift');
-  const tag = env('TAG');
+  const tag = dynamicArtifactTag(env('TAG'));
   const reviewFile = join(artifacts, `${tag}.review.json`);
   writeFileSync(reviewFile, JSON.stringify(reviews.at(-1), null, 2));
   const risk = effectiveRisk(env('RISK'), rechecks);
@@ -3665,9 +3745,27 @@ function gate(): void {
     // 与 reviewed_head 分开记录：只有 hash 相同才能证明当前候选已经评审。
     reviewed_diff_hash: reviewed === undefined ? '' : (rechecks[reviewed]?.diff_hash ?? ''),
     head: git('rev-parse', 'HEAD').trim(),
+    artifact_path: join(artifacts, `${tag}.json`),
     head_trusted:
       d.reason !== 'review_modified_checkout' && d.reason !== 'acceptance_evidence_mismatch',
   };
+  if (d.verdict === 'fix' && round > 0) {
+    const handoff = join(artifacts, `handoff-${m}-r${String(round + 1)}.json`);
+    const contextPack = join(artifacts, 'contexts', `fix-${m}-r${String(round + 1)}.md`);
+    mkdirSync(dirname(contextPack), { recursive: true });
+    writeFileSync(handoff, JSON.stringify({ prior: tag, round: round + 1 }));
+    writeFileSync(contextPack, `# fix ${m} r${String(round + 1)}\n`);
+    Object.assign(out, {
+      next_round: round + 1,
+      next_handoff: handoff,
+      next_context_pack: contextPack,
+    });
+  }
+  Object.assign(out, {
+    next_round: (out as Record<string, unknown>).next_round ?? round + 1,
+    next_handoff: (out as Record<string, unknown>).next_handoff ?? '',
+    next_context_pack: (out as Record<string, unknown>).next_context_pack ?? '',
+  });
   const serialized = JSON.stringify(out, null, 2);
   if (out.verdict === 'pass') {
     const accepted = artifactJsonPath(env(`C${String(round)}`));
@@ -3678,6 +3776,8 @@ function gate(): void {
     }
   }
   writeFileSync(join(artifacts, `${tag}.json`), serialized);
+  if (/^gate-(.+)-r(?:\d+|resync\d+)$/.test(tag))
+    writeFileSync(join(artifacts, `gate-${m}.latest.json`), serialized);
   emit({ ...out, artifact_sha256: sha(serialized) });
   if (out.verdict === 'escalate') {
     console.error(

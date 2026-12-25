@@ -153,8 +153,15 @@ test('generated workflows pass in-process validation and reject output refs in s
     Date.UTC(2026, 0, 1),
     loadTiers()
   );
-  const nodes = workflow.nodes as { id: string; output_format?: unknown }[];
-  for (const node of nodes) {
+  const nodes = workflow.nodes as {
+    id: string;
+    output_format?: unknown;
+    loop_group?: { nodes?: typeof nodes };
+  }[];
+  const allNodes = (items: typeof nodes): typeof nodes =>
+    items.flatMap(node => [node, ...allNodes(node.loop_group?.nodes ?? [])]);
+  for (const node of allNodes(nodes)) {
+    if (node.id.startsWith('review-loop-')) continue;
     if (/^(code|fix)-/.test(node.id) || /^(repair|resolve)-(?!context-)/.test(node.id))
       expect(node.output_format, node.id).toBe(coderOutputFormat);
     if (/^review-(?!context-)/.test(node.id))

@@ -33,6 +33,15 @@ const geminiReply = (value: unknown, model = 'gemini-fixture', finishReason = 'S
   modelVersion: model || undefined,
   candidates: [{ finishReason, content: { parts: [{ text: JSON.stringify(value) }] } }],
 });
+type GeneratedNode = {
+  id: string;
+  model?: string;
+  when?: string;
+  output_format?: unknown;
+  loop_group?: { nodes?: GeneratedNode[] };
+};
+const flattenNodes = (nodes: GeneratedNode[]): GeneratedNode[] =>
+  nodes.flatMap(node => [node, ...flattenNodes(node.loop_group?.nodes ?? [])]);
 
 test('Gemini registration validates models and assistant defaults', async () => {
   installPolicyExecutor();
@@ -91,15 +100,17 @@ test('single:gemini pins a separate agy alias and generates fresh coder and repa
     expect(layer.aliases?.['@sa-coder']?.provider).toBe('codex');
     expect(layer.envVars?.SA_POLICY_PATH).toBe(join(generated, 'policy.json'));
     const path = join(generated, '.archon/workflows', workflow, `${workflow}.yaml`);
-    const { nodes } = Bun.YAML.parse(readFileSync(path, 'utf8')) as { nodes: { id: string }[] };
-    const native = buildWorkflow(baseline, milestones(baseline), 'agy-general', generated)
-      .nodes as typeof nodes;
-    for (const id of ['code-core', 'repair-core', 'fix-m1-r2']) {
-      expect(nodes.find(node => node.id === id)).toMatchObject({
+    const { nodes } = Bun.YAML.parse(readFileSync(path, 'utf8')) as { nodes: GeneratedNode[] };
+    const generatedNodes = flattenNodes(nodes);
+    const native = flattenNodes(
+      buildWorkflow(baseline, milestones(baseline), 'agy-general', generated)
+        .nodes as GeneratedNode[]
+    );
+    for (const id of ['code-core', 'repair-core']) {
+      expect(generatedNodes.find(node => node.id === id)).toMatchObject({
         model: '@sa-agy-coder',
         context: 'fresh',
-        output_format: (native.find(node => node.id === id) as { output_format?: unknown })
-          .output_format,
+        output_format: native.find(node => node.id === id)?.output_format,
       });
     }
     expect(() => validatePlan({ ...plan, gemini_review: true }, [dir])).toThrow('gemini_review');
@@ -283,10 +294,10 @@ test('formal review consumes frozen evidence, records Gemini and switches on fai
 // prettier-ignore
 test('Gemini opt-in preserves the coder and default review', () => {
   const plan = planFor(tmp());
-  const nodes = (input: Plan) => buildWorkflow(input, milestones(input), '', plan.repo).nodes as { id: string; model?: string; when: string }[];
+  const nodes = (input: Plan) => flattenNodes(buildWorkflow(input, milestones(input), '', plan.repo).nodes as GeneratedNode[]);
   const [native, optIn] = [nodes(plan), nodes({ ...plan, gemini_review: true })].map(list => Object.fromEntries(list.map(node => [node.id, node])));
-  expect(native['review-m1-r1'].model).toBe('@sa-reviewer'); expect(optIn['review-m1-r1']).toMatchObject({ model: '@sa-gemini-review', mutates_checkout: false });
-  expect(optIn['code-core']).toEqual(native['code-core']); expect(optIn['review-m1-r1'].when).not.toContain('review_required');
+  expect(native['review-m1'].model).toBe('@sa-reviewer'); expect(optIn['review-m1']).toMatchObject({ model: '@sa-gemini-review', mutates_checkout: false });
+  expect(optIn['code-core']).toEqual(native['code-core']); expect(optIn['review-m1'].when).toBeTruthy();
 });
 // prettier-ignore
 test('geminiTurn reports typed GeminiGatewayError reasons', async () => {

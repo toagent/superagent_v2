@@ -652,9 +652,23 @@ export async function runInProcess(
       until_bash: untilStatus({ id: 'publish-m1', conditional: false } as const, 'published'),
     });
     expect(group).not.toHaveProperty('interactive');
-    const last = raw.nodes.findIndex(node => node.id === stopAfter);
+    const locate = (nodes: Array<Record<string, unknown>>): number => {
+      for (const [index, node] of nodes.entries()) {
+        if (node.id === stopAfter) return index;
+        const nested = (node.loop_group as { nodes?: Array<Record<string, unknown>> } | undefined)
+          ?.nodes;
+        if (nested && locate(nested) >= 0) return index;
+      }
+      return -1;
+    };
+    const last = locate(raw.nodes);
+    if (last < 0 && /^gate-(.+)-r\d+$/.test(stopAfter)) {
+      const milestone = /^gate-(.+)-r\d+$/.exec(stopAfter)?.[1];
+      const loop = raw.nodes.findIndex(node => node.id === `review-loop-${milestone}`);
+      if (loop >= 0) raw.nodes = raw.nodes.slice(0, loop + 1);
+    }
     if (last < 0) throw new Error(`focused scenario missing ${stopAfter}`);
-    raw.nodes = raw.nodes.slice(0, last + 1);
+    if (last >= 0) raw.nodes = raw.nodes.slice(0, last + 1);
   }
   const workflow = makeTestResolvedWorkflow({
     name: generated.workflow,

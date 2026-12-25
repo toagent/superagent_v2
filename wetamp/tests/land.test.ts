@@ -49,6 +49,26 @@ test('gateHashes accepts single loop_group terminal hashes without mixing resync
   expect(gateHashes('1', { INPUTS_GATE_1_SHA256: 'g1', INPUTS_GATE_SHA256: 'g1' })).toEqual(['g1']);
 });
 
+test('gateHashes uses only the terminal gate hash for a multi-round loop', () => {
+  expect(
+    gateHashes('2', {
+      INPUTS_GATE_1_SHA256: 'old',
+      INPUTS_GATE_2_SHA256: 'terminal',
+      INPUTS_GATE_SHA256: 'terminal',
+    })
+  ).toEqual(['terminal']);
+  expect(
+    gateHashes('2', {
+      INPUTS_GATE_SHA256: 'terminal',
+      INPUTS_GATE_1_SHA256: 'old',
+      INPUTS_GATE_2_SHA256: 'wrong',
+    })
+  ).toEqual([]);
+  expect(
+    gateHashes('2', { INPUTS_GATE_SHA256: 'wrong', INPUTS_GATE_2_SHA256: 'terminal' })
+  ).toEqual([]);
+});
+
 // prettier-ignore
 test('reclaim admission waits through transfer, passes without a journal, and times out bounded', async () => {
   let now = 0, reads = 0, attempts = 0;

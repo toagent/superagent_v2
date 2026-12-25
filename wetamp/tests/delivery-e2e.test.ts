@@ -3,20 +3,23 @@ import type { WorkflowDeps, IWorkflowPlatform, WorkflowConfig } from '@archon/wo
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
 import type { IWorkflowStore, WorkflowEventInput } from '@archon/workflows/store';
 import { executeTestDagWorkflow, makeTestResolvedWorkflow } from '@archon/workflows/test-utils';
-import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { generate } from '../src/generate';
 import { captureRunDelivery } from '../src/integration';
 import { ledgerPath } from '../src/cli';
-import { diffHash } from '../templates/.archon/scripts/sa-check';
 import * as coordination from '../src/coord';
 import { gateHashInput } from '../src/contract';
+import { diffHash } from '../templates/.archon/scripts/sa-check';
 import type { Plan } from '../src/plan';
 import { fixtureEnv, fixturePlan, gitRepo, sh, tmp } from './helpers';
 
 type WorkflowNode = {
   id: string;
+  command?: string;
+  model?: string;
+  retry?: unknown;
   bash?: string;
   script?: string;
   runtime?: string;
@@ -466,74 +469,56 @@ const executorConfig: WorkflowConfig = {
   commands: {},
 };
 
-const gateOutputSchema = {
-  type: 'object',
-  properties: {
-    verdict: { enum: ['pass', 'fix'] },
-    reviewed_head: { type: 'string' },
-    reviewed_diff_hash: { type: 'string' },
-    artifact_sha256: { type: 'string' },
-  },
-  required: ['verdict', 'reviewed_head', 'reviewed_diff_hash', 'artifact_sha256'],
-};
-
 const executorWorkflow = (f: ReturnType<typeof setup>, passRound: 1 | 2) => {
   const integration = structuredClone(f.workflow.nodes.find(node => node.id === 'integrate-m1')!);
   const body = integration.loop_group!.nodes;
-  const finalAccept = body.find(node => node.id === 'final-accept-m1')!;
-  delete finalAccept.script;
-  delete finalAccept.runtime;
-  delete finalAccept.with;
-  delete finalAccept.output_format;
-  finalAccept.bash = `printf '%s' '{"disposition":"advance"}'`;
+  const resync = body.find(node => node.id === 'resync-review-m1')!.loop_group!.nodes;
+  const diff = resync.find(node => node.id === 'diff-resync-m1')!;
+  delete diff.script;
+  delete diff.runtime;
+  delete diff.with;
+  delete diff.output_format;
+  diff.depends_on = [];
+  diff.bash = `printf '%s' '{"disposition":"advance","review_required":false,"head":"HEAD","diff_hash":"fixture","artifact_sha256":"fixture","artifact_path":"$ARTIFACTS_DIR/diff-resync-m1.json","log":"$ARTIFACTS_DIR/diff-resync-m1.log"}'`;
+  const fix = resync.find(node => node.id === 'fix-resync-m1')!;
+  delete fix.command;
+  delete fix.model;
+  delete fix.retry;
+  delete fix.with;
+  delete fix.output_format;
+  fix.bash = 'printf \'%s\' \'{"status":"done"}\'';
+  const review = resync.find(node => node.id === 'review-resync-m1')!;
+  review.when = 'false';
+  const gate = resync.find(node => node.id === 'gate-resync-m1')!;
+  delete gate.script;
+  delete gate.runtime;
+  delete gate.with;
+  delete gate.output_format;
+  delete gate.when;
+  gate.depends_on = ['diff-resync-m1'];
+  const first = passRound === 1 ? 'pass' : 'fix';
+  gate.bash = `if [ -f "$ARTIFACTS_DIR/gate-m1.latest.json" ]; then out='{"verdict":"pass","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture","next_handoff":"","next_context_pack":"","next_round":2,"ledger_file":""}'; else out='{"verdict":"${first}","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture","next_handoff":"","next_context_pack":"","next_round":2,"ledger_file":""}'; fi; printf '%s' "$out" | tee "$ARTIFACTS_DIR/gate-m1.latest.json" "$ARTIFACTS_DIR/gate-m1-rresync1.json"`;
+  const ready = body.find(node => node.id === 'integration-ready-m1')!;
+  delete ready.script;
+  delete ready.runtime;
+  delete ready.with;
+  ready.bash = 'printf \'%s\' \'{"status":"resolved"}\'';
+  const publish = body.find(node => node.id === 'publish-m1')!;
+  delete publish.script;
+  delete publish.runtime;
+  delete publish.with;
+  delete publish.output_format;
+  publish.bash = 'printf \'%s\' \'{"status":"published"}\'';
 
-  const head = sh('git rev-parse HEAD', f.worker).trim();
-  const target = sh('git rev-parse delivery-target', f.repo).trim();
-  const patch = Bun.spawnSync(
-    [
-      'git',
-      '-C',
-      f.worker,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--binary',
-      target,
-      'HEAD',
-      '--',
-    ],
-    { stdout: 'pipe' }
-  ).stdout;
-  const reviewedDiffHash = diffHash(patch);
-  const gateIds = integration.depends_on!;
-  const gates = gateIds.map((id, index): WorkflowNode => {
-    const round = index + 1;
-    const verdict = round < passRound ? 'fix' : 'pass';
-    const evidence = JSON.stringify({
-      verdict,
-      reviewed_head: head,
-      reviewed_diff_hash: reviewedDiffHash,
-    });
-    writeFileSync(join(f.artifact, `${id}.json`), evidence);
-    const output = JSON.stringify({
-      ...JSON.parse(evidence),
-      artifact_sha256: createHash('sha256').update(evidence).digest('hex'),
-    });
-    return {
-      id,
-      bash: `printf '%s' '${output}'`,
-      ...(round > 1
-        ? {
-            depends_on: [gateIds[index - 1]!],
-            when: `$${gateIds[index - 1]!}.output.verdict == 'fix'`,
-          }
-        : {}),
-      output_format: gateOutputSchema,
-    };
-  });
   return makeTestResolvedWorkflow({
     name: `delivery-pass-r${String(passRound)}`,
-    nodes: [...gates, integration],
+    nodes: [
+      ...(integration.depends_on ?? []).map(id => ({
+        id,
+        bash: `printf '%s' '{"verdict":"pass","reviewed_head":"fixture","reviewed_diff_hash":"fixture","artifact_sha256":"fixture"}'`,
+      })),
+      integration,
+    ],
   });
 };
 

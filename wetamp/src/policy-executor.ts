@@ -144,17 +144,27 @@ function runtimeExecution(
         .all(id)
         .map(e => ({ ...e, data: JSON.parse(e.data) as Events[number]['data'] }));
     events = readEvents(run.id);
+    const started = [...events]
+      .reverse()
+      .find(
+        e =>
+          e.event_type === 'node_started' &&
+          (e.step_name === node || e.step_name?.endsWith(`.${node}`))
+      );
+    const loopRound = (
+      started?.data as { invocation?: { loopPath?: { iteration?: unknown }[] } } | undefined
+    )?.invocation?.loopPath?.at(-1)?.iteration;
+    if (
+      typeof loopRound === 'number' &&
+      Number.isInteger(loopRound) &&
+      loopRound > 0 &&
+      /^(?:review|fix)(?:-resync)?-[^-]+$/.test(node)
+    )
+      contract = executionContract(node, loopRound);
     // Keep frozen legacy aliases. A regular milestone named resync-* can also share
     // a local id with a current integration node, whose engine start is qualified.
     if (contract !== node && Object.hasOwn(table, node)) {
       const exact = table[node];
-      const started = [...events]
-        .reverse()
-        .find(
-          e =>
-            e.event_type === 'node_started' &&
-            (e.step_name === node || e.step_name?.endsWith(`.${node}`))
-        );
       if (
         !node.endsWith(`-${exact.milestone}-r${String(exact.round)}`) ||
         !started?.step_name?.startsWith('integrate-')
