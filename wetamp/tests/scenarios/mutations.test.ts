@@ -228,7 +228,11 @@ const mutations: Mutation[] = [
   },
   {
     file: 'src/generate.ts',
-    from: "ref.optional(conditionalOutput<{ artifact_sha256: string }>(resyncGroup), 'artifact_sha256', '')",
+    from: `ref.optional(
+                  conditionalOutput<{ artifact_sha256: string }>(resyncGroup),
+                  'artifact_sha256',
+                  ''
+                )`,
     to: "ref.required(output<{ artifact_sha256: string }>(resyncGroup), 'artifact_sha256')",
     test: 'tests/scenarios/scenario-rest.test.ts',
     name: 'S3',
@@ -260,8 +264,8 @@ const mutations: Mutation[] = [
   },
   {
     file: 'templates/.archon/scripts/sa-context.ts',
-    from: "completedGate.verdict === 'fix' ||",
-    to: '',
+    from: 'pointerName?.length ? pointerName : review',
+    to: "reviewId + '-r1'",
     test: 'tests/scenarios/scenario-rest.test.ts',
     name: 'S14a',
     expectedError: 'context: stale review refs',

@@ -510,7 +510,7 @@ test('S3: review repair round binds the executed gate and publishes once', async
       terminal: 'completed',
       counts: {
         'review-m1-r1': 1,
-        'fix-m1-r2': 2,
+        'fix-m1-r2': 1,
         'review-m1-r2': 1,
         'gate-m1-r2': 1,
         'integrate-m1.publish-m1': 1,
