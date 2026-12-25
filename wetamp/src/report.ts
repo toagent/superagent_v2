@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process';
 import { confined } from './board/workflow';
 import { isAbsolute, join } from 'node:path';
 import { archonJson, archonRunIds, getRun, tail, reportRuns } from './archon';
-import { buildNodeSummaries } from '../../packages/cli/src/commands/workflow';
+import { buildNodeSummaries } from '@archon/cli/commands/workflow';
 import { home, loadTiers, WETAMP } from './config';
 import {
   type Ledger,
@@ -56,15 +56,16 @@ import {
   type ReportTokens,
   type UsageSession,
 } from './usage';
-import type { SerializedNodeData } from '../../packages/workflows/src/node-record-serialization';
+import type { SerializedNodeData } from '@archon/workflows/node-record-serialization';
 import type { RunView } from './archon';
-import { workflowSourceMetadataSchema } from '../../packages/workflows/src/schemas/workflow-run';
-import { publishProjection } from './land';
+import { workflowSourceMetadataSchema } from '@archon/workflows/schemas/workflow-run';
+import { authoredNodeId, publishProjection } from './land';
+import { nodeEvidenceTag } from './cli-classify';
 import { reasonOf } from './reasons';
 import {
   capturedSourceRoots,
   DEFAULT_WORKFLOW_SOURCE_CONFIG,
-} from '../../packages/workflows/src/workflow-source';
+} from '@archon/workflows/workflow-source';
 
 /** Only project engine decisions; green commands and model reports are not coverage. */
 export function requirementCoverage(l: Ledger, run: Parameters<typeof artifactsOf>[0]) {
@@ -179,7 +180,8 @@ const AI_NODE = /^(code|repair|fix|review)-(.+)$/;
 
 /** 节点所属里程碑：code/repair-<pkg> 按 plan 快照的 milestone（缺省 m1）；fix/review-<m>-r<n> 取 <m>。 */
 function milestoneOf(role: string, rest: string, plan: Plan | null): string {
-  if (role === 'fix' || role === 'review') return rest.replace(/-r\d+$/, '');
+  if (role === 'fix' || role === 'review')
+    return rest.replace(/^resync-/, '').replace(/-r\d+$/, '');
   const p = plan?.packages.find(k => k.id === rest);
   return p ? (p.milestone ?? 'm1') : '?';
 }
@@ -234,10 +236,12 @@ export function callsOf(runId: string, events: Event[], plan: Plan | null): Call
       !e.data?.attempt?.id
     )
       continue;
+    const loopRound = e.data.invocation?.loopPath?.at(-1)?.iteration;
     const key = JSON.stringify([
       e.workflow_run_id ?? runId,
       e.step_name,
       e.data.invocation?.id,
+      loopRound,
       e.data.attempt.id,
     ]);
     const prior = attempts.get(key);
@@ -245,15 +249,28 @@ export function callsOf(runId: string, events: Event[], plan: Plan | null): Call
   }
   const out: Call[] = [];
   for (const e of attempts.values()) {
-    const [node, role, rest] = AI_NODE.exec(e.step_name ?? '') ?? [];
-    if (!node || !role || !e.data?.attempt?.id) continue;
+    const authored = authoredNodeId(e.step_name ?? '');
+    if (authored.startsWith('review-loop-')) continue;
+    const [rawNode, role, rest] = AI_NODE.exec(authored) ?? [];
+    if (!rawNode || !role || !e.data?.attempt?.id) continue;
     // Native node kind owns classification; legacy receipts only expose model binding.
     if (e.data.node ? e.data.node.kind !== 'agent' : !e.data.binding?.model) continue;
+    const lp = e.data.invocation?.loopPath;
+    const loopRound = lp?.at(-1)?.iteration;
+    const node =
+      (role === 'fix' || role === 'review') &&
+      typeof loopRound === 'number' &&
+      Number.isInteger(loopRound) &&
+      loopRound >= 1 &&
+      !/-r\d+$/.test(rawNode)
+        ? `${rawNode}-r${String(loopRound)}`
+        : rawNode;
+    const seenKey = lp && lp.length > 1 ? JSON.stringify([node, lp]) : node;
     const identity = e.data.invocation?.id
       ? JSON.stringify([e.workflow_run_id ?? runId, e.data.invocation.id, e.data.attempt.id])
       : null;
-    const n = (seen.get(node) ?? 0) + 1;
-    seen.set(node, n);
+    const n = (seen.get(seenKey) ?? 0) + 1;
+    seen.set(seenKey, n);
     const t = e.event_type === 'node_started' ? undefined : e.data.spend?.tokens;
     const fee = e.data.spend?.costUsd;
     const raw =
@@ -635,8 +652,17 @@ export function consolidationMetrics(
     if (run instanceof Error) continue;
     const artifacts = artifactsOf(run);
     for (const node of run.nodes ?? []) {
-      if (node.state !== 'failed' || /^(code|repair|fix|review)-/.test(node.nodeId)) continue;
-      const evidence = evidenceJson(ledger, artifacts, `${node.nodeId}.json`) as {
+      const authored = authoredNodeId(node.nodeId);
+      if (
+        node.state !== 'failed' ||
+        (/^(code|repair|fix|review)-/.test(authored) && !authored.startsWith('review-loop-'))
+      )
+        continue;
+      const evidence = evidenceJson(
+        ledger,
+        artifacts,
+        `${nodeEvidenceTag(ledger, artifacts, node.nodeId)}.json`
+      ) as {
         reason?: unknown;
         decision?: { reason?: unknown };
       } | null;
@@ -728,17 +754,30 @@ export function reviewWhitelistReport(ls: Ledger[], since = '') {
         return Array.isArray(out?.changed_files) ? out.changed_files.filter((x): x is string => typeof x === 'string') : [];
       });
       const milestone = p.milestone ?? 'm1';
-      const reviews = (run.nodes ?? []).filter(n => n.state === 'completed' && new RegExp(`^review-${milestone}-r\\d+$`).test(n.nodeId));
-      const productive = reviews.filter(n => {
-        const round = Number(/-r(\d+)$/.exec(n.nodeId)?.[1] ?? 0);
+      const nodes = run.nodes ?? [];
+      const staticReviews = nodes.filter(
+        n => n.state === 'completed' && new RegExp(`^review-${milestone}-r\\d+$`).test(authoredNodeId(n.nodeId))
+      );
+      const dynamicReviewed = !staticReviews.length && nodes.some(n => n.state === 'completed' && authoredNodeId(n.nodeId) === `review-${milestone}`);
+      const reviewRounds = staticReviews.length
+        ? staticReviews.map(n => Number(/-r(\d+)$/.exec(authoredNodeId(n.nodeId))?.[1] ?? 0))
+        : dynamicReviewed
+          ? evidenceGates(l, art)
+              .map(f => Number(new RegExp(`^gate-${milestone}-r(\\d+)\\.json$`).exec(f)?.[1] ?? 0))
+              .filter(r => r > 0 && evidenceJson(l, art, `gate-${milestone}-r${String(r)}.review.json`) != null)
+          : [];
+      const hasDynamicFix = nodes.some(x => x.state === 'completed' && authoredNodeId(x.nodeId) === `fix-${milestone}`);
+      const productive = reviewRounds.filter(round => {
         const out = evidenceJson(l, art, `gate-${milestone}-r${String(round)}.review.json`) as { status?: unknown; findings?: { severity?: string }[] } | undefined;
         return out?.status === 'FAIL' && out.findings?.some(f => ['blocker', 'high'].includes(f.severity ?? '')) &&
-          (run.nodes ?? []).some(x => x.state === 'completed' && x.nodeId === `fix-${milestone}-r${String(round + 1)}`);
+          (staticReviews.length
+            ? nodes.some(x => x.state === 'completed' && authoredNodeId(x.nodeId) === `fix-${milestone}-r${String(round + 1)}`)
+            : hasDynamicFix && Boolean(evidenceJson(l, art, `gate-${milestone}-r${String(round + 1)}.json`) ?? evidenceJson(l, art, `diff-${milestone}-r${String(round + 1)}.json`)));
       }).length;
       const prefixes = new Set(paths.map(x => x.split('/').slice(0, 2).join('/')));
-      packages.push({ id: `${l.run_id}/${p.id}`, paths, reviews: reviews.length, productive_rounds: productive,
+      packages.push({ id: `${l.run_id}/${p.id}`, paths, reviews: reviewRounds.length, productive_rounds: productive,
         request_ref: plan.request_ref, started_at: l.started_at,
-        defects: reviews.length ? 0 : [...failed].filter(f => [...prefixes].some(prefix => f === prefix || f.startsWith(prefix + '/'))).length });
+        defects: reviewRounds.length ? 0 : [...failed].filter(f => [...prefixes].some(prefix => f === prefix || f.startsWith(prefix + '/'))).length });
     }
   } catch { /* Unreadable runs are omitted, never treated as clean evidence. */ }
   for (const p of packages.filter(p => !p.reviews && p.request_ref))

@@ -36,15 +36,17 @@ export interface ExecutionDescriptor {
 /** One owner for generated coding-node identities and their package write scopes. */
 export function nodePackages(plan: Plan, maxRounds = 6): Map<string, string[]> {
   const nodes = new Map<string, string[]>();
-  for (const m of milestones(plan))
-    for (const p of m.packages) {
+  for (const m of milestones(plan)) {
+    const scope = m.packages.flatMap(x => x.scope.write);
+    for (const p of m.packages)
       for (const role of ['code', 'repair'] as const) nodes.set(`${role}-${p.id}`, p.scope.write);
-      for (let round = 2; round <= maxRounds; round++)
-        nodes.set(
-          `fix-${m.id}-r${String(round)}`,
-          m.packages.flatMap(x => x.scope.write)
-        );
+    nodes.set(`fix-${m.id}`, scope);
+    nodes.set(`fix-resync-${m.id}`, scope);
+    for (let round = 2; round <= maxRounds; round++) {
+      nodes.set(`fix-${m.id}-r${String(round)}`, scope);
+      nodes.set(`fix-resync-${m.id}-r${String(round)}`, scope);
     }
+  }
   return nodes;
 }
 
@@ -72,10 +74,22 @@ export function describeExecution(
   });
 }
 
-export function executionContract(node: string): string {
-  return node
+export function executionContract(node: string, round?: number): string {
+  const local = node.split('.').at(-1) ?? node;
+  const base = local
     .replace(/^resolve-resync-/, 'resolve-sync-')
     .replace(/^(review|fix)-resync-(?=.+-r\d+$)/, '$1-');
+  if (
+    typeof round === 'number' &&
+    Number.isInteger(round) &&
+    round >= 1 &&
+    !/-r\d+$/.test(base) &&
+    !base.startsWith('review-loop-')
+  ) {
+    const m = /^(review|fix)-(?:resync-)?(.+)$/.exec(base);
+    if (m) return `${m[1]}-${m[2]}-r${String(round)}`;
+  }
+  return base;
 }
 
 /** Frozen node identities, not names interpreted again at every dispatch. */
@@ -99,6 +113,7 @@ export function executionTable(plan: Plan, tiers: Tiers): Record<string, Executi
         plan
       );
       table[`review-${m.id}-r${String(round)}`] = review;
+      if (round === 1) table[`review-${m.id}`] = review;
       if (round > 1)
         table[`fix-${m.id}-r${String(round)}`] = describeExecution(
           tiers,
@@ -109,10 +124,13 @@ export function executionTable(plan: Plan, tiers: Tiers): Record<string, Executi
           m.packages,
           plan
         );
+      if (round === 2) table[`fix-${m.id}`] = table[`fix-${m.id}-r${String(round)}`];
     }
     const resolver = describeExecution(tiers, 'repair', m.risk, 1, m.id, [m.packages[0]], plan);
     table[`resolve-sync-${m.id}`] = resolver;
     table[`resolve-sync-review-${m.id}`] = resolver;
+    table[`review-resync-${m.id}`] = table[`review-${m.id}-r1`];
+    table[`fix-resync-${m.id}`] = table[`fix-${m.id}`] ?? structuredClone(resolver);
   }
   for (const [node, descriptor] of Object.entries(table))
     descriptor.scope = [...(scopes.get(node) ?? descriptor.scope)];

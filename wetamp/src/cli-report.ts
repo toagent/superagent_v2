@@ -15,6 +15,7 @@ import { WETAMP } from './config';
 import type { Controller } from './coord';
 import { canonicalRepo, debtMetrics, debtSnapshot } from './debt';
 import type { DecisionInbox } from './decisions';
+import { authoredNodeId } from './land';
 import { artifactsOf, evidenceJson } from './ledger';
 // Reporting and memory consume CLI projections. Resolve them after module initialization.
 const load = createRequire(import.meta.url);
@@ -153,9 +154,14 @@ export function summarize(pairs: Pair[], includeConsolidation = true): Record<st
       const c = classifyRun(l, run);
       bump(n, `state:${c.state}`);
       for (const x of run.nodes ?? [])
-        bump(n, `node_s:${x.nodeId.split('-')[0]}`, Math.round((x.durationMs ?? 0) / 1e3));
-      if (run.status === 'failed' && !c.node?.startsWith('gate-'))
-        bump(n, `failed:${c.node?.split('-')[0] ?? '?'}`);
+        bump(
+          n,
+          `node_s:${authoredNodeId(x.nodeId).split('-')[0]}`,
+          Math.round((x.durationMs ?? 0) / 1e3)
+        );
+      const failed = c.node ? authoredNodeId(c.node) : undefined;
+      if (run.status === 'failed' && !/^(?:gate|review-loop|resync-review)-/.test(failed ?? ''))
+        bump(n, `failed:${failed?.split('-')[0] ?? '?'}`);
       const last = new Map<string, { decision: DeliveryDecision | undefined; round: string }>();
       for (const f of evidenceGates(l, artifactsOf(run))) {
         const [, m, round] = /^gate-(.+)-r(\d+)\.json$/.exec(f) ?? [];

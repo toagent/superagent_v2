@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Coordination, caller, coord, identityKey, ownerLabel, runScope, same, type Identity, type RunRef } from './coord';
 import { getRun, QUERY_TIMEOUT_MS, runStatuses } from './archon';
 import { formatEngineTime, writeAtomic } from './config';
+import { authoredNodeId } from './land';
 import { loadLedger, mutateLedger, type Ledger } from './ledger';
 import { cleanJob, readJobs } from './jobs';
 import { askNtfy, supersedeNtfyDecisions } from './ntfy';
@@ -242,7 +243,7 @@ export class Reclaimer {
       if (lastOnline === undefined) { out.historical.push(o.run); continue; }
       if (!target.owner || target.presence.state !== 'online' || same(target.owner, o.owner)) { out.unclaimed.push(o.run); continue; }
       let current; try { current = this.run(run.archon_run_id, run.repo); } catch { out.skipped.push(o.run); continue; }
-      if (current.nodes?.some(n => n.state === 'running' && /^(?:resync|sync|integrate|publish)-/.test(n.nodeId))) { out.skipped.push(o.run); continue; }
+      if (current.nodes?.some(n => n.state === 'running' && /^(?:resync|sync|integrate|publish)-/.test(authoredNodeId(n.nodeId)))) { out.skipped.push(o.run); continue; }
       const entry: Entry = { id: crypto.randomUUID(), run: o.run, from: o.owner, to: target.owner, expected_generation: o.generation, observation: { first_offline_at: o.first_offline_at, last_offline_at: o.last_offline_at, count: o.count }, state: 'transferring', at: new Date(this.now()).toISOString() };
       try { this.c.scoped(scope, () => { this.append(entry); const state = this.finish(run, entry); out[state === 'transferred' ? 'transferred' : state === 'pending' ? 'pending' : 'skipped'].push(o.run); }, 0); } catch { out.skipped.push(o.run); }
     }

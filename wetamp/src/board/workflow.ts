@@ -41,6 +41,13 @@ export const nodeRole = (n: { model?: unknown; wait?: unknown }): Role =>
  * 从生成的工作流读取各节点的角色和节点总数，
  * 因为 run 的 nodes 只列已调度的节点。gen 目录缺失或解析失败返回 undefined：表格退回 run 的节点数、角色显示 `?`。
  */
+interface WorkflowNode {
+  id: string;
+  model?: string;
+  wait?: unknown;
+  loop_group?: { nodes?: WorkflowNode[] };
+}
+
 export function workflowRoles(l: Ledger): Map<string, Role> | undefined {
   try {
     const file = confined(
@@ -49,9 +56,18 @@ export function workflowRoles(l: Ledger): Map<string, Role> | undefined {
     );
     if (!file) return undefined;
     const wf = Bun.YAML.parse(readFileSync(file, 'utf8')) as {
-      nodes?: { id: string; model?: string; wait?: unknown }[];
+      nodes?: WorkflowNode[];
     };
-    return new Map((wf.nodes ?? []).map(n => [n.id, nodeRole(n)]));
+    const roles = new Map<string, Role>();
+    const visit = (nodes: WorkflowNode[] | undefined, prefix = ''): void => {
+      for (const n of nodes ?? []) {
+        const id = prefix ? `${prefix}.${n.id}` : n.id;
+        roles.set(id, nodeRole(n));
+        if (n.loop_group?.nodes) visit(n.loop_group.nodes, id);
+      }
+    };
+    visit(wf.nodes);
+    return roles;
   } catch {
     return undefined;
   }
