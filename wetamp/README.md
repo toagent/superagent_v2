@@ -21,20 +21,14 @@ wetamp/scripts/selftest.sh
 worker 入口与 hooks；默认安装登记 controller。安装会保留未管理的配置和 hooks。
 
 支持 `claude`、`codex` 和 `agy`，其中 `agy` 包含终端 Neon 和 Orca 对话版 Neon。
-模型与路由真源是 `tiers.json`；修改后重跑 `install.sh`。真实诊断运行
-`scripts/selftest.sh`，测试胶水层用 `scripts/selftest.sh --fake`。
+`tiers.json` 提供默认路由。`~/.superagent/model-routing.json` 的 `coder.share` 调整三家分流，
+对新 run 和作业即时生效，无需重跑 `install.sh`。仅测试胶水层时使用 `scripts/selftest.sh --fake`。
 
 ## 状态目录
 
 `SUPERAGENT_HOME` 默认为 `~/.superagent`，`ARCHON_HOME` 默认为
-`$SUPERAGENT_HOME/archon`。主要内容：
-
-- `archon/`：Archon 配置、数据库、工作树和运行产物；
-- `gen/<run>/`：冻结的 plan、生成工作流与节点脚本；
-- `runs/<run>.json`：superagent 运行账本；
-- `jobs/`、`intake/`、`memory/`：后台作业、持续输入与经验回执。
-
-运行产物不进入目标仓库。worker 安装只提供只读入口，不能启动 run。
+`$SUPERAGENT_HOME/archon`。v2.0.0 以 `state.db` 统一保存控制面事实。当前检出仍使用
+`runs/<run>.json` 和独立 intake 记录。冻结工作流位于 `gen/<run>/`，执行证据由 Archon 管理。
 
 ## 升级 upstream
 
@@ -43,10 +37,8 @@ wetamp/scripts/upgrade-upstream.sh
 wetamp/scripts/upgrade-upstream.sh --apply
 ```
 
-第一条只读取并打印升级计划；第二条合并 `upstream/dev`，核对差异是否由
-`wetamp/FORK` 登记，并更新 `wetamp/UPSTREAM`。脚本不提交、不 push。升级后按提示运行
-`bun install --frozen-lockfile`、`cd wetamp && bun test` 和
-`wetamp/scripts/selftest.sh`，确认后提交 `UPSTREAM`。
+默认预览，`--apply` 合并 `upstream/dev` 并更新 `wetamp/UPSTREAM`。
+跨大版本选择性移植在 `wetamp/FORK` 用 `# Selective upstream port:` 登记来源和差异路径。
 
 ## 清理
 
@@ -58,6 +50,17 @@ wetamp/scripts/gc.sh --apply
 
 `gc.sh` 默认只列出候选；`--apply` 仅处理已终结且本地分支已进入目标分支的 run，
 不删除远端分支，也不强制删除未集成工作。
+
+## 架构与质量门禁
+
+v2.0.0 的 [五组 SPI](docs/00-architecture.md#v200-目标架构) 在 `wetamp/src/spi/` 统一装配，
+分别负责派发、租约、节点执行、动态评审和工作区生命周期。仓库根目录执行：
+
+```bash
+bun run check:package-edges
+bun run check:workflow-import-boundary
+wetamp/scripts/check-upstream-clean.sh
+```
 
 ## 运维排障
 
