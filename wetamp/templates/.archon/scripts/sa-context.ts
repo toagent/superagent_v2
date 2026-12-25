@@ -417,14 +417,14 @@ if (import.meta.main) {
         ? inputRound
         : physicalRound;
     const persistedStep = `review-loop-${milestone}.${contextNode ?? ''}`;
-    const persistedCurrent =
-      contextNode?.startsWith('fix-') && physicalRound > 0
-        ? persistedFix(persistedStep, physicalRound)
-        : null;
-    const persistedNext =
-      contextNode?.startsWith('fix-') && physicalRound > 0
-        ? persistedFix(persistedStep, physicalRound + 1)
-        : null;
+    // A completed fix is reusable only for the current physical invocation.
+    // Looking at the next physical iteration can mistake the previous attempt's
+    // completion for the current logical round during retry.
+    const persistedCurrent = contextNode?.startsWith('fix-')
+      ? physicalRound > 0
+        ? (persistedFix(persistedStep, physicalRound) ?? persistedFix(persistedStep, logicalRound))
+        : persistedFix(persistedStep, logicalRound)
+      : null;
     const iteration = logicalRound;
     const suffix =
       iteration && reviewId && !/-r\d+$/.test(reviewId) ? `-r${String(iteration)}` : '';
@@ -448,6 +448,8 @@ if (import.meta.main) {
         return;
       }
     };
+    const inputOr = (value: string | undefined, fallback: string): string =>
+      value?.length ? value : fallback;
     if (artifacts && milestone && Number(attempt) > 0 && logicalRound === 1) {
       const attemptsDir = join(artifacts, 'attempts');
       mkdirSync(attemptsDir, { recursive: true });
@@ -541,7 +543,11 @@ if (import.meta.main) {
         .sort(
           (a, b) => Number(/r(\d+)\.json$/.exec(a)?.[1]) - Number(/r(\d+)\.json$/.exec(b)?.[1])
         );
-      const latest = files.at(-1);
+      const prior = files.find(file => {
+        const round = Number(/r(\d+)\.json$/.exec(file)?.[1] ?? 0);
+        return round === iteration - 1;
+      });
+      const latest = prior ?? files.at(-1);
       return latest ? (readJson(join(artifacts, latest)) ?? {}) : {};
     })();
     if (
@@ -549,41 +555,45 @@ if (import.meta.main) {
       contextNode?.startsWith('fix-') &&
       iteration
     ) {
-      const step = `review-loop-${milestone}.${contextNode}`;
       let previousVerdict = process.env.INPUTS_PREVIOUS_VERDICT || '';
       if (!previousVerdict && iteration > 1) {
         const prior = readJson(join(artifacts, `gate-${milestone}-r${String(iteration - 1)}.json`));
         previousVerdict = typeof prior?.verdict === 'string' ? prior.verdict : '';
       }
-      const saved = persistedCurrent ?? persistedNext;
-      const replay =
-        Boolean(loopState?.replay) ||
-        (!persistedCurrent && Boolean(persistedNext)) ||
-        Boolean(persistedCurrent && persistedFix(step, physicalRound + 1));
+      const saved = persistedCurrent;
+      const replay = Boolean(loopState?.replay);
       if (iteration > 1 && previousVerdict !== 'fix' && !saved && !replay)
         throw new Error('fix: previous gate did not request repair');
       const contextLedger =
         iteration === 1 && Number(attempt) > 0
           ? archivedLedger
-          : (process.env.INPUTS_PREVIOUS_LEDGER ??
-            (typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : ''));
+          : inputOr(
+              process.env.INPUTS_PREVIOUS_LEDGER,
+              typeof priorGate.ledger_file === 'string' ? priorGate.ledger_file : ''
+            );
       const acceptLog =
         iteration === 1 && Number(attempt) > 0
           ? archivedAcceptLog
-          : (process.env.INPUTS_PREVIOUS_ACCEPT_LOG ??
-            (existsSync(join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`))
-              ? join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`)
-              : ''));
+          : inputOr(
+              process.env.INPUTS_PREVIOUS_ACCEPT_LOG,
+              existsSync(join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`))
+                ? join(artifacts, `diff-${milestone}-r${String(iteration - 1)}.log`)
+                : ''
+            );
       const deltaBase =
         iteration === 1 && Number(attempt) > 0
           ? archivedHead
-          : (process.env.INPUTS_PREVIOUS_HEAD ??
-            (typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : ''));
+          : inputOr(
+              process.env.INPUTS_PREVIOUS_HEAD,
+              typeof priorGate.reviewed_head === 'string' ? priorGate.reviewed_head : ''
+            );
       const previousDiffHash =
         iteration === 1 && Number(attempt) > 0
           ? archivedDiffHash
-          : (process.env.INPUTS_PREVIOUS_DIFF_HASH ??
-            (typeof priorGate.reviewed_diff_hash === 'string' ? priorGate.reviewed_diff_hash : ''));
+          : inputOr(
+              process.env.INPUTS_PREVIOUS_DIFF_HASH,
+              typeof priorGate.reviewed_diff_hash === 'string' ? priorGate.reviewed_diff_hash : ''
+            );
       handoffLedger = contextLedger;
       handoffAcceptLog = acceptLog;
       handoffDeltaBase = deltaBase;

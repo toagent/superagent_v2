@@ -205,9 +205,16 @@ export const loopIteration = (): number => {
 };
 
 export const dynamicArtifactTag = (tag: string): string => {
+  // ROUND is the logical loop round. ARTIFACT_ROUND is retained for older
+  // callers, but must not let a physical retry iteration rename fresh output.
+  const logicalRound = Number(env('ROUND'));
   const artifactRound = Number(env('ARTIFACT_ROUND'));
   const round =
-    Number.isInteger(artifactRound) && artifactRound > 0 ? artifactRound : loopIteration();
+    Number.isInteger(logicalRound) && logicalRound > 0
+      ? logicalRound
+      : Number.isInteger(artifactRound) && artifactRound > 0
+        ? artifactRound
+        : loopIteration();
   if (!round) return tag;
   if (/^gate-resync-(?!.*-r\d+$).+$/.test(tag))
     return `gate-${tag.slice('gate-resync-'.length)}-rresync${String(round)}`;
