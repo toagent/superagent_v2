@@ -489,3 +489,17 @@ test('ended row keeps the actual coding model when current node is a script', ()
   expect(row).toMatchObject({ archon_id: 'new', coderModel: 'gpt-6.1-sol' });
   expect(overview({ at, rows: [row], summary: {} }).runs[0].role).toBe('将军·sol6.1');
 });
+test('rowOf tolerates partial execution fixtures without loopPath and keeps loopPath round parsing', () => {
+  const { ledger } = setup();
+  const run = (execution: unknown) =>
+    ({
+      id: 'new',
+      status: 'running',
+      nodes: [{ nodeId: 'review-loop-m1.review-m1', state: 'running', execution }],
+    }) as unknown as RunView;
+  expect(rowOf(ledger, run({ invocation: { id: 'v' } }), { now }).engine?.round).toBe(0);
+  const full = run({
+    invocation: { id: 'v', loopPath: [{ groupId: 'review-loop-m1', iteration: 2 }] },
+  });
+  expect(rowOf(ledger, full, { now }).engine?.round).toBe(2);
+});
