@@ -760,14 +760,19 @@ export function buildReport(
   const since = reportSince();
   const decisionLedgers = ls;
   const batch = process.env.SA_ARCHON_BIN && process.env.SA_ARCHON_BIN !== '' ? null : reportRuns(since, '9999-12-31T23:59:59.999Z');
-  const decisionBatch = options.humanDecisions && batch && since ? reportRuns('', '9999-12-31T23:59:59.999Z') : batch;
+  const decisionBatch =
+    options.humanDecisions && batch && since
+      ? new Map([...reportRuns('', since, { includeProviderEvents: false }), ...batch])
+      : batch;
   if (batch && since) ls = ls.filter(l => archonRunIds(l).some(id => batch.has(id)));
   const views = new Map<string, RunView & { events: Event[] }>();
   const view = (id: string, source = batch) => {
     const cached = views.get(id); if (cached) return cached;
     const run = source?.get(id);
     if (!run) throw new Error(`run ${id} outside report window or missing`);
-    const result = { ...run, nodes: buildNodeSummaries(run.events) }; views.set(id, result); return result;
+    const result = { ...run, nodes: buildNodeSummaries(run.events) };
+    if (source === batch) views.set(id, result);
+    return result;
   };
   const jobs = readJobs();
   const receipts = jobs.jobs.map(jobReceipt);
