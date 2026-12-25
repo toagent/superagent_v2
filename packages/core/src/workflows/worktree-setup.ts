@@ -1,3 +1,4 @@
+import type { WorkspaceLifecycleHook } from '@archon/isolation/spi';
 import { spawn } from 'node:child_process';
 import { resolveBashPath } from '@archon/git';
 import { configureIsolation, type WorktreeSetupExecutor } from '@archon/isolation';
@@ -98,9 +99,13 @@ export const executeStandaloneWorktreeSetup: WorktreeSetupExecutor = async input
   }
 };
 
-export function configureWorktreeIsolation(): void {
-  configureIsolation(async repoPath => {
-    const config = await loadRepoConfig(repoPath);
-    return config.worktree ?? null;
-  }, executeStandaloneWorktreeSetup);
+export function configureWorktreeIsolation(hook?: WorkspaceLifecycleHook): void {
+  configureIsolation(
+    async repoPath => {
+      const config = await loadRepoConfig(repoPath);
+      return config.worktree ?? null;
+    },
+    executeStandaloneWorktreeSetup,
+    hook
+  );
 }

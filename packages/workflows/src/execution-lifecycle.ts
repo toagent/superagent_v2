@@ -1,3 +1,4 @@
+import type { ExecutionLeaseStore } from './spi';
 import { dlopen, FFIType, read, type Pointer } from 'bun:ffi';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -22,6 +23,7 @@ export type ProcessProbe = (
   pid: number
 ) => { state: 'online'; start: string } | { state: 'offline' | 'unknown'; start?: undefined };
 export interface ExecutionLifecycleHost {
+  leaseStore?: ExecutionLeaseStore;
   root: string;
   inspectProcess: ProcessProbe;
   getRun(id: string, cwd?: string): ExecutionRunView;
@@ -112,12 +114,7 @@ export function recoveryAdmissionUnknown(run: ExecutionRunView): boolean {
   if (recorded && sameRecoveryOwner(run, recorded)) return true;
   // Pure callers can classify a ExecutionRunView without a configured runtime home.
   const root = process.env.ARCHON_HOME;
-  const legacy = process.env.SUPERAGENT_HOME;
-  const paths = [
-    ...(root ? [join(root, 'execution-admissions', `${run.id}.json`)] : []),
-    ...(legacy ? [join(legacy, 'runs', `${run.id}.recovery`)] : []),
-  ];
-  return paths.some(path => admissionAt(run, path));
+  return root ? admissionAt(run, join(root, 'execution-admissions', `${run.id}.json`)) : false;
 }
 
 function admissionAt(run: ExecutionRunView, path: string): boolean {
@@ -231,9 +228,14 @@ export function executionLock(path: string): Lock {
   };
 }
 
-export function executionAdmissionLock(root: string, id: string): Lock {
+export function executionAdmissionLock(
+  root: string,
+  id: string,
+  store?: ExecutionLeaseStore
+): Lock {
   mkdirSync(join(root, 'execution-admissions'), { recursive: true });
-  return executionLock(join(root, 'execution-admissions', `${id}.lock`));
+  const path = join(root, 'execution-admissions', `${id}.lock`);
+  return store ? store.acquire(path) : executionLock(path);
 }
 
 /** Explicit continuation admission; never infer permission from an elapsed timeout. */
@@ -254,7 +256,7 @@ export function resumeExecution(
   reconciled?: string,
   admit?: (run: ExecutionRunView) => string | undefined
 ): ResumeExecutionResult {
-  const l = executionAdmissionLock(host.root, strategy?.lockId ?? id);
+  const l = executionAdmissionLock(host.root, strategy?.lockId ?? id, host.leaseStore);
   if (!l.ok) return { ok: false, reason: 'recover_locked', busy: true };
   try {
     const run = host.getRun(strategy?.resolveId() ?? id, cwd);
@@ -269,7 +271,11 @@ export function resumeExecution(
       reason,
       action: `Inspect archon workflow get ${run.id} --verbose and its exact-run owner; resolve ownership or explicitly run archon workflow abandon ${run.id}.`,
     });
-    if (recoveryAdmissionUnknown(run) || admissionAt(run, journalPath))
+    if (
+      host.leaseStore?.recoveryAdmissionUnknown?.(run) ||
+      recoveryAdmissionUnknown(run) ||
+      admissionAt(run, journalPath)
+    )
       return held('recovery_admission_unknown');
     if (ownershipUnknown(run, host.inspectProcess)) return held('owner_unknown');
     const effects = host.reconcileEffects?.(run) ?? unknownEffects(run);
@@ -331,7 +337,10 @@ export function resumeExecution(
     if (run.status === 'running') {
       if (executionOwnership(run, host.inspectProcess).state !== 'offline')
         return { ok: false, reason: 'owner alive or on another host' };
-      if (!host.claimInterrupted(run, claim)) return { ok: false, reason: 'owner_changed' };
+      const claimed = host.leaseStore
+        ? host.leaseStore.claimInterrupted(run, claim)
+        : host.claimInterrupted(run, claim);
+      if (!claimed) return { ok: false, reason: 'owner_changed' };
     } else if (run.status === 'cancelled') {
       if (!strategy?.claimCancelled?.(run, claim))
         return { ok: false, reason: 'cancelled execution changed before recovery' };
@@ -369,6 +378,7 @@ export function resumeExecution(
 }
 
 export interface ExecutionAdmissionHost {
+  leaseStore?: ExecutionLeaseStore;
   root: string;
   inspectProcess: ProcessProbe;
   countActive(): number;
@@ -406,7 +416,8 @@ export function admitExecution(
   const started = wait.now();
   let retryMs = 25;
   for (;;) {
-    const lease = executionLock(join(root, 'run-admission.lock'));
+    const path = join(root, 'run-admission.lock');
+    const lease = host.leaseStore ? host.leaseStore.acquire(path) : executionLock(path);
     if (!lease.ok) return { ok: false, reason: 'admission_busy' };
     let held = true;
     const release = (): void => {

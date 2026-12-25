@@ -1,3 +1,4 @@
+import type { ProviderDispatchMiddleware } from '@archon/provider-contract/spi';
 /**
  * Provider Registry
  *
@@ -84,7 +85,19 @@ export function getAgentProvider(id: string): IAgentProvider {
     deprecationNoticed.add(id);
     getLog().warn({ provider: id, notice: entry.deprecationNotice }, 'provider.deprecated');
   }
-  return entry.factory();
+  const provider = entry.factory();
+  if (!middlewares.length) return provider;
+  const resolveCredentialModel = provider.resolveCredentialModel?.bind(provider);
+  return {
+    checkCredential: request => provider.checkCredential(request),
+    ...(resolveCredentialModel ? { resolveCredentialModel } : {}),
+    getType: () => provider.getType(),
+    getCapabilities: () => provider.getCapabilities(),
+    sendQuery: middlewares.reduceRight<IAgentProvider['sendQuery']>(
+      (next, middleware) => middleware(id, next),
+      provider.sendQuery.bind(provider)
+    ),
+  };
 }
 
 /**
@@ -141,6 +154,21 @@ export function isRegisteredProvider(id: string): boolean {
 
 /** @internal Test-only — clears the registry. Not for production use. */
 export function clearRegistry(): void {
+  clearDispatchMiddlewares();
   registry.clear();
   deprecationNoticed.clear();
+}
+
+const middlewares: ProviderDispatchMiddleware[] = [];
+
+export function registerDispatchMiddleware(middleware: ProviderDispatchMiddleware): void {
+  middlewares.push(middleware);
+}
+
+export function clearDispatchMiddlewares(): void {
+  middlewares.length = 0;
+}
+
+export function getDispatchMiddlewares(): readonly ProviderDispatchMiddleware[] {
+  return middlewares.slice();
 }

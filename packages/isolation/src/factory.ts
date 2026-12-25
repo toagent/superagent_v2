@@ -1,3 +1,4 @@
+import type { WorkspaceLifecycleHook } from './spi';
 /**
  * Isolation Provider Factory
  *
@@ -8,6 +9,7 @@
 import type { IIsolationProvider, RepoConfigLoader, WorktreeSetupExecutor } from './types';
 import { WorktreeProvider } from './providers/worktree';
 
+let lifecycleHook: WorkspaceLifecycleHook | undefined;
 let provider: IIsolationProvider | null = null;
 let configuredLoader: RepoConfigLoader = () => Promise.resolve(null);
 let configuredExecutor: WorktreeSetupExecutor | undefined;
@@ -19,8 +21,10 @@ let configuredExecutor: WorktreeSetupExecutor | undefined;
  */
 export function configureIsolation(
   loader: RepoConfigLoader,
-  setupExecutor?: WorktreeSetupExecutor
+  setupExecutor?: WorktreeSetupExecutor,
+  hook?: WorkspaceLifecycleHook
 ): void {
+  lifecycleHook = hook;
   configuredLoader = loader;
   configuredExecutor = setupExecutor;
   provider = null; // Reset singleton so it picks up new loader
@@ -31,7 +35,7 @@ export function configureIsolation(
  * Currently only returns WorktreeProvider.
  */
 export function getIsolationProvider(): IIsolationProvider {
-  provider ??= new WorktreeProvider(configuredLoader, configuredExecutor);
+  provider ??= new WorktreeProvider(configuredLoader, configuredExecutor, lifecycleHook);
   return provider;
 }
 

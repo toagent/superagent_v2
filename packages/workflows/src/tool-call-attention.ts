@@ -8,6 +8,7 @@ import type { IWorkflowStore } from './store';
 import type { ToolCallAttention } from './schemas/workflow-run';
 
 interface ToolCallAttentionOptions {
+  interceptor?: import('./spi').NodeExecutionInterceptor;
   store: Pick<IWorkflowStore, 'setToolCallAttention'>;
   runId: string;
   nodeId: string;
@@ -146,6 +147,7 @@ function createToolCallAttention(
       await refresh();
     },
     async observe(event: ProviderEvent): Promise<void> {
+      await options.interceptor?.onProviderEvent?.(options.runId, options.nodeId, event);
       const at = new Date(now()).toISOString();
       progress.lastProgressAt = at;
       delete progress.raisedAt;

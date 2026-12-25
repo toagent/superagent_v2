@@ -52,7 +52,13 @@
     "./execution-lifecycle": "./src/execution-lifecycle.ts",
     "./duration": "./src/utils/duration.ts",
     "./policy-dispatch": "./src/policy-dispatch.ts",
-    "./subprocess-output": "./src/subprocess-output.ts"
+    "./subprocess-output": "./src/subprocess-output.ts",
+    "./spi": "./src/spi/index.ts",
+    "./node-bindings": "./src/node-bindings.ts",
+    "./dag-executor": "./src/dag-executor.ts",
+    "./provider-attempts": "./src/provider-attempts.ts",
+    "./utils/duration": "./src/utils/duration.ts",
+    "./workflow-source": "./src/workflow-source.ts"
   },
   "scripts": {
     "test": "bun run ../../scripts/package-tests.ts",

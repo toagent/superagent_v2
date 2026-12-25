@@ -161,6 +161,10 @@ export type AgentProviderFactory = (provider: string) => IAgentProvider;
 // ---------------------------------------------------------------------------
 
 export interface WorkflowDeps {
+  dispatchMiddlewares?: readonly import('@archon/provider-contract/spi').ProviderDispatchMiddleware[];
+  nodeExecutionInterceptor?: import('./spi').NodeExecutionInterceptor;
+  subprocessRunner?: import('./spi').SubprocessRunner;
+  dynamicLoopController?: import('./spi').DynamicLoopController;
   providers: ProviderRegistry;
   store: IWorkflowStore;
   getAgentProvider: AgentProviderFactory;

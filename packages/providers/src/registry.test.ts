@@ -6,6 +6,9 @@ import {
 import { describe, test, expect, beforeEach, spyOn } from 'bun:test';
 import * as paths from '@archon/paths';
 import {
+  registerDispatchMiddleware,
+  clearDispatchMiddlewares,
+  getDispatchMiddlewares,
   providerRegistry,
   getAgentProvider,
   getProviderCapabilities,
@@ -575,4 +578,20 @@ test('in-process registration includes maintained and transition providers and a
       .filter(provider => provider.builtIn)
       .map(provider => provider.id)
   ).toEqual(['claude', 'codex', 'pi']);
+});
+
+test('dispatch middleware snapshots survive registry clearing', () => {
+  registerProvider(makeMockRegistration('dispatch-test'));
+  const seen: string[] = [];
+  registerDispatchMiddleware((provider, next) => {
+    seen.push(provider);
+    return next;
+  });
+  getAgentProvider('dispatch-test');
+  expect(seen).toEqual(['dispatch-test']);
+  const snapshot = getDispatchMiddlewares();
+  clearDispatchMiddlewares();
+  expect(snapshot).toHaveLength(1);
+  expect(getDispatchMiddlewares()).toHaveLength(0);
+  clearRegistry();
 });

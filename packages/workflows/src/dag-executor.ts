@@ -4,7 +4,11 @@ import {
   DEFAULT_PROGRESS_ATTENTION_MS,
   DEFAULT_TOOL_CALL_ATTENTION_MS,
 } from './schemas/run-config';
-import { type ProviderRegistry, requireProvider } from '@archon/provider-contract';
+import {
+  type IAgentProvider,
+  type ProviderRegistry,
+  requireProvider,
+} from '@archon/provider-contract';
 import { randomUUID } from 'node:crypto';
 import { nodeInvocationKey } from './node-record-reader';
 import {
@@ -2155,6 +2159,20 @@ function observeNodeCheckout(ctx: RunLayersContext): Promise<CheckoutObservation
   });
 }
 
+function dispatchQuery(
+  deps: WorkflowDeps,
+  provider: string,
+  client: IAgentProvider
+): IAgentProvider['sendQuery'] {
+  const send = client.sendQuery.bind(client);
+  return (
+    deps.dispatchMiddlewares?.reduceRight<IAgentProvider['sendQuery']>(
+      (next, middleware) => middleware(provider, next),
+      send
+    ) ?? send
+  );
+}
+
 async function executeNodeInternal(
   ctx: RunLayersContext,
   node: AgentNode,
@@ -2452,6 +2470,7 @@ async function executeNodeInternal(
     backgroundTaskDiagnostics = [];
     const providerEvents = createProviderEventHandler({
       toolAttention: ctx.toolAttention.createStream({
+        interceptor: ctx.deps.nodeExecutionInterceptor,
         nodeId: stepName,
         reportedBackgroundWork: aiClient.getCapabilities().backgroundWork === 'reported',
         provider: provider,
@@ -2517,7 +2536,12 @@ async function executeNodeInternal(
     };
     try {
       for await (const msg of withIdleTimeout(
-        aiClient.sendQuery(attemptPrompt, cwd, pass.resumeSessionId, nodeOptionsWithAdmission),
+        dispatchQuery(ctx.deps, provider, aiClient)(
+          attemptPrompt,
+          cwd,
+          pass.resumeSessionId,
+          nodeOptionsWithAdmission
+        ),
         effectiveIdleTimeout,
         () => {
           nodeIdleTimedOut = true;
@@ -3108,6 +3132,7 @@ async function runSubprocess(
     artifactKey: string;
     retainRawStdout?: boolean;
     endTreeOnTimeout?: true;
+    runner?: WorkflowDeps['subprocessRunner'];
     retention: SubprocessRetention;
   }
 ): Promise<{ stdout: string; stderr: string; credentialValues: readonly string[] }> {
@@ -3142,7 +3167,7 @@ async function runSubprocess(
   const stdoutPath = joinPath(streamDir, `${options.artifactKey}.stdout`);
   const stderrPath = joinPath(streamDir, `${options.artifactKey}.stderr`);
   try {
-    const result = await runStreamingSubprocess({
+    const result = await (options.runner ?? runStreamingSubprocess)({
       cmd: command.cmd,
       args: command.args,
       cwd: options.cwd,
@@ -3603,6 +3628,7 @@ async function executeBashNode(
       bashPath,
       ['-c', finalScript],
       {
+        runner: ctx.deps.subprocessRunner,
         cwd,
         timeout,
         // Non-interactive bash still sources BASH_ENV unless explicitly cleared.
@@ -3975,6 +4001,7 @@ async function executeScriptNode(
   let certified: ReturnType<typeof certifyExecOutput>;
   try {
     const { stdout, stderr, credentialValues } = await runSubprocess(execContext, cmd, args, {
+      runner: ctx.deps.subprocessRunner,
       cwd,
       timeout,
       env: subprocessEnv,
@@ -4362,6 +4389,17 @@ function findLoopGroupTerminalSuspendNode(
  * - Usage (cost/tokens) is summed across iterations and returned on the final result,
  *   so the outer `runLayers` aggregates the group as one node's worth of usage
  */
+function controlledLoop(
+  ctx: RunLayersContext,
+  node: LoopNode | LoopGroupNode,
+  next: () => Promise<NodeExecutionResult>
+): Promise<NodeExecutionResult> {
+  const controller = ctx.deps.dynamicLoopController;
+  return controller?.appliesTo(node)
+    ? controller.execute({ runId: ctx.workflowRun.id, cwd: ctx.cwd, node }, next)
+    : next();
+}
+
 async function executeLoopGroupNode(
   ctx: RunLayersContext,
   node: LoopGroupNode,
@@ -4748,6 +4786,7 @@ async function executeLoopGroupBody(
         const resumedBashPath = resolveBashPath();
         try {
           await runSubprocess(execContext, resumedBashPath, ['-c', resumedSubstitutedBash], {
+            runner: ctx.deps.subprocessRunner,
             cwd,
             timeout: node.timeout ?? SUBPROCESS_DEFAULT_TIMEOUT,
             protectedEnvKeys: config.protectedEnvKeys,
@@ -5225,6 +5264,7 @@ async function executeLoopGroupBody(
           { consumerId: node.id, field: 'loop_group.until_bash' }
         );
         await runSubprocess(execContext, groupBashPath, ['-c', substitutedBash], {
+          runner: ctx.deps.subprocessRunner,
           cwd,
           timeout: node.timeout ?? SUBPROCESS_DEFAULT_TIMEOUT,
           protectedEnvKeys: config.protectedEnvKeys,
@@ -6039,6 +6079,7 @@ async function executeLoopNode(
       const createIterationProviderEvents = (): ProviderEventHandler =>
         createProviderEventHandler({
           toolAttention: ctx.toolAttention.createStream({
+            interceptor: ctx.deps.nodeExecutionInterceptor,
             nodeId: stepName,
             reportedBackgroundWork: aiClient.getCapabilities().backgroundWork === 'reported',
             provider: workflowProvider,
@@ -6174,7 +6215,7 @@ async function executeLoopNode(
           };
 
           const pass = structuredOutputPass(reaskAttempt, resumeSessionId, false);
-          const generator = aiClient.sendQuery(
+          const generator = dispatchQuery(ctx.deps, workflowProvider, aiClient)(
             finalPrompt,
             cwd,
             pass.resumeSessionId,
@@ -6782,6 +6823,7 @@ async function executeLoopNode(
           { consumerId: node.id, field: 'loop.until_bash' }
         );
         await runSubprocess(execContext, loopBashPath, ['-c', substitutedBash], {
+          runner: ctx.deps.subprocessRunner,
           cwd,
           timeout: node.timeout ?? SUBPROCESS_DEFAULT_TIMEOUT,
           protectedEnvKeys: config.protectedEnvKeys,
@@ -10212,6 +10254,8 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
               if (skipped !== undefined) return skipped;
             }
 
+            await ctx.deps.nodeExecutionInterceptor?.beforeNode?.(ctx.workflowRun.id, node);
+
             // 3. Non-agent node dispatch. A real `switch (node.kind)` (not a chain of
             // `isXNode` guards) so the compiler enforces exhaustiveness: the `default`
             // branch's `never` assignment fails to compile the moment a new `DagNode`
@@ -10346,16 +10390,18 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                   ctx.execContext
                 );
 
-                const output = await executeLoopNode(
-                  ctx,
-                  node,
-                  loopProvider,
-                  loopOptions,
-                  ctx.stepNamePrefix,
-                  resolvedLoopModel,
-                  resolvedLoopTier,
-                  resolvedLoopEffort,
-                  checkpointSessionForProvider(loopProvider)
+                const output = await controlledLoop(ctx, node, () =>
+                  executeLoopNode(
+                    ctx,
+                    node,
+                    loopProvider,
+                    loopOptions,
+                    ctx.stepNamePrefix,
+                    resolvedLoopModel,
+                    resolvedLoopTier,
+                    resolvedLoopEffort,
+                    checkpointSessionForProvider(loopProvider)
+                  )
                 );
                 // Loop nodes run every iteration on the same resolved provider, so the
                 // result session (if any) is attributable to loopProvider — tag it so a
@@ -10399,14 +10445,16 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                   ctx.execContext
                 );
 
-                const output = await executeLoopGroupNode(
-                  ctx,
-                  node,
-                  loopGroupProvider,
-                  loopGroupModel,
-                  loopGroupTier,
-                  loopGroupPreset,
-                  ctx.stepNamePrefix
+                const output = await controlledLoop(ctx, node, () =>
+                  executeLoopGroupNode(
+                    ctx,
+                    node,
+                    loopGroupProvider,
+                    loopGroupModel,
+                    loopGroupTier,
+                    loopGroupPreset,
+                    ctx.stepNamePrefix
+                  )
                 );
                 return { nodeId: node.id, output };
               }

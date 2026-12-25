@@ -9,7 +9,9 @@
     "./conformance": "./src/conformance.ts",
     "./effort": "./src/effort.ts",
     "./plugin": "./src/plugin/index.ts",
-    "./plugin/wire": "./src/plugin/wire.ts"
+    "./plugin/wire": "./src/plugin/wire.ts",
+    "./result": "./src/result.ts",
+    "./spi": "./src/spi/index.ts"
   },
   "scripts": {
     "test": "bun run ../../scripts/package-tests.ts",

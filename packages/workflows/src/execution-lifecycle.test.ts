@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import {
   admitExecution,
+  executionAdmissionLock,
   executionOwnership,
   unknownEffects,
   type ExecutionRunView,
@@ -77,4 +78,14 @@ test('back-to-back admission waits for a live launch reservation to publish', ()
   });
   expect(second).toMatchObject({ ok: true, active: 1 });
   if (second.ok) second.release();
+});
+
+test('admission respects an injected busy lease without falling back', () => {
+  const root = trackTempRoot(mkdtempSync(join(tmpdir(), 'lease-')));
+  expect(
+    executionAdmissionLock(root, 'r', {
+      acquire: () => ({ ok: false, reason: 'locked' }),
+      claimInterrupted: () => false,
+    })
+  ).toEqual({ ok: false, reason: 'locked' });
 });

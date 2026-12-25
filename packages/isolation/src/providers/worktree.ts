@@ -1,3 +1,4 @@
+import type { WorkspaceLifecycleHook } from '../spi';
 /**
  * Worktree Provider - Git worktree-based isolation
  *
@@ -209,7 +210,8 @@ export class WorktreeProvider implements IIsolationProvider {
 
   constructor(
     private loadConfig: RepoConfigLoader = () => Promise.resolve(null),
-    private setupExecutor?: WorktreeSetupExecutor
+    private setupExecutor?: WorktreeSetupExecutor,
+    private hook?: WorkspaceLifecycleHook
   ) {}
 
   /**
@@ -346,6 +348,7 @@ export class WorktreeProvider implements IIsolationProvider {
       );
       try {
         await options.guardedRemoval.beforeRemove();
+        await this.hook?.beforeRemove?.(worktreePath);
       } catch (error) {
         const refusal = error instanceof Error ? error : new Error(String(error));
         await unlockWorktree(options.canonicalRepoPath, path).catch((unlockError: unknown) => {
@@ -426,6 +429,7 @@ export class WorktreeProvider implements IIsolationProvider {
 
     // Only attempt worktree removal if path exists
     if (pathExists) {
+      await this.hook?.beforeRemove?.(worktreePath);
       const gitArgs = ['-C', repoPath, 'worktree', 'remove'];
       // Git refuses a locked worktree even with one `--force`; the second one is
       // its own opt-in for that, so a lock still protects every other caller.
@@ -1131,6 +1135,7 @@ export class WorktreeProvider implements IIsolationProvider {
       });
     }
 
+    await this.hook?.afterCreate?.(worktreePath);
     // Last, so the refresh sees the tree the rest of setup leaves, and while the
     // setup lock is still held: no adopter can start git work in the checkout
     // and contend with the refresh for the index lock.

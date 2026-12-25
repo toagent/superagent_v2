@@ -164,5 +164,15 @@
     [
       "src/commands/workflow-launch-config.integration.spec.ts"
     ]
-  ]
+  ],
+  "exports": {
+    ".": "./src/cli.ts",
+    "./workflow-projection": "./src/workflow-projection.ts",
+    "./args": "./src/args.ts",
+    "./cli": "./src/cli.ts",
+    "./commands/workflow": "./src/commands/workflow.ts",
+    "./commands/workflow-continuations": "./src/commands/workflow-continuations.ts",
+    "./load-cli-env": "./src/load-cli-env.ts",
+    "./utils/workflow-deps": "./src/utils/workflow-deps.ts"
+  }
 }

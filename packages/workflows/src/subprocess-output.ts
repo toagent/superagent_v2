@@ -161,7 +161,7 @@ async function capture(
     ...rawOutput,
   };
 }
-export async function runStreamingSubprocess(options: {
+export interface StreamingSubprocessOptions {
   cmd: string;
   args: string[];
   cwd: string;
@@ -172,7 +172,11 @@ export async function runStreamingSubprocess(options: {
   stderrPath: string;
   retainRawStdout?: boolean;
   endTreeOnTimeout?: boolean;
-}): Promise<{ stdout: StreamedOutput; stderr: StreamedOutput }> {
+}
+
+export async function runStreamingSubprocess(
+  options: StreamingSubprocessOptions
+): ReturnType<import('./spi').SubprocessRunner> {
   const endTreeOnTimeout = options.endTreeOnTimeout !== false;
   const recorder = nodeProcessRecorder;
   if (recorder?.ended) throw new Error('The run owner is terminating; node subprocess not started');

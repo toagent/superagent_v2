@@ -147,5 +147,9 @@
     [
       "src/routes/workflow-yaml.test.ts"
     ]
-  ]
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./index": "./src/index.ts"
+  }
 }

@@ -9,7 +9,12 @@ import {
   DEFAULT_PROGRESS_ATTENTION_MS,
 } from './schemas/run-config';
 
-function harness(thresholdMs = 100, reportedBackgroundWork = false, progressThresholdMs = 0) {
+function harness(
+  thresholdMs = 100,
+  reportedBackgroundWork = false,
+  progressThresholdMs = 0,
+  interceptor?: import('./spi').NodeExecutionInterceptor
+) {
   let time = Date.parse('2026-10-01T00:00:00Z');
   const snapshots: ToolCallAttention[][] = [];
   const write = mock(async (_run: string, _stream: string, calls: ToolCallAttention[]) => {
@@ -21,6 +26,7 @@ function harness(thresholdMs = 100, reportedBackgroundWork = false, progressThre
     runId: 'run',
   });
   const tracker = owner.createStream({
+    interceptor,
     reportedBackgroundWork,
     nodeId: 'group.node',
     provider: 'codex',
@@ -364,4 +370,14 @@ describe('tool call attention', () => {
         workflowRunContinuationConfigSchema.safeParse({ progressAttentionMs: value }).success
       ).toBe(false);
   });
+});
+
+test('interceptor failure propagates before opening a tool', async () => {
+  const h = harness(100, false, 0, {
+    async onProviderEvent() {
+      throw new Error('intercepted');
+    },
+  });
+  await expect(h.tracker.observe(start)).rejects.toThrow('intercepted');
+  expect(h.tracker.hasOpenTools()).toBe(false);
 });
