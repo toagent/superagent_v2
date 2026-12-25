@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { workflowWaitContextSchema } from '../../packages/workflows/src/schemas/workflow-run';
+import { workflowWaitContextSchema } from '@archon/workflows/schemas/workflow-run';
 import { tmp, trackTestChild } from './helpers';
 
 const repo = resolve(import.meta.dir, '../..');

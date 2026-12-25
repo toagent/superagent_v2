@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, rmSync } f
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { Database } from 'bun:sqlite';
+import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
 import { lock, runStatuses } from '../archon';
 import { home, writeAtomic, WETAMP } from '../config';
 import { launcher, inspectProcess, type Launcher } from '../launcher';
@@ -265,7 +265,7 @@ export class Coordination {
       },
       status: l => {
         if (l.state === 'failed') return 'failed';
-        const db = new Database(join(home().archon, 'archon.db'), { readonly: true });
+        const db = openSqliteLeaseDatabase(home().archon);
         try {
           const r = db
             .query('select status from remote_agent_workflow_runs where id=?')

@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempTree } from '@archon/paths/test-utils';
-import { serializeNodeStateRecord } from '../../packages/workflows/src/node-record-serialization';
+import { serializeNodeStateRecord } from '@archon/workflows/node-record-serialization';
 import { lock } from '../src/archon';
 import { main, maintenanceTick } from '../src/cli';
 import { analyze, collect, evolve, type Sample } from '../src/nightly-evolve';

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { nodeFailureKindSchema } from '../../packages/workflows/src/schemas/node-execution';
+import { nodeFailureKindSchema } from '@archon/workflows/schemas/node-execution';
 import { archonJson, waitNotification } from './archon';
 import { caller, coord, repoScope, same } from './coord';
 import { reasonOf } from './reasons';

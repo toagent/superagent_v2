@@ -39,7 +39,7 @@ test('targeted batch query reads only requested database runs', async () => {
     expect([...projections!.keys()]).toEqual(['r-1', 'r-2']);
     expect(projections!.get('r-1')).toMatchObject({ id: 'r-1', status: 'completed' });
   } finally {
-    const { closeDatabase } = await import('../../packages/core/src/db/connection');
+    const { closeDatabase } = await import('@archon/core/db/connection');
     await closeDatabase();
     if (savedBin === undefined) delete process.env.SA_ARCHON_BIN;
     else process.env.SA_ARCHON_BIN = savedBin;

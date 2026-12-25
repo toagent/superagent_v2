@@ -2,7 +2,7 @@
 import { authoredNodeId, captureDelivery, landEvidence, publishRecoverable } from './land';
 import { inspectProcess } from './launcher';
 import { home } from './config';
-import { Database } from 'bun:sqlite';
+import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
 import { lstatSync, readFileSync, renameSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -83,7 +83,7 @@ export function claimCancelledExecution(run: RunView, claim: RecoveryAdmission):
     throw new Error('cancelled execution: SQLite adapter cannot mutate a PostgreSQL run');
   const owner = run.metadata?.execution_owner;
   if (!owner || run.status !== 'cancelled') return false;
-  const db = new Database(join(home().archon, 'archon.db'), { create: false, readwrite: true });
+  const db = openSqliteLeaseDatabase(home().archon, { create: false, readwrite: true });
   try {
     const result = db.run(
       `update remote_agent_workflow_runs set status='failed',

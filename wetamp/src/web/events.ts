@@ -1,6 +1,6 @@
-import { Database } from 'bun:sqlite';
+import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import { stageKind } from '../board/cockpit';
 import { workflowRoles, type Role } from '../board/workflow';
 import { loadLedger } from '../cli';
@@ -93,7 +93,7 @@ function project(row: Row, delivery: Delivery): Record<string, unknown> | undefi
 export function hudEvents(after?: string | null, requestedLimit?: string | null) {
   if (process.env.DATABASE_URL)
     throw new HudEventsUnsupported('Postgres event projection is not supported');
-  const db = new Database(join(home().archon, 'archon.db'), { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const parsedAfter = Number(after),
       parsedLimit = Number(requestedLimit);

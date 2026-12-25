@@ -3,7 +3,7 @@ import { afterAll, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import Ajv2020 from '../../packages/workflows/node_modules/ajv/dist/2020';
+import Ajv2020 from 'ajv/dist/2020';
 import { buildExport } from '../src/export';
 import { intakeRoot } from '../src/intake';
 import { tmp } from './helpers';

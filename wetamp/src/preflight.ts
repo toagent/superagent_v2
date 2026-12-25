@@ -1,6 +1,6 @@
 // 同步 CLI 的独立预检进程；复用 Archon 的分支检测与配置，不复制检测算法。
-import { inspectProjectBaseBranch } from '../../packages/core/src/handlers/clone';
-import { loadRepoConfig } from '../../packages/core/src/config/config-loader';
+import { inspectProjectBaseBranch } from '@archon/core/handlers/clone';
+import { loadRepoConfig } from '@archon/core/config/config-loader';
 import {
   getCurrentBranchStrict,
   localBranchExists,

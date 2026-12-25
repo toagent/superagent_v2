@@ -16,7 +16,7 @@ import {
   type MessageChunk,
   type ProviderCapabilities,
   type ResultChunk,
-} from '../../packages/provider-contract/src';
+} from '@archon/provider-contract';
 import { agyGuardCommand, agyGuardPath } from './install-hooks';
 
 // prettier-ignore

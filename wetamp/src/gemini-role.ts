@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { collectCredentialValues } from '@archon/paths/credential-redaction';
 import { scanText } from './secrets/scan';
-import type { MessageChunk, ResultChunk } from '../../packages/providers/src/types';
+import type { MessageChunk, ResultChunk } from '@archon/providers/types';
 
 const MAX_BYTES = 1_000_000;
 export class RestrictedRoleInput extends Error {}

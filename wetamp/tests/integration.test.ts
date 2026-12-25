@@ -59,7 +59,7 @@ const holdIntegrationLock = (path: string, marker: string, milliseconds: number)
     [
       process.execPath,
       '-e',
-      `import { writeFileSync } from 'node:fs'; import { executionLock } from ${JSON.stringify(join(import.meta.dir, '../../packages/workflows/src/execution-lifecycle.ts'))}; const lease = executionLock(process.env.LOCK_PATH!); if (!lease.ok) throw new Error('lock unavailable'); writeFileSync(process.env.LOCK_MARKER!, 'held'); Bun.sleepSync(Number(process.env.LOCK_MS)); lease.release();`,
+      `import { writeFileSync } from 'node:fs'; import { executionLock } from ${JSON.stringify(join(import.meta.dir, '@archon/workflows/execution-lifecycle'))}; const lease = executionLock(process.env.LOCK_PATH!); if (!lease.ok) throw new Error('lock unavailable'); writeFileSync(process.env.LOCK_MARKER!, 'held'); Bun.sleepSync(Number(process.env.LOCK_MS)); lease.release();`,
     ],
     {
       env: {

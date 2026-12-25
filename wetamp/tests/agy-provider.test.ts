@@ -11,7 +11,7 @@ import {
 import { dirname, join } from 'node:path';
 import { getRegistration } from '@archon/providers';
 import { executePolicy } from '@archon/workflows/policy-dispatch';
-import { providerChunkSchema } from '../../packages/provider-contract/src';
+import { providerChunkSchema } from '@archon/provider-contract';
 import { agyArgs, agyLaunch, createAgyProvider } from '../src/agy-provider';
 import { readAgyHealth, readClaudeHealth } from '../src/claude-health';
 import { loadTiers, snapshotPolicy } from '../src/config';

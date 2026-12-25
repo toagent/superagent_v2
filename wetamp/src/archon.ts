@@ -1,6 +1,9 @@
 import { inspectProcess } from './launcher';
 // Archon CLI 调用与崩溃恢复。全部经 wetamp/bin/archon，状态只在 $ARCHON_HOME。
-import { Database } from 'bun:sqlite';
+import {
+  openSqliteLeaseDatabase,
+  type SqliteLeaseDatabase,
+} from '@archon/core/workflows/sqlite-lease-store';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +11,7 @@ import { archonMutation, coord } from './coord';
 import { WETAMP, home } from './config';
 import type { Ledger } from './cli';
 import { executionOwnership, recoveryAdmissionAction, unknownEffects } from './recovery';
-import type { RunWaitResult } from '../../packages/core/src/services/run-attention-watch';
+import type { RunWaitResult } from '@archon/core/services/run-attention-watch';
 
 export interface Exec {
   code: number;
@@ -143,7 +146,7 @@ export function archonJson(args: string[], cwd?: string, intent?: LaunchIntent):
 export function runRevision(id: string): string | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const row = db
       .query(
@@ -163,7 +166,7 @@ export function reportRunRevisions(ids?: string[]): Map<string, string> | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
   if (ids?.length === 0) return new Map();
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query(
@@ -186,7 +189,7 @@ export function reportRunRevisions(ids?: string[]): Map<string, string> | null {
 export function runStatuses(): Map<string, RunView['status']> | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     // prettier-ignore
     const rows = db.query<{ id: string; status: RunView['status'] }, []>('SELECT id, status FROM remote_agent_workflow_runs').all();
@@ -202,7 +205,7 @@ export function runAdoptionStates(): Map<
 > | null {
   const path = join(home().archon, 'archon.db');
   if (process.env.DATABASE_URL || !existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query<
@@ -222,7 +225,7 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
   if (process.env.DATABASE_URL || process.env.SA_ARCHON_BIN || !existsSync(path)) return null;
   const requested = [...new Set(ids)];
   if (requested.length === 0) return new Map();
-  const db = new Database(path, { readonly: true });
+  const db = openSqliteLeaseDatabase(home().archon);
   try {
     const rows = db
       .query<RunView, string[]>(
@@ -239,8 +242,8 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
 /** Report snapshot: read-only SQLite, complete histories of runs selected by started_at.
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
-export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: import("bun:sqlite").Database }) {
-  const db = opts?.state ?? new Database(join(home().archon, 'archon.db'), { readonly: true });
+export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: SqliteLeaseDatabase }) {
+  const db = opts?.state ?? openSqliteLeaseDatabase(home().archon);
   const prefix = opts?.state ? 'engine.' : '';
   if(opts?.state) {
     const path=join(home().archon,'archon.db');
@@ -250,23 +253,23 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
   const start = since || '0001-01-01';
   try {
     return db.transaction(() => {
-      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('../../packages/workflows/src/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
+      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
         `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE started_at < ? AND (started_at >= ? ${opts?.history ? "OR status='paused'" : ''})`
       ).all(until, start);
       const archive = db.query(`SELECT 1 FROM ${prefix}sqlite_master WHERE type='table' AND name='workflow_events_archive'`).get();
       const windowEvents = (table:string) => `SELECT e.*,e.rowid AS source_order FROM ${prefix}remote_agent_workflow_runs r CROSS JOIN ${prefix}${table} e
          ON r.id = e.workflow_run_id WHERE r.started_at >= $since AND r.started_at < $until
          AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
-      const rows = db.query<Omit<import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string;source_order:number }, [{$since:string;$until:string}]>(
+      const rows = db.query<Omit<import('@archon/workflows/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string;source_order:number }, [{$since:string;$until:string}]>(
         `${windowEvents('remote_agent_workflow_events')}
          ${archive ? 'UNION ALL '+windowEvents('workflow_events_archive') : ''}
          ORDER BY workflow_run_id, event_order, created_at, source_order`
       ).all({$since:start,$until:until});
-      const by = new Map<string, import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow[]>();
+      const by = new Map<string, import('@archon/workflows/schemas/workflow-event').WorkflowEventRow[]>();
       for (const row of rows) {
         const events = by.get(row.workflow_run_id) ?? [];
         if (!by.has(row.workflow_run_id)) by.set(row.workflow_run_id, events);
-        events.push({ ...row, data: JSON.parse(row.data) as import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow['data'] });
+        events.push({ ...row, data: JSON.parse(row.data) as import('@archon/workflows/schemas/workflow-event').WorkflowEventRow['data'] });
       }
       return new Map(runs.map(row => [row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: by.get(row.id) ?? [] }]));
     })();
@@ -428,15 +431,15 @@ export async function getRunsAsync(
   opts.signal?.throwIfAborted();
   const [{ pool }, { normalizeWorkflowRun }, { listEventsForRuns }, projection] = await Promise.all(
     [
-      import('../../packages/core/src/db/connection'),
-      import('../../packages/core/src/db/workflow-run-normalization'),
-      import('../../packages/core/src/db/workflow-events'),
-      import('../../packages/cli/src/commands/workflow'),
+      import('@archon/core/db/connection'),
+      import('@archon/core/db/workflow-run-normalization'),
+      import('@archon/core/db/workflow-events'),
+      import('@archon/cli/commands/workflow'),
     ]
   );
   const placeholders = requested.map((_, index) => `$${String(index + 1)}`);
   const result = await pool.query<
-    import('../../packages/core/src/db/workflow-run-normalization').WorkflowRunRow
+    import('@archon/core/db/workflow-run-normalization').WorkflowRunRow
   >(
     `SELECT *, CAST(origin AS TEXT) AS origin FROM remote_agent_workflow_runs WHERE id IN (${placeholders.join(',')})`,
     requested
@@ -468,7 +471,7 @@ export function reusedOwnerPid(run: RunView): boolean {
 
 /** Reuse Archon's exact-run owner endpoint before changing lifecycle state. */
 function liveOwnerAnswering(id: string): boolean | undefined {
-  const source = join(WETAMP, '..', 'packages/core/src/services/run-live-owner.ts');
+  const source = '@archon/core/services/run-live-owner';
   const p = Bun.spawnSync(
     [
       process.execPath,
@@ -493,7 +496,7 @@ import {
   type Admission,
   executionLock as lock,
 } from '@archon/workflows/execution-lifecycle';
-import { claimInterruptedExecution } from '../../packages/core/src/workflows/execution-lifecycle';
+import { claimInterruptedExecution } from '@archon/core/workflows/execution-lifecycle';
 export { lock };
 /** The engine owns launch reservations; the adapter supplies a read-only registry count. */
 export function admitRun(): Admission {
@@ -503,7 +506,7 @@ export function admitRun(): Admission {
     countActive: () => {
       const path = join(home().archon, 'archon.db');
       if (!existsSync(path)) return 0;
-      const db = new Database(path, { readonly: true });
+      const db = openSqliteLeaseDatabase(home().archon);
       try {
         return (
           db
