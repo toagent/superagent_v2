@@ -9,9 +9,17 @@ import type {
   ResultChunk,
   SendQueryOptions,
 } from '../../packages/providers/src/types';
-import { codexDescriptor } from '@archon/providers';
+import {
+  clearRegistry,
+  codexDescriptor,
+  getRegisteredProviders,
+  getRegistration,
+  registerProvider,
+} from '@archon/providers';
+import { registerBuiltinProviders } from '@archon/providers/in-process';
 import {
   executePolicy,
+  installPolicyExecutor,
   MODEL_FAILURE_COOLDOWN_MS,
   wrapPolicyProvider,
 } from '../src/policy-executor';
@@ -859,6 +867,72 @@ test('frozen auto coder chain dispatches once per eligible model and excludes th
         expect(calls.at(-1)).toBe('claude-sonnet-5');
       }
     });
+  }
+});
+
+test('wrapped hot dispatch stops before native failover, then sends full context without the old session', async () => {
+  const s = runtimeFixture();
+  s.tiers.routing.coder.models = [pool[0].model, pool[2].model];
+  writeFileSync(
+    join(s.root, 'model-routing.json'),
+    JSON.stringify({ coder: s.tiers.routing.coder })
+  );
+  const fallback: { prompt: string; resume?: string; fork?: boolean }[] = [];
+  const registrations = getRegisteredProviders().map(entry => ({ ...entry }));
+  registerBuiltinProviders();
+  const claude = getRegistration('claude');
+  const nativeClaude = claude.factory;
+  let active = true;
+  claude.factory = () =>
+    active
+      ? {
+          ...fake(() => success),
+          async *sendQuery(prompt, _cwd, resume, options) {
+            fallback.push({ prompt, resume, fork: options?.forkSession });
+            yield { ...success, sessionId: 'claude-session' };
+            yield { type: 'settled' };
+          },
+        }
+      : nativeClaude();
+  try {
+    installPolicyExecutor();
+    const provider = wrapPolicyProvider(
+      fake((_options, resume) => ({
+        type: 'result',
+        isError: true,
+        failure: { class: 'transient', evidence: resume ?? 'cold' },
+      })),
+      'codex'
+    );
+    const options = { model: pool[0].model, env: { SA_POLICY_PATH: s.policyPath } };
+    await inRuntime(s.root, async () => {
+      writeFileSync(
+        s.policyPath,
+        JSON.stringify(snapshotPolicy(loadModelRouting('auto', s.tiers).tiers))
+      );
+      const hot = await collect(
+        provider.sendQuery('delta', s.root, 'old-session', {
+          ...options,
+          forkSession: true,
+          nodeConfig: { nodeId: 'repair-core', requiresExactSession: true },
+        })
+      );
+      expect(hot.at(-2)).toMatchObject({ resumed: false, failure: { evidence: 'old-session' } });
+      expect(fallback).toEqual([]);
+      const cold = await collect(
+        provider.sendQuery('full context', s.root, undefined, {
+          ...options,
+          nodeConfig: { nodeId: 'repair-core' },
+        })
+      );
+      expect(cold.at(-2)).toMatchObject({ type: 'result', text: 'done' });
+      expect(fallback).toEqual([{ prompt: 'full context', resume: undefined, fork: undefined }]);
+      expect(cold.at(-2)).not.toHaveProperty('sessionId');
+    });
+  } finally {
+    active = false;
+    clearRegistry();
+    for (const registration of registrations) registerProvider(registration);
   }
 });
 

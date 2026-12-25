@@ -9,7 +9,7 @@ import {
   roleContext,
   type RoleContext,
 } from '../templates/.archon/scripts/sa-context';
-import { gitRepo, tmp } from './helpers';
+import { gitRepo, sh, tmp } from './helpers';
 
 test('read_hint maps primary checkout paths and reports missing worktree files', () => {
   const gen = tmp(),
@@ -76,4 +76,33 @@ test('context pack drops repeated scoped headers and preserves distinct slices a
   expect(pack.match(/### \[BE\]/g)).toHaveLength(1);
   for (const body of ['FIRST', 'SECOND', 'THIRD']) expect(pack).toContain(body);
   expect(pack).toContain('## 任务书 api\nSECOND');
+});
+
+test('settled package keeps the original context when its attempt is unchanged', () => {
+  const gen = tmp(),
+    repo = gitRepo(tmp()),
+    artifacts = tmp();
+  const counter = join(gen, 'counter');
+  const pointer = join(artifacts, 'code-core.context.json');
+  const pack = join(artifacts, 'contexts/code-core.md');
+  mkdirSync(join(artifacts, 'contexts'));
+  writeFileSync(counter, '1');
+  writeFileSync(pointer, '{"attempt":"1","path":"original-context.json"}');
+  writeFileSync(pack, 'original pack');
+  writeFileSync(join(artifacts, 'settle-core.json'), '{"ok":true}');
+  sh('git commit --allow-empty -qm advance', repo);
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      join(import.meta.dir, '../templates/.archon/scripts/sa-context.ts'),
+      counter,
+      gen,
+      'core',
+    ],
+    { cwd: repo, env: { ...process.env, ARTIFACTS_DIR: artifacts } }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({ context_pack_path: pack });
+  expect(readFileSync(pointer, 'utf8')).toBe('{"attempt":"1","path":"original-context.json"}');
+  expect(readFileSync(pack, 'utf8')).toBe('original pack');
 });

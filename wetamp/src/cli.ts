@@ -2078,8 +2078,12 @@ const retry = (
   newInput = false
 ): RecoverResult => {
   const node = c.node ?? '';
-  if (c.state === 'held:scope')
-    return newInput ? retryGate(l, node, prepare, onEffect, run) : recoverRun(l, prepare, onEffect);
+  if (c.state === 'held:scope') {
+    const needsNewOutput = run && nodeReason(l, run, c) === 'coder_needs';
+    return newInput || needsNewOutput
+      ? retryGate(l, node, prepare, onEffect, run)
+      : recoverRun(l, prepare, onEffect);
+  }
   const interruptedCheck =
     run &&
     /^(verify|settle|gate)-/.test(node) &&
@@ -2150,10 +2154,8 @@ function recordDiffApproval(l: Ledger, run: RunView, node: string): () => void {
 function recordScopeApproval(l: Ledger, run: RunView, node: string): () => void {
   const out = evidenceJson(l, artifactsOf(run), `${node}.json`) as { diff_hash?: unknown; out_of_scope?: unknown; scope_package?: unknown; scope_blobs?: unknown } | undefined;
   const files = Array.isArray(out?.out_of_scope) ? out.out_of_scope.filter((path): path is string => typeof path === 'string').sort() : [];
-  if (!files.length && typeof out?.scope_package !== 'string') {
-    if (decisionOf(out)?.reason === 'coder_needs') return () => undefined;
-    throw new Error('scope approval evidence missing files or package');
-  }
+  if (!files.length && decisionOf(out)?.reason === 'coder_needs')
+    throw new Error('没有可审批的越界文件，请执行 decide retry，可通过 --hint 补充范围说明');
   if (!files.length || typeof out?.scope_package !== 'string') throw new Error('scope approval evidence missing files or package');
   const blobs = out.scope_blobs && typeof out.scope_blobs === 'object' ? out.scope_blobs as Record<string, unknown> : undefined;
   const stable = blobs && files.every(file => typeof blobs[file] === 'string' && /^[0-9a-f]{40,64}$/.test(blobs[file]));

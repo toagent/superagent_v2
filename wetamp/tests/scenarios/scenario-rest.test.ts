@@ -10,13 +10,24 @@ import {
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { hostname } from 'node:os';
-import { gitRepo, sh, tmp, trackTestChild } from '../helpers';
+import { fixturePlan, gitRepo, sh, tmp, trackTestChild } from '../helpers';
 import { resetDatabase } from '../../../packages/core/src/db/connection';
 import { failWorkflowRun, getWorkflowRun } from '../../../packages/core/src/db/workflows';
-import { superviseTick, loadLedger, ledgerPath, main } from '../../src/cli';
+import {
+  artifactsOf,
+  classifyRun,
+  superviseTick,
+  loadLedger,
+  ledgerPath,
+  main,
+} from '../../src/cli';
+import { createWorkflowStore } from '../../../packages/core/src/workflows/store-adapter';
 import * as archonModule from '../../src/archon';
 import * as coordModule from '../../src/coord';
 import { integrationLockPath } from '../../src/integration';
+import { generate } from '../../src/generate';
+import type { Plan } from '../../src/plan';
+import { descriptor } from '../../../packages/provider-contract/src/fixtures/test-provider/main';
 import {
   expectOutcome,
   expectPublishedGate,
@@ -92,6 +103,299 @@ const waitFor = async (path: string): Promise<void> => {
   }
   throw new Error(`scenario marker timeout: ${path}`);
 };
+
+async function nativeGate(f: ScenarioFixture, accept: string, needsScope = false) {
+  const planFile = fixturePlan(f.root, f.target, plan => {
+    plan.base_ref = 'scenario-target';
+    plan.environment = [];
+    plan.packages = [
+      {
+        id: 'p',
+        title: 'Scope',
+        goal: 'Write scenario.txt',
+        scope: { write: ['scenario.txt'] },
+        accept: [{ cmd: accept, timeout_s: 5 }],
+        risk: 'G1',
+        size: 'S',
+      },
+    ];
+  });
+  const plan = JSON.parse(readFileSync(planFile, 'utf8')) as Plan;
+  const id = '5ce0-0003';
+  const branch = `sa/${id}`;
+  const delivery = { checkout: f.target, branch: 'scenario-target', head: f.initial };
+  const scope = coordModule.runScope({ run_id: id, repo: f.target });
+  const who = coordModule.caller();
+  coordModule.coord().claim(coordModule.repoScope(f.target), who);
+  const controller = coordModule.coord().claim(scope, who).controller;
+  const engine = spyOn(coordModule, 'cleanEngine').mockReturnValue(f.initial);
+  const gen = (() => {
+    try {
+      return generate(plan, id, true, undefined, undefined, delivery);
+    } finally {
+      engine.mockRestore();
+    }
+  })();
+  const yaml = join(gen.dir, '.archon/workflows', gen.workflow, `${gen.workflow}.yaml`);
+  const workflow = Bun.YAML.parse(readFileSync(yaml, 'utf8')) as {
+    nodes: { id: string; bash?: string; retry?: { max_attempts: number; delay_ms: number } }[];
+  };
+  const envRetry = workflow.nodes.find(node => node.id === 'environment')?.retry;
+  if (envRetry) Object.assign(envRetry, { max_attempts: 1, delay_ms: 1000 });
+  if (needsScope) {
+    const code = workflow.nodes.find(node => node.id === 'code-p')!;
+    const blocked = {
+      status: 'blocked',
+      error_class: 'scope_violation',
+      changed_files: [],
+      quick_checks: [],
+      notes: 'scope fixture',
+      blockers: [],
+      unverified: [],
+      deviations: [],
+      needs: [{ cap: 'scope_decision', why: 'fixture conflict', minimal_ask: 'retry' }],
+    };
+    code.bash = `if test -f '${join(gen.dir, 'attempts/.packages/p')}'; then
+${code.bash}
+else
+echo '${JSON.stringify(blocked)}'
+fi`;
+  }
+  writeFileSync(yaml, Bun.YAML.stringify(workflow));
+  const launch = coordModule
+    .coord()
+    .mutate(scope, who, () =>
+      archonModule.archon(
+        [
+          'workflow',
+          'run',
+          gen.workflow,
+          '--workflow-source',
+          gen.dir,
+          '--cwd',
+          f.target,
+          '--branch',
+          branch,
+          '--config',
+          gen.config,
+          '--detach',
+          '--json',
+        ],
+        f.target
+      )
+    );
+  expect(launch.code, launch.err || launch.out).toBe(0);
+  const ack = archonModule.lastJson(launch.out);
+  const runId = String(ack?.runId);
+  mkdirSync(join(f.home, 'runs'), { recursive: true });
+  writeFileSync(
+    ledgerPath(id),
+    JSON.stringify({
+      run_id: id,
+      archon_run_id: runId,
+      repo: f.target,
+      branch,
+      plan: planFile,
+      gen_dir: gen.dir,
+      workflow: gen.workflow,
+      workflow_hash: gen.engine_hash,
+      delivery,
+      controller,
+    })
+  );
+  const status = async (expected: string) => {
+    for (const end = Date.now() + 45_000; Date.now() < end; ) {
+      const run = await getWorkflowRun(loadLedger(id).archon_run_id);
+      if (run?.status === expected) return run;
+      if (run?.status === 'failed' && expected !== 'failed') {
+        const log = String(ack?.logPath);
+        const detail = existsSync(log) ? readFileSync(log, 'utf8').slice(-1600) : log;
+        throw new Error(`Unexpected native run failure: ${runId} ${detail}`);
+      }
+      await Bun.sleep(100);
+    }
+    throw new Error(`Native run did not reach ${expected}: ${runId}`);
+  };
+  return { id, runId, gen, status };
+}
+
+test('scope_decision without files refuses approval and retries coding on the same native run', async () => {
+  const f = fixture('S3');
+  try {
+    const run = await nativeGate(f, 'test -f scenario.txt', true);
+    await run.status('paused');
+    const paused = archonModule.getRun(run.runId, f.target);
+    expect(paused).toMatchObject({ metadata: { wait: { nodeId: 'verify-p' } } });
+    const evidence = JSON.parse(readFileSync(join(artifactsOf(paused), 'verify-p.json'), 'utf8'));
+    expect(evidence).toMatchObject({ disposition: 'suspend', decision: { reason: 'coder_needs' } });
+    expect(evidence.out_of_scope).toEqual([]);
+    expect(() => main(['decide', run.id, 'approve'])).toThrow('没有可审批的越界文件');
+    expect((await getWorkflowRun(run.runId))?.status).toBe('paused');
+    expect(main(['decide', run.id, 'retry'])).toBe(0);
+    expect((await run.status('completed')).id).toBe(run.runId);
+    expect(readFileSync(join(run.gen.dir, 'attempts/.packages/p'), 'utf8')).toBe('1');
+    const events = await createWorkflowStore().listWorkflowEvents(run.runId);
+    expect(
+      events.filter(e => e.event_type === 'node_completed' && e.step_name === 'code-p')
+    ).toHaveLength(2);
+  } finally {
+    restore(f);
+  }
+}, 90_000);
+
+test('native environment precheck holds before provider use and retries the frozen workflow', async () => {
+  const f = fixture('S3');
+  try {
+    const executable = join(f.root, 'check-fixture');
+    const run = await nativeGate(f, executable);
+    await run.status('failed');
+    const view = archonModule.getRun(run.runId, f.target);
+    expect(classifyRun(loadLedger(run.id), view)).toMatchObject({
+      state: 'held:environment',
+      node: 'environment',
+    });
+    const evidence = JSON.parse(readFileSync(join(artifactsOf(view), 'environment.json'), 'utf8'));
+    expect(evidence).toMatchObject({ ok: false, failed: ['env-precheck'] });
+    expect(evidence.precheck.failures[0].evidence).toContain(`missing executable ${executable}`);
+    const store = createWorkflowStore();
+    expect(await store.listWorkflowRunNodeSessions(run.runId)).toEqual([]);
+    const events = await store.listWorkflowEvents(run.runId);
+    expect(
+      events.some(
+        e =>
+          e.event_type === 'provider_event' ||
+          (e.event_type === 'node_started' && e.step_name === 'code-p')
+      )
+    ).toBeFalse();
+    expect((await store.getDagResumeSnapshot(run.runId)).tokens).toBeUndefined();
+    writeFileSync(executable, '#!/bin/sh\ntest -f scenario.txt\n', { mode: 0o700 });
+    expect(main(['decide', run.id, 'retry'])).toBe(0);
+    await run.status('completed');
+    expect(loadLedger(run.id)).toMatchObject({
+      gen_dir: run.gen.dir,
+      adoptions: [{ from: run.runId, reason: 'zero_completed' }],
+    });
+  } finally {
+    restore(f);
+  }
+}, 90_000);
+
+test('DAG selects the repair session and supplies full context when a fork is unavailable or fails', async () => {
+  const f = fixture('S3');
+  const pack = join(f.root, 'context.md');
+  const calls: Record<string, { prompt: string; session?: string }[]> = {};
+  const cases = {
+    missing: 'no available provider session',
+    blank: 'no available provider session',
+    provider: 'does not match resolved provider',
+    model: 'different requested model',
+    fork: 'does not support immutable session forks',
+    failed: 'resume_failed_fresh_retry',
+  };
+  try {
+    writeFileSync(pack, 'full context');
+    writeFileSync(`${pack}.resume.md`, 'resume delta');
+    const result = await runInProcess(f, undefined, undefined, (nodes, deps, dir) => {
+      const alternate = 'test-no-fork',
+        primary = descriptor.id;
+      const providers = deps.providers;
+      deps.providers = {
+        ...providers,
+        get: id =>
+          id === alternate ? { ...providers.get(primary)!, id: alternate } : providers.get(id),
+      };
+      const get = deps.getAgentProvider;
+      deps.getAgentProvider = provider => ({
+        ...get(provider),
+        getType: () => provider,
+        getCapabilities: () => ({ ...descriptor.capabilities, sessionFork: provider === primary }),
+        async *sendQuery(prompt, _cwd, session, options) {
+          const id = options!.nodeConfig!.nodeId!;
+          (calls[id] ??= []).push({ prompt: prompt.trim(), session });
+          yield {
+            type: 'result',
+            text: 'ok',
+            sessionId: id === 'code-missing' ? undefined : id === 'code-blank' ? ' ' : id,
+            ...(session ? { resumed: id !== 'fix-failed' } : {}),
+          };
+          yield { type: 'settled' };
+        },
+      });
+      writeFileSync(
+        join(dir, '.archon/commands/resume-fixture.md'),
+        '$$INPUTS.context_node.output.context_pack_path\n'
+      );
+      const source = (id: string, provider = primary, model = 'default-model') => ({
+        id,
+        prompt: id,
+        context: 'fresh',
+        provider,
+        model,
+      });
+      const fix = (id: string, from: string, provider = primary, preferred?: string) => ({
+        id,
+        command: 'resume-fixture',
+        provider,
+        model: 'default-model',
+        context: { resume: from },
+        depends_on: ['pack', from, ...(preferred ? [preferred] : [])],
+        retry: { max_attempts: 1, delay_ms: 1000 },
+        with: {
+          resume_context: '1',
+          context_node: 'pack',
+          ...(preferred ? { resume_preferred: preferred } : {}),
+        },
+      });
+      nodes.splice(
+        0,
+        nodes.length,
+        {
+          id: 'pack',
+          bash: `echo '${JSON.stringify({ context_pack_path: pack })}'`,
+          output_format: {
+            type: 'object',
+            properties: { context_pack_path: { type: 'string' } },
+            required: ['context_pack_path'],
+          },
+        },
+        source('code-p'),
+        source('repair-p'),
+        fix('fix-m1-r2', 'code-p', primary, 'repair-p')
+      );
+      for (const kind of Object.keys(cases)) {
+        const id = `code-${kind}`;
+        nodes.push(
+          source(
+            id,
+            kind === 'provider' || kind === 'fork' ? alternate : primary,
+            kind === 'model' ? 'other-model' : 'default-model'
+          )
+        );
+        nodes.push(fix(`fix-${kind}`, id, kind === 'fork' ? alternate : primary));
+      }
+    });
+    expect(result.terminal.completed).toEqual([result.runId]);
+    expect(calls['fix-m1-r2']).toEqual([{ prompt: `${pack}.resume.md`, session: 'repair-p' }]);
+    for (const [kind, reason] of Object.entries(cases)) {
+      expect(calls[`fix-${kind}`]).toEqual([
+        ...(kind === 'failed' ? [{ prompt: `${pack}.resume.md`, session: 'code-failed' }] : []),
+        { prompt: pack, session: undefined },
+      ]);
+      expect(result.events).toContainEqual(
+        expect.objectContaining({
+          event_type: 'node_session_not_continued',
+          step_name: `fix-${kind}`,
+          data: expect.objectContaining({
+            source_node_id: `code-${kind}`,
+            reason: expect.stringContaining(reason),
+          }),
+        })
+      );
+    }
+  } finally {
+    restore(f);
+  }
+}, 90_000);
 
 const interruptedScenario = async (
   id: 'S10' | 'S14a' | 'S14b' | 'S14c',

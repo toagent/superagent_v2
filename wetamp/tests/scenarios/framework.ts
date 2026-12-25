@@ -451,7 +451,8 @@ const platform: IWorkflowPlatform = {
 export async function runInProcess(
   f: ScenarioFixture,
   continuation?: GeneratedContinuation,
-  stopAfter?: string
+  stopAfter?: string,
+  configure?: (nodes: Record<string, unknown>[], deps: WorkflowDeps, genDir: string) => void
 ) {
   const id = continuation?.runId ?? f.runId ?? `5ce0-${f.spec.id.slice(1).padStart(4, '0')}`;
   const store = createWorkflowStore();
@@ -637,6 +638,7 @@ export async function runInProcess(
     }
   };
   routeAi(raw.nodes);
+  configure?.(raw.nodes, d.value, generated.dir);
   if (stopAfter !== undefined) {
     const integration = raw.nodes.find(node => node.id === 'integrate-m1');
     const group = integration?.loop_group as Record<string, unknown> | undefined;

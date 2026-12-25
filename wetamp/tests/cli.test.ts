@@ -4276,7 +4276,7 @@ describe('explicit continuation (supervise-tick, archon stub)', () => {
       expect(out.delivery[0].decision).toMatchObject({ reason: 'coder_needs', blockers, needs });
     }
   });
-  test('later scope needs outrank an earlier failure and retry the check without a new coding attempt', () => {
+  test('later scope needs outrank an earlier failure and retry the package', () => {
     const blockers = ['scope conflict'];
     const needs = [{ cap: 'scope_decision', why: 'conflict', minimal_ask: 'choose scope' }];
     const result = gate('coder_needs');
@@ -4306,7 +4306,7 @@ describe('explicit continuation (supervise-tick, archon stub)', () => {
     writeFileSync(ledgerPath('sa1'), JSON.stringify(s.ledger));
     expect(captured(() => main(['brief', 'sa1'])).out).toContain('superagent decide sa1 retry');
     expect(captured(() => main(['decide', 'sa1', 'retry'])).code).toBe(0);
-    expect(existsSync(join(s.root, 'gen/attempts/.packages/core'))).toBe(false);
+    expect(readFileSync(join(s.root, 'gen/attempts/.packages/core'), 'utf8')).toBe('1');
     expect(existsSync(join(s.root, 'gen/attempts/m1'))).toBe(false);
   });
   test('scope retry with a hint re-enters the package gate instead of reusing the held node', () => {
