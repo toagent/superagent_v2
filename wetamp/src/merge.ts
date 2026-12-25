@@ -21,6 +21,7 @@ import {
   type DeliveryTarget,
 } from './integration';
 import { readJson, type Ledger } from './ledger';
+import { mergirafMergeConfig } from './mergiraf';
 import type { PublishReceipt } from './contract';
 import type { Plan } from './plan';
 import { scanText } from './secrets/scan';
@@ -418,7 +419,7 @@ export async function mergeTask(path: string, options: Options, d: Dependencies)
       if (alreadyIncluded) return output(0, { status: 'noop', ...summary });
 
       const composed = candidate(X, worktree => {
-        const merged = git(worktree, ['merge', '--no-ff', '--no-commit', T0]);
+        const merged = git(worktree, [...mergirafMergeConfig(), 'merge', '--no-ff', '--no-commit', T0]);
         if (merged.exitCode !== 0) {
           const files = checked(worktree, 'diff', '--name-only', '--diff-filter=U', '-z').split('\0').filter(Boolean);
           if (files.length) {
