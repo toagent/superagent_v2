@@ -8,6 +8,7 @@ import {
   executionNode,
   executionRoute,
   executionTable,
+  nodePackages,
   readExecution,
 } from '../src/execution';
 import { effortFor, loadTiers } from '../src/config';
@@ -155,4 +156,25 @@ test('reviewer failover pool excludes authors and preserves write-capable profil
     chunks.push(chunk);
   expect(called).toEqual(['gpt-6.1-sol', 'claude-sonnet-5']);
   expect(chunks.at(-2)).toMatchObject({ text: 'reviewed' });
+});
+
+test('dynamic loop node ids map with round to execution contracts and package scopes', () => {
+  expect(executionContract('review-m1', 1)).toBe('review-m1-r1');
+  expect(executionContract('fix-m1', 2)).toBe('fix-m1-r2');
+  expect(executionContract('review-resync-m1', 1)).toBe('review-m1-r1');
+  expect(executionContract('fix-resync-m1', 3)).toBe('fix-m1-r3');
+  expect(executionContract('review-loop-m1.review-m1', 2)).toBe('review-m1-r2');
+  expect(executionContract('integrate-m1.resync-review-m1.fix-resync-m1', 2)).toBe('fix-m1-r2');
+  expect(executionContract('review-m1-r1', 3)).toBe('review-m1-r1');
+  expect(executionContract('review-m1', 0)).toBe('review-m1');
+  expect(executionContract('review-loop-m1', 1)).toBe('review-loop-m1');
+  expect(executionContract('code-resync-m1', 2)).toBe('code-resync-m1');
+  const scopes = nodePackages(plan);
+  expect(scopes.get('fix-m1')).toEqual(scopes.get('fix-m1-r2'));
+  expect(scopes.get('fix-resync-m1')).toEqual(scopes.get('fix-m1-r2'));
+  const table = executionTable(plan, tiers);
+  expect(table['review-m1']).toEqual(table['review-m1-r1']);
+  expect(table['review-resync-m1']).toEqual(table['review-m1-r1']);
+  expect(table['fix-m1']).toEqual(table['fix-m1-r2']);
+  expect(table['fix-resync-m1']).toEqual(table['fix-m1-r2']);
 });

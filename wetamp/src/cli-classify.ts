@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { workflowEventRowSchema } from '../../packages/workflows/src/schemas/workflow-event';
-import { providerEventEnvelopeSchema } from '../../packages/workflows/src/schemas/provider-event';
+import { workflowEventRowSchema } from '@archon/workflows/schemas/workflow-event';
+import { providerEventEnvelopeSchema } from '@archon/workflows/schemas/provider-event';
 import {
   type DeliveryDecision,
   type decide as decideGate,
@@ -228,6 +228,19 @@ export const evidenceGates = (l: Ledger, art: string): string[] => {
   const path = confined(l, art);
   return path ? gatesOf(path).filter(f => confined(l, join(path, f))) : [];
 };
+/** Resolve runtime `<loopGroup>.<node>` to its latest round artifact tag when dynamic. */
+// prettier-ignore
+export function nodeEvidenceTag(l: Ledger, art: string, node: string): string {
+  const local = authoredNodeId(node);
+  if (!local || /-r(?:\d+|resync\d+)$/.test(local)) return local;
+  const resync = /^(?:gate-resync|resync-review)-(.+)$/.exec(local)?.[1], gate = /^(?:gate|review-loop)-(.+)$/.exec(local)?.[1], diff = /^(diff(?:-resync)?-.+)$/.exec(local)?.[1];
+  const prefix = resync ? `gate-${resync}-rresync` : gate ? `gate-${gate}-r` : diff ? `${diff}-r` : '';
+  if (!prefix) return local;
+  try {
+    const path = confined(l, art);
+    return (path ? readdirSync(path).filter(f => f.startsWith(prefix) && /^\d+\.json$/.test(f.slice(prefix.length))).sort((a, b) => Number(a.slice(prefix.length, -5)) - Number(b.slice(prefix.length, -5))).at(-1)?.slice(0, -5) : undefined) ?? local;
+  } catch { return local; }
+}
 /** Old artifacts have unknown delivery coverage; never reconstruct a decision from self-report. */
 export const decisionOf = (value: unknown): DeliveryDecision | undefined => {
   const d = (value as { decision?: DeliveryDecision } | null)?.decision;
@@ -404,7 +417,7 @@ export function targetCheckoutAction(l: Ledger, delivery: DeliveryTarget): strin
 export const coderBudgetExceeded = (run: RunView, c: Classified): boolean => {
   const lifecycle = run.nodes?.find(n => n.nodeId === c.node)?.execution?.lifecycle;
   return (
-    /^(code|fix|repair)-/.test(c.node ?? '') &&
+    /^(code|fix|repair)-/.test(authoredNodeId(c.node ?? '')) &&
     lifecycle?.status === 'failed' &&
     lifecycle.providerFailure?.class === 'budget_exceeded'
   );
@@ -412,12 +425,14 @@ export const coderBudgetExceeded = (run: RunView, c: Classified): boolean => {
 
 export const nodeReason = (l: Ledger, run: RunView, c: Classified): string => {
   if (coderBudgetExceeded(run, c)) return 'coder_budget';
-  const out = evidenceJson(l, artifactsOf(run), `${c.node ?? ''}.json`) as {
+  const authored = authoredNodeId(c.node ?? '');
+  const tag = c.node ? nodeEvidenceTag(l, artifactsOf(run), c.node) : '';
+  const out = evidenceJson(l, artifactsOf(run), `${tag}.json`) as {
     reason?: unknown;
   } | null;
   return (
     decisionOf(out)?.reason ??
-    (/^(verify|settle|gate)-/.test(c.node ?? '')
+    (/^(verify|settle|gate|review-loop|resync-review)-/.test(authored)
       ? ''
       : typeof out?.reason === 'string'
         ? out.reason
@@ -443,7 +458,7 @@ export function holdOf(l: Ledger, run: RunView, c: Classified): Hold | undefined
             ? run.metadata?.approval
               ? 'approval'
               : 'paused'
-            : c.state === 'failed' && /^(code|fix|repair)-/.test(c.node ?? '')
+            : c.state === 'failed' && /^(code|fix|repair)-/.test(authoredNodeId(c.node ?? ''))
               ? 'coder'
               : undefined;
   return h && pastDeadline(l) ? 'deadline' : h;
@@ -479,6 +494,7 @@ export function terminalProjection(l: Ledger, run: RunView, c: Classified) {
     evidence = [
       landReason && join(art, 'delivery.json'),
       ['target_dirty', 'target_checkout_changed', 'target_switched'].includes(reason) && c.node && join(art, `${authoredNodeId(c.node)}.json`),
+      c.node && join(art, `${nodeEvidenceTag(l, art, c.node)}.json`),
       c.node && join(art, `${c.node}.json`),
       run.transcript_path, l.log, l.transcript, art, ledgerPath(l.run_id),
     ].find((p): p is string => typeof p === 'string' && p !== '' && existsSync(p)) ??
@@ -578,10 +594,12 @@ export function summary(
     )} completed`,
     ...(c.node ? { node: c.node } : {}),
     ...(c.event ? { event: c.event } : {}),
-    ...(c.node?.startsWith('gate-')
+    ...(c.node && /^(?:gate|review-loop|resync-review)-/.test(authoredNodeId(c.node))
       ? {
           gate: {
-            decision: decisionOf(evidenceJson(l, art, `${c.node}.json`)) ?? 'unknown',
+            decision:
+              decisionOf(evidenceJson(l, art, `${nodeEvidenceTag(l, art, c.node)}.json`)) ??
+              'unknown',
           },
         }
       : {}),
@@ -682,7 +700,7 @@ export function classifyRun(l: Ledger, run: RunView): Classified {
       }
     }
     const controlNode = [c.node, ...failedNodes.map(node => node.nodeId)].find(node => {
-      const decision = decisionOf(evidenceJson(l, art, `${authoredNodeId(node)}.json`));
+      const decision = decisionOf(evidenceJson(l, art, `${nodeEvidenceTag(l, art, node)}.json`));
       return (
         decision?.kind === 'block' &&
         ['coder_partial', 'coder_needs', 'acceptance_adjudication', 'finding_stuck'].includes(
@@ -691,7 +709,9 @@ export function classifyRun(l: Ledger, run: RunView): Classified {
       );
     });
     if (controlNode) {
-      const decision = decisionOf(evidenceJson(l, art, `${authoredNodeId(controlNode)}.json`));
+      const decision = decisionOf(
+        evidenceJson(l, art, `${nodeEvidenceTag(l, art, controlNode)}.json`)
+      );
       const scope =
         decision?.reason === 'coder_needs' &&
         Boolean(decision.needs?.length) &&
@@ -709,11 +729,12 @@ export function classifyRun(l: Ledger, run: RunView): Classified {
         exit: EXIT.held,
       };
     }
-    const decision = decisionOf(evidenceJson(l, art, `${c.node}.json`));
-    if (/^(verify|diff|settle)-/.test(c.node) && decision?.reason === 'scope_approval')
+    const authoredNode = authoredNodeId(c.node);
+    const decision = decisionOf(evidenceJson(l, art, `${nodeEvidenceTag(l, art, c.node)}.json`));
+    if (/^(verify|diff|settle)-/.test(authoredNode) && decision?.reason === 'scope_approval')
       return { ...c, state: heldState('scope'), exit: EXIT.held };
     if (
-      /^(verify|settle|gate)-/.test(c.node) &&
+      /^(verify|settle|gate|review-loop|resync-review)-/.test(authoredNode) &&
       (!decision || decision.kind === 'advance' || decision.kind === 'debt')
     )
       return { ...c, state: heldState('engine_suspect'), exit: EXIT.held };
@@ -739,7 +760,9 @@ export function recoveryReviewCheckpoint(
   try {
     const readBound = (name: string, kind: 'gate' | 'diff') => {
       const path = confined(l, join(art, name)),
-        expected = outputHashes[name.replace('.json', '')];
+        expected =
+          outputHashes[name.replace('.json', '')] ??
+          (kind === 'gate' ? outputHashes[`review-loop-${match[1]}`] : undefined);
       if (!expected) return { reason: `${kind}_hash_missing` as const };
       if (!path) return { reason: `${kind}_hash_mismatch` as const };
       const bytes = readFileSync(path);
@@ -801,17 +824,38 @@ export const recoveryOutputHashes = (
     return Object.fromEntries(
       view.events.flatMap(event => {
         const row = event as { event_type?: unknown; step_name?: unknown; data?: unknown },
-          data = row.data as { structured_output?: unknown; node_output?: unknown } | null,
+          data = row.data as {
+            structured_output?: unknown;
+            node_output?: unknown;
+            invocation?: { loopPath?: { groupId?: string; iteration?: number }[] };
+          } | null,
           output =
             data?.structured_output ??
             (typeof data?.node_output === 'string' ? lastJson(data.node_output) : undefined);
         const hash = (output as { artifact_sha256?: unknown } | null)?.artifact_sha256;
-        return row.event_type === 'node_completed' &&
-          typeof row.step_name === 'string' &&
-          typeof hash === 'string' &&
-          /^[0-9a-f]{64}$/.test(hash)
-          ? [[row.step_name, hash]]
-          : [];
+        if (
+          row.event_type !== 'node_completed' ||
+          typeof row.step_name !== 'string' ||
+          typeof hash !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(hash)
+        )
+          return [];
+        // prettier-ignore
+        const entries: [string, string][] = [[row.step_name, hash]], authored = authoredNodeId(row.step_name), rawRound = data?.invocation?.loopPath?.at(-1)?.iteration ?? (output as { round?: unknown } | null)?.round;
+        if (
+          typeof rawRound === 'number' &&
+          Number.isInteger(rawRound) &&
+          rawRound >= 1 &&
+          !/-r(?:\d+|resync\d+)$/.test(authored)
+        ) {
+          const resyncGate = /^gate-resync-(.+)$/.exec(authored)?.[1],
+            loopGroup = /^review-loop-(.+)$/.exec(authored)?.[1];
+          if (resyncGate) entries.push([`gate-${resyncGate}-rresync${String(rawRound)}`, hash]);
+          else if (loopGroup) entries.push([`gate-${loopGroup}-r${String(rawRound)}`, hash]);
+          else if (/^(?:gate|diff(?:-resync)?)-/.test(authored))
+            entries.push([`${authored}-r${String(rawRound)}`, hash]);
+        }
+        return entries;
       })
     );
   } catch {

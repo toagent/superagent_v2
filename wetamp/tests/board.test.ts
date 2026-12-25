@@ -30,7 +30,8 @@ import {
 } from '../src/board/data';
 import { detailOf, detailLines, redact } from '../src/board/detail';
 import { BucketedFrame, Frame } from '../src/board/App';
-import { cockpit } from '../src/board/cockpit';
+import { cockpit, stageKind, stages } from '../src/board/cockpit';
+import { estimate } from '../src/board/eta';
 import * as cockpitModule from '../src/board/cockpit';
 import { boardInterval } from '../src/board/index';
 import { metricsOf } from '../src/ledger-metrics';
@@ -1457,4 +1458,19 @@ test('R1-1 loader and report retain unknown human needs and malformed asks, with
   broken.asks = asks;
   expect(broken.rows[0].humanDecision).toBeUndefined();
   expect(cockpit(broken).needs.map(n => n.id)).toEqual(['human']);
+});
+
+// prettier-ignore
+test('workflowRoles, rowOf, cockpit and eta handle loop_group nodes and loopPath rounds', () => {
+  const l = ledger('loop1', { status: 'running' }), dir = join(l.gen_dir, '.archon', 'workflows', l.workflow);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(l.gen_dir, 'plan.json'), JSON.stringify({ packages: [{ id: 'a', title: 'A', milestone: 'm1' }] }));
+  writeFileSync(join(dir, `${l.workflow}.yaml`), 'nodes: [{id: review-loop-m1, loop_group: {nodes: [{id: fix-m1, model: "@sa-coder"}, {id: review-m1, model: "@sa-reviewer"}, {id: gate-m1, script: sa-check}]}}, {id: integrate-m1, loop_group: {nodes: [{id: resync-review-m1, loop_group: {nodes: [{id: review-resync-m1, model: "@sa-reviewer"}]}}]}}]');
+  const roles = workflowRoles(l);
+  expect([roles?.get('review-loop-m1.review-m1'), roles?.get('review-loop-m1.fix-m1'), roles?.get('integrate-m1.resync-review-m1.review-resync-m1')]).toEqual(['reviewer', 'coder', 'reviewer']);
+  const run: RunView = { id: 'a-loop1', status: 'running', started_at: '2026-10-10T00:00:00.000Z', nodes: [{ nodeId: 'review-loop-m1.review-m1', state: 'running', startedAt: '2026-10-10T00:01:00.000Z', execution: { binding: {}, invocation: { id: 'inv-2', startedAt: '2026-10-10T00:01:00.000Z', loopPath: [{ groupId: 'review-loop-m1', iteration: 2 }] } } as NonNullable<RunView['nodes']>[number]['execution'] }] };
+  const row = rowOf(l, run, { now: Date.parse('2026-10-10T00:02:00.000Z'), roles });
+  expect({ role: row.nodes.currentRole, m: row.engine?.currentMilestone, r: row.engine?.round, stage: stages(row) }).toEqual({ role: 'reviewer', m: 'm1', r: 2, stage: '评审 r2' });
+  expect([stageKind('review-loop-m1'), stageKind('review-loop-m1.fix-m1'), stageKind('integrate-m1.publish-m1')]).toEqual(['review', 'fix', 'land']);
+  expect(estimate([{ nodeId: 'review-loop-m1.review-m1', state: 'running', startedAt: '2026-10-10T00:01:00.000Z' }], [10, 20, 30].map(seconds => ({ id: 'review-m1-r1', seconds })), 60, Date.parse('2026-10-10T00:01:10.000Z')).progress).toMatchObject({ pct: 50, basis: 'history' });
 });

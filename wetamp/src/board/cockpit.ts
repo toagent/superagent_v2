@@ -6,6 +6,7 @@ import { HOLD_POLICY } from '../cli';
 import { shortModel } from '../models';
 import { fmtTokens } from '../usage';
 import { messageClosed } from '../coord';
+import { authoredNodeId } from '../land';
 import { elapsedAt, fmtElapsed, type BoardRow, type Snapshot } from './data';
 
 /** Stable S3 reasons have exactly one display translation; unknown reasons remain evidence. */
@@ -64,7 +65,9 @@ export type StageKind =
   | 'land'
   | 'other';
 export const stageKind = (nodeId: string | null | undefined): StageKind => {
-  const kind = (nodeId ?? '').split('-')[0];
+  const local = authoredNodeId(nodeId ?? '');
+  if (local.startsWith('review-loop-') || local.startsWith('resync-review-')) return 'review';
+  const kind = local.split('-')[0];
   if (['integrate', 'publish', 'sync', 'resync', 'resolve'].includes(kind)) return 'land';
   return (
     [
@@ -89,7 +92,9 @@ export function stages(r: BoardRow): string {
   if (r.state === 'failed') return '失败';
   if (r.state === 'abandoned') return '放弃';
   const kind = stageKind(r.nodes.current);
-  const round = /-r(\d+)$/.exec(r.nodes.current ?? '')?.[1] ?? String(r.engine?.round ?? 1);
+  const round =
+    /-r(\d+)$/.exec(authoredNodeId(r.nodes.current ?? ''))?.[1] ??
+    String(Math.max(1, r.engine?.round ?? 1));
   const ms = r.engine?.milestones ?? [],
     index = ms.indexOf(r.engine?.currentMilestone ?? '');
   if (kind === 'code')
@@ -244,7 +249,7 @@ export function cockpit(s: Snapshot, now = Date.now()): Cockpit {
         : roleTag(r.nodes.currentRole, r.model),
       round: r.engine?.round
         ? String(r.engine.round)
-        : (/-r(\d+)$/.exec(r.nodes.current ?? '')?.[1] ?? '1'),
+        : (/-r(\d+)$/.exec(authoredNodeId(r.nodes.current ?? ''))?.[1] ?? '1'),
       reason: reasonText(r.engine?.reason ?? ''),
       question,
       decision,

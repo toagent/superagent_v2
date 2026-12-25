@@ -15,10 +15,11 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isPathInside } from '@archon/paths';
-import type { infer as Infer } from '../../packages/workflows/node_modules/zod';
+import { z, type infer as Infer } from 'zod';
 import { archonJson, getRun, lock, runRevision, type RunView } from './archon';
 import { engineDay, home, loadTiers, runAliases, WETAMP, writeAtomic } from './config';
 import { artifactsOf, classifyRun, loadLedger, type Ledger } from './cli';
+import { authoredNodeId } from './land';
 import { abandoned } from './ledger-metrics';
 import { cockpitSignals, persistedSignals, type Asks } from './cockpit-signals';
 import { etaInput } from './board/eta';
@@ -38,12 +39,7 @@ import {
   type LearningEntry,
   type LessonExposure,
 } from './learning';
-// Reuse the workflows package's existing schema dependency, as plan.ts does for Ajv.
-export const z: typeof import('../../packages/workflows/node_modules/zod').z = (
-  createRequire(join(WETAMP, '..', 'packages/workflows/package.json'))(
-    'zod'
-  ) as typeof import('../../packages/workflows/node_modules/zod')
-).z;
+export { z };
 
 export type Category = 'engine' | 'plan' | 'project' | 'role' | 'transient';
 export interface Episode {
@@ -1617,7 +1613,9 @@ export function memoryTick(
                 plan.packages.length === 1
                   ? events
                   : events.filter(
-                      e => e.step_name === `code-${p.id}` || e.step_name === `repair-${p.id}`
+                      e =>
+                        authoredNodeId(e.step_name ?? '') === `code-${p.id}` ||
+                        authoredNodeId(e.step_name ?? '') === `repair-${p.id}`
                     ),
               weighted = budgetUsage(
                 budgetEvents as Parameters<typeof budgetUsage>[0],
@@ -1643,7 +1641,7 @@ export function memoryTick(
                     tokens: budgetEvents.some(
                       e =>
                         ['node_completed', 'node_failed'].includes(e.event_type) &&
-                        /^(code|repair|fix|review)-/.test(e.step_name ?? '') &&
+                        /^(code|repair|fix|review)-/.test(authoredNodeId(e.step_name ?? '')) &&
                         (e.data as Parameters<typeof budgetUsage>[0][number]['data'])?.spend?.tokens
                           ?.source === 'provider'
                     )

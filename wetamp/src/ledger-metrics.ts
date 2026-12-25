@@ -16,8 +16,9 @@ import {
   type Pair,
 } from './cli';
 import { milestones, type Plan } from './plan';
+import { authoredNodeId } from './land';
 import { providerTiming, providerMetricMissing } from './provider-timing';
-import type { SerializedNodeData } from '../../packages/workflows/src/node-record-serialization';
+import type { SerializedNodeData } from '@archon/workflows/node-record-serialization';
 import type { Event } from './report';
 import type { BoardRow } from './board/data';
 
@@ -144,7 +145,9 @@ export function firstPassOf(pair: Pair, stats?: Record<string, unknown>): boolea
     ledger.auto_retries?.length ||
     ledger.recoveries?.length ||
     archonRunIds(ledger).length > 1 ||
-    (run.nodes ?? []).some(n => /^(repair|fix)-/.test(n.nodeId) && n.state !== 'skipped')
+    (run.nodes ?? []).some(
+      n => /^(repair|fix)-/.test(authoredNodeId(n.nodeId)) && n.state !== 'skipped'
+    )
   )
     return false;
   const plan = planOf(ledger);
@@ -191,16 +194,16 @@ export function measurementOf(run: RunView, events: Event[], plan: Plan | null, 
     const candidate = timings.find(t => t.run === (e.workflow_run_id ?? run.id) && t.node === e.step_name && t.attempt_id === d?.attempt?.id);
     const timing = candidate?.invocation_id === d?.invocation?.id ? candidate : undefined;
     const missing = candidate && candidate.explore_ratio !== 'n/a' ? 'unknown' : providerMetricMissing(d);
-    const node = e.step_name ?? 'unknown', milestone = node.replace(/^review-/, '').replace(/-r\d+$/, '');
+    const node = e.step_name ?? 'unknown', authored = authoredNodeId(node), isReview = authored.startsWith('review-') && !authored.startsWith('review-loop-'), milestone = authored.replace(/^review-(?:resync-)?/, '').replace(/-r\d+$/, '');
     const packages = plan?.packages.filter(p => (p.milestone ?? 'm1') === milestone);
-    const check = events.filter(x => x.step_name === `diff-${milestone}-r1` && x.event_type === 'node_completed').at(-1)?.data as (Event['data'] & { structured_output?: { risk?: string; out_of_scope?: string[] } }) | undefined;
-    const triggers = node.startsWith('review-') ? [
+    const check = events.filter(x => x.event_type === 'node_completed' && (x.step_name === `diff-${milestone}-r1` || (authoredNodeId(x.step_name ?? '') === `diff-${milestone}` && (x.data?.invocation?.loopPath?.at(-1)?.iteration ?? 1) === 1))).at(-1)?.data as (Event['data'] & { structured_output?: { risk?: string; out_of_scope?: string[] } }) | undefined;
+    const triggers = isReview ? [
       ...(packages?.some(p => p.risk === 'G2') ? ['plan G2'] : []), ...(plan?.mode === 'strict' ? ['strict'] : []),
       ...(packages?.some(p => p.review) ? ['review:true'] : []),
       ...(check?.structured_output?.risk === 'G2' && packages && !packages.some(p => p.risk === 'G2') ? ['runtime:other'] : [])] : [];
-    return [{ node, type: node.split('-')[0], invocation: (d?.invocation?.id ?? '').length ? d?.invocation?.id : 'unknown', attempt: (d?.attempt?.id ?? '').length ? d?.attempt?.id : 'unknown', terminal: e.event_type,
+    return [{ node, type: authored.split('-')[0], invocation: (d?.invocation?.id ?? '').length ? d?.invocation?.id : 'unknown', attempt: (d?.attempt?.id ?? '').length ? d?.attempt?.id : 'unknown', terminal: e.event_type,
       cumulative_ms: measured ? duration : 'unknown', cmds: timing?.cmds ?? missing, explore_ratio: timing?.explore_ratio ?? missing, mcp_calls: timing?.mcp_calls ?? missing, model_turns: timing?.model_turns ?? missing, think_gap_ms: timing?.think_gap_ms ?? missing,
-      review_trigger: node.startsWith('review-') ? { reasons: triggers.length ? triggers : ['unknown'], glob: 'unknown', symlink: 'unknown', gitlink: 'unknown' } : undefined }];
+      review_trigger: isReview ? { reasons: triggers.length ? triggers : ['unknown'], glob: 'unknown', symlink: 'unknown', gitlink: 'unknown' } : undefined }];
   });
   const counts = new Map<string, number>();
   for (const n of nodes) counts.set(n.node, (counts.get(n.node) ?? 0) + 1);

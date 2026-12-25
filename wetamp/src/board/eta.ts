@@ -4,13 +4,11 @@ import { join } from 'node:path';
 import type { RunView } from '../archon';
 import type { Ledger } from '../cli';
 import { home, writeAtomic } from '../config';
+import { authoredNodeId } from '../land';
 import { workflowRoles } from './workflow';
 import type { Job } from '../jobs';
-import {
-  buildRunNodeStates,
-  type TerminalRecordEvent,
-} from '../../../packages/workflows/src/terminal-record';
-import { readNodeRecordEvent } from '../../../packages/workflows/src/node-record-reader';
+import { buildRunNodeStates, type TerminalRecordEvent } from '@archon/workflows/terminal-record';
+import { readNodeRecordEvent } from '@archon/workflows/node-record-reader';
 
 export interface Progress {
   pct: number | null;
@@ -84,8 +82,13 @@ export function etaInput(
     samples,
   };
 }
-const kind = (id: string): string =>
-  /^(code|verify|repair|settle|diff|review|fix|gate|land)(?:-|$)/.exec(id)?.[1] ?? 'other';
+const kind = (id: string): string => {
+  const local = authoredNodeId(id);
+  if (local.startsWith('review-loop-') || local.startsWith('resync-review-')) return 'other';
+  return (
+    /^(code|verify|repair|settle|diff|review|fix|gate|land)(?:-|$)/.exec(local)?.[1] ?? 'other'
+  );
+};
 const median = (xs: number[]): number => {
   const sorted = [...xs].sort((a, b) => a - b),
     i = Math.floor(sorted.length / 2);
