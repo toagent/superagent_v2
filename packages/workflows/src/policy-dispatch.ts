@@ -66,6 +66,7 @@ export interface DispatchExecution<
 export interface PolicyDispatchDefaults {
   warningPrefix: string;
   tracksReroutes: (provider: DispatchProvider) => boolean;
+  attemptOptions?: PolicyAttemptOptions;
 }
 const dispatchDefaults: PolicyDispatchDefaults = {
   warningPrefix: 'superagent',
@@ -76,6 +77,7 @@ export function configurePolicyDispatchDefaults(overrides: Partial<PolicyDispatc
     dispatchDefaults.warningPrefix = overrides.warningPrefix;
   if (overrides.tracksReroutes !== undefined)
     dispatchDefaults.tracksReroutes = overrides.tracksReroutes;
+  if ('attemptOptions' in overrides) dispatchDefaults.attemptOptions = overrides.attemptOptions;
 }
 
 /** One execution boundary consumes only typed failure classes; provider prose never selects a route. */
@@ -91,11 +93,12 @@ export async function* executePolicy<
   const warnCode = (name: string): string =>
     `${execution.warningPrefix ?? dispatchDefaults.warningPrefix}.${name}`;
   const tracksReroutes = execution.tracksReroutes ?? dispatchDefaults.tracksReroutes;
+  const attemptOptions = execution.attemptOptions ?? dispatchDefaults.attemptOptions;
   const now = execution.now ?? Date.now;
-  const attempts = readPolicyAttempts(
-    execution.artifacts,
-    execution.attemptOptions
-  ) as PolicyAttempt<AttemptProvider, Candidate['provider']>[];
+  const attempts = readPolicyAttempts(execution.artifacts, attemptOptions) as PolicyAttempt<
+    AttemptProvider,
+    Candidate['provider']
+  >[];
   const usage: TokenUsage[] = [];
   const accounted = (
     result: ResultChunk,
@@ -199,7 +202,7 @@ export async function* executePolicy<
       ...(tracksReroutes(candidate.provider) ? { rerouted_models: [] } : {}),
     };
     attempts.push(attempt);
-    writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions); // Reserve even if the process dies mid-turn.
+    writePolicyAttempts(execution.artifacts, attempts, attemptOptions); // Reserve even if the process dies mid-turn.
     if (reassignment) {
       yield {
         type: 'warning',
@@ -211,7 +214,7 @@ export async function* executePolicy<
     options.onModelRerouted = (model): void => {
       attempt.rerouted_models ??= [];
       if (model && !attempt.rerouted_models.includes(model)) attempt.rerouted_models.push(model);
-      writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
+      writePolicyAttempts(execution.artifacts, attempts, attemptOptions);
     };
     let result: ResultChunk | undefined,
       settled = false,
@@ -261,7 +264,7 @@ export async function* executePolicy<
       attempt.status = 'failed';
       const invalidUsage = recordUsage();
       attempt.resolved = result?.resolvedModel?.id;
-      writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
+      writePolicyAttempts(execution.artifacts, attempts, attemptOptions);
       if (invalidUsage)
         createLogger('workflow.policy-dispatch').warn(
           invalidUsage,
@@ -297,7 +300,7 @@ export async function* executePolicy<
         ? MODEL_FAILURE_COOLDOWN_MS[failureClass as keyof typeof MODEL_FAILURE_COOLDOWN_MS]
         : undefined;
     if (cooldown !== undefined) attempt.cooldown_until = now() + cooldown;
-    writePolicyAttempts(execution.artifacts, attempts, execution.attemptOptions);
+    writePolicyAttempts(execution.artifacts, attempts, attemptOptions);
     if (invalidUsage)
       yield {
         type: 'warning',

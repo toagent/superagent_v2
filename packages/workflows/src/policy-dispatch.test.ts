@@ -1,10 +1,14 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import type { MessageChunk, ProviderFailureClass } from '@archon/provider-contract';
-import { executePolicy, type DispatchExecution } from './policy-dispatch';
+import {
+  configurePolicyDispatchDefaults,
+  executePolicy,
+  type DispatchExecution,
+} from './policy-dispatch';
 import { readPolicyAttempts, writePolicyAttempts } from './provider-attempts';
 
 const roots = trackTempRoots();
@@ -350,4 +354,28 @@ test('policy dispatch honors custom warningPrefix, tracksReroutes, and attemptOp
   expect(() => readPolicyAttempts(s.artifacts, { allowedProviders: ['codex'] })).toThrow(
     'invalid attempt record'
   );
+  const d = setup();
+  const idx = join(d.artifacts, 'default.db');
+  configurePolicyDispatchDefaults({
+    attemptOptions: {
+      allowedProviders: ['codex', 'claude'],
+      dispatchProviders: ['codex', 'claude'],
+      indexPath: idx,
+    },
+  });
+  try {
+    await collect(executePolicy(d.execution, 'p', '/scratch'));
+    expect(existsSync(idx)).toBe(true);
+    for (const bad of [
+      '[{"id":"1","node":"n","provider":"unknown","model":"m","status":"completed"}]',
+      '[{"id":"1","node":"n","provider":"codex","model":"m","status":"failed","reassignment":{"node":"n","from":"gemini","to":"codex","reason":"vendor_unavailable"}}]',
+    ]) {
+      writeFileSync(join(d.artifacts, 'policy-attempts.json'), bad);
+      await expect(collect(executePolicy(d.execution, 'p', '/scratch'))).rejects.toThrow(
+        'invalid attempt record'
+      );
+    }
+  } finally {
+    configurePolicyDispatchDefaults({ attemptOptions: undefined });
+  }
 });

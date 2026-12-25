@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import * as providerRegistry from '@archon/providers/registry';
+import { configurePolicyDispatchDefaults, executePolicy } from '@archon/workflows/policy-dispatch';
 import * as spi from '../src/spi';
 import {
   assertSQLite,
@@ -426,7 +427,7 @@ test('delivery defaults: generated acceptance land check has no implicit expiry,
   }
 });
 
-test('installSuperagentSpi is idempotent, recovers after reset, and wires workflow deps', () => {
+test('installSuperagentSpi is idempotent, recovers after reset, and wires workflow deps', async () => {
   providerRegistry.clearRegistry();
   try {
     const first = spi.installSuperagentSpi();
@@ -435,8 +436,9 @@ test('installSuperagentSpi is idempotent, recovers after reset, and wires workfl
     expect(providerRegistry.getDispatchMiddlewares()).toHaveLength(1);
     expect(['agy', 'gemini'].every(id => providerRegistry.isRegisteredProvider(id))).toBe(true);
     expect(providerRegistry.getRegistration('codex').factory).toBe(factory);
-    const gemini = providerRegistry.getAgentProvider('gemini');
-    expect(() => gemini.sendQuery('p', tmp())).toThrow('opted-in');
+    expect(() => providerRegistry.getAgentProvider('gemini').sendQuery('p', tmp())).toThrow(
+      'opted-in'
+    );
     providerRegistry.clearRegistry();
     spi.installSuperagentSpi();
     expect(providerRegistry.getDispatchMiddlewares()).toHaveLength(1);
@@ -447,14 +449,47 @@ test('installSuperagentSpi is idempotent, recovers after reset, and wires workfl
     expect(deps.subprocessRunner).toBe(first.subprocessRunner);
     expect(deps.dynamicLoopController?.appliesTo({ id: 'review-loop-m1' } as never)).toBe(true);
     expect(deps.dynamicLoopController?.appliesTo({ id: 'code-pkg' } as never)).toBe(false);
-    const lp = spi.withSuperagentLaunchPolicy({ effort: 'high', codex: {} });
-    expect(lp.claude?.permissionMode).toBe('bypassPermissions');
+    expect(
+      spi.withSuperagentLaunchPolicy({ effort: 'high', codex: {} }).claude?.permissionMode
+    ).toBe('bypassPermissions');
     const dir = tmp();
-    const bad = '[{"id":"1","node":"n","provider":"x","model":"m","status":"completed"}]';
-    writeFileSync(join(dir, 'policy-attempts.json'), bad);
-    expect(() => spi.readPolicyAttempts(dir)).toThrow('invalid attempt record');
+    const exec = {
+      node: 'n',
+      artifacts: dir,
+      provider: 'codex',
+      candidates: [{ provider: 'codex', model: 'm' }],
+      budget: { weighted_tokens: 1 },
+      usage: () => ({ launches: 0, weighted_tokens: 0, reserve: 0 }),
+      options: () => ({}),
+      sendQuery: async function* () {},
+    };
+    for (const bad of [
+      '[{"id":"1","node":"n","provider":"x","model":"m","status":"completed"}]',
+      '[{"id":"1","node":"n","provider":"gemini","model":"m","status":"failed","reassignment":{"node":"n","from":"gemini","to":"codex","reason":"vendor_unavailable"}}]',
+    ]) {
+      writeFileSync(join(dir, 'policy-attempts.json'), bad);
+      expect(() => spi.readPolicyAttempts(dir)).toThrow('invalid attempt record');
+      await expect(executePolicy(exec, 'p', dir).next()).rejects.toThrow('invalid attempt record');
+    }
+    const portable = tmp();
+    copyFileSync(join(WETAMP, 'src/spi/policy-attempts.ts'), join(portable, 'policy-attempts.ts'));
+    const runPortable = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `import { existsSync } from 'node:fs'; import { budgetReason, readPolicyAttempts, writePolicyAttempts } from './policy-attempts.ts'; writePolicyAttempts('.', [{ id: '1', node: 'n', provider: 'codex', model: 'm', status: 'completed' }]); if (!existsSync('state.db') || readPolicyAttempts('.').length !== 1 || budgetReason({ weighted_tokens: 1 }, { launches: 1, weighted_tokens: 2, reserve: 0 }, false) !== 'budget_tokens_exceeded') process.exit(2);`,
+      ],
+      {
+        cwd: portable,
+        env: { ...process.env, SUPERAGENT_HOME: portable },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }
+    );
+    expect(runPortable.exitCode).toBe(0);
   } finally {
     providerRegistry.clearRegistry();
+    configurePolicyDispatchDefaults({ attemptOptions: undefined });
   }
 });
 

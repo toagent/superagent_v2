@@ -6,7 +6,11 @@ import { configureAttemptIndexPath } from '@archon/workflows/provider-attempts';
 import { createSuperagentDynamicLoopController } from './dynamic-loop';
 import { createSuperagentLeaseStore } from './execution-lease-store';
 import * as nodeExec from './node-execution';
-import { superagentAttemptIndexPath } from './policy-attempts';
+import {
+  SUPERAGENT_ATTEMPT_PROVIDERS,
+  SUPERAGENT_DISPATCH_PROVIDERS,
+  superagentAttemptIndexPath,
+} from './policy-attempts';
 import * as dispatch from './provider-dispatch';
 import { createSuperagentWorkspaceHook } from './workspace-lifecycle';
 
@@ -29,6 +33,10 @@ export function installSuperagentSpi(): SuperagentSpiBundle {
   configurePolicyDispatchDefaults({
     warningPrefix: 'superagent',
     tracksReroutes: p => p === 'codex',
+    attemptOptions: {
+      allowedProviders: SUPERAGENT_ATTEMPT_PROVIDERS,
+      dispatchProviders: SUPERAGENT_DISPATCH_PROVIDERS,
+    },
   });
   const spi = (activeBundle ??= buildBundle());
   if (!registry.getDispatchMiddlewares().includes(spi.dispatchMiddleware))
