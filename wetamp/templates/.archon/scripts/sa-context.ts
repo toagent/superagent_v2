@@ -416,7 +416,18 @@ if (import.meta.main) {
       iteration
     ) {
       const step = `review-loop-${contextNode.slice(4)}.${contextNode}`;
-      if (iteration > 1 && process.env.INPUTS_PREVIOUS_VERDICT !== 'fix')
+      let previousVerdict = process.env.INPUTS_PREVIOUS_VERDICT || '';
+      if (!previousVerdict && iteration > 1) {
+        const priorGate = join(
+          artifacts,
+          `gate-${contextNode.slice(4)}-r${String(iteration - 1)}.json`
+        );
+        if (existsSync(priorGate)) {
+          const prior = JSON.parse(readFileSync(priorGate, 'utf8')) as { verdict?: unknown };
+          previousVerdict = typeof prior.verdict === 'string' ? prior.verdict : '';
+        }
+      }
+      if (iteration > 1 && previousVerdict !== 'fix')
         throw new Error('fix: previous gate did not request repair');
       const saved = iteration > 1 ? persistedFix(step, iteration) : null;
       const replay = !!persistedFix(step, iteration + 1);

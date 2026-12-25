@@ -74,17 +74,22 @@ test.each([false, true])(
       );
       writeFileSync(
         join(first.artifactsDir, 'gate-m1-r1.ledger.json'),
-        JSON.stringify({ ...stuck.ledger, review_rounds_used: { m1: 4 } })
+        JSON.stringify({
+          ...JSON.parse(readFileSync(join(first.artifactsDir, 'gate-m1-r3.ledger.json'), 'utf8')),
+          review_rounds_used: { m1: 4 },
+        })
       );
       expect(retryScenario(f, first)).toBe('held:gate');
       expect(readFileSync(join(f.home, 'gen', first.runId, 'hints/p.md'), 'utf8')).toBe(
         'close findings\n'
       );
+      // A milestone retry starts a fresh review attempt while retaining its durable ledger.
+      f.agentCalls = {};
       const retried = await resumeInProcess(f);
       expect(retried.terminal[omit ? 'failed' : 'completed']).toEqual([first.runId]);
       expect(existsSync(join(retried.artifactsDir, 'publish-m1.json'))).toBe(!omit);
       const ledger = JSON.parse(
-        readFileSync(join(retried.artifactsDir, `gate-m1-r${omit ? 3 : 1}.ledger.json`), 'utf8')
+        readFileSync(join(retried.artifactsDir, 'gate-m1-r3.ledger.json'), 'utf8')
       );
       expect(
         ledger[omit ? 'blocking' : 'closed'].map((entry: { id: string }) => entry.id)
@@ -622,7 +627,7 @@ test('S4: two detached runs sharing one target each publish exactly once', async
           SCENARIO_SUFFIX: suffix,
           GIT_AUTHOR_DATE: suffix === 'a' ? '2000-01-01T00:00:00Z' : '2000-01-01T00:00:01Z',
           SCENARIO_RESULT: output,
-          SCENARIO_BLOCK_AFTER_COMPLETED_NODE: 'integrate-m1.diff-resync-m1-r1',
+          SCENARIO_BLOCK_AFTER_COMPLETED_NODE: 'integrate-m1.integration-ready-m1',
           SCENARIO_BLOCK_MARKER: marker,
           SCENARIO_BLOCK_RELEASE: release,
           ...(holdPublish

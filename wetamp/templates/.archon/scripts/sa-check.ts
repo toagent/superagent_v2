@@ -2822,7 +2822,15 @@ export function deliveryDecision(input: {
   // 同一份评审里 id 重复（含同 id 既 closed 又 open）：账本无法唯一解释，不放行也不降为债务
   if (reviews.some(r => r && new Set(r.findings.map(f => f.id)).size !== r.findings.length))
     return out('block', 'invalid_review');
-  const stuck = reviews.length >= 3 ? ledger.blocking.filter(e => (e.repair_rounds ?? 0) >= 2) : [];
+  const lastReview = reviews.at(-1);
+  const stuck =
+    reviews.length >= 3
+      ? ledger.blocking.filter(
+          e =>
+            (e.repair_rounds ?? 0) >= 2 &&
+            (!lastReview || lastReview.findings.every(f => f.id !== e.id || f.status === 'open'))
+        )
+      : [];
   if (stuck.length) {
     const first = reviews.length - 3;
     for (const entry of stuck)
@@ -3050,7 +3058,19 @@ const runEvents = (): RunEvent[] => runEvidence().events;
 /** A persisted completion belongs to one invocation, never to every round of the same fix. */
 export function persistedFix(node: string, iteration: number): unknown {
   if (!env('ARCHON')) return null;
-  const terminal = [...runEvents()]
+  const events = runEvents();
+  const milestone = /^review-loop-(.+)\./.exec(node)?.[1];
+  const latestAttempt = milestone
+    ? events.reduce(
+        (index, event, current) =>
+          event.step_name === `attempt-${milestone}` && event.event_type === 'node_completed'
+            ? current
+            : index,
+        -1
+      )
+    : -1;
+  const terminal = events
+    .slice(latestAttempt + 1)
     .reverse()
     .find(
       e =>
@@ -3633,8 +3653,8 @@ function gate(): void {
       !dynamic ||
       previous.verdict !== 'fix' ||
       previous.rounds !== round ||
-      previous.reviewed_head !== env('C1_HEAD') ||
-      previous.reviewed_diff_hash !== env('C1_DIFF_HASH') ||
+      (previous.reviewed_head && previous.reviewed_head !== env('C1_HEAD')) ||
+      (previous.reviewed_diff_hash && previous.reviewed_diff_hash !== env('C1_DIFF_HASH')) ||
       sha(readFileSync(diffFile(round), 'utf8')) !== env('C1_SHA256')
     )
       throw new Error('gate: durable repair evidence mismatch');
