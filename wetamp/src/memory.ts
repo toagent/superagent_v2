@@ -1,3 +1,4 @@
+import { stateLedgers } from './state-import';
 import { parseDbTimestamp } from '@archon/workflows/duration';
 // Episodes and lessons are evidence projections; qualified publications and scoped lessons feed learning.
 import {
@@ -17,9 +18,9 @@ import { isPathInside } from '@archon/paths';
 import type { infer as Infer } from '../../packages/workflows/node_modules/zod';
 import { archonJson, getRun, lock, runRevision, type RunView } from './archon';
 import { engineDay, home, loadTiers, runAliases, WETAMP, writeAtomic } from './config';
-import { artifactsOf, classifyRun, ledgerIds, loadLedger, type Ledger } from './cli';
+import { artifactsOf, classifyRun, loadLedger, type Ledger } from './cli';
 import { abandoned } from './ledger-metrics';
-import { cockpitSignals, type Asks } from './cockpit-signals';
+import { cockpitSignals, persistedSignals, type Asks } from './cockpit-signals';
 import { etaInput } from './board/eta';
 import { confined, workflowRoles } from './board/workflow';
 import { callsOf } from './report';
@@ -682,9 +683,10 @@ const rowReasons = (rows: ReturnType<typeof evidenceRows>): string[] => [
 function runUsage(
   l: Ledger,
   plan: Plan,
-  events: Parameters<typeof etaInput>[2]
+  events: Parameters<typeof etaInput>[2],
+  sessions = readUsage().sessions
 ): { model: string | null; tokens: Episode['tokens']; calls: ReturnType<typeof callsOf> } {
-  const usage = readUsage().sessions.filter(s => s.owner?.run_id === l.run_id),
+  const usage = sessions.filter(s => s.owner?.run_id === l.run_id),
     calls = callsOf(l.run_id, events as Parameters<typeof callsOf>[1], plan),
     roles = workflowRoles(l);
   return {
@@ -718,7 +720,8 @@ export function foldEpisode(
   events: Parameters<typeof etaInput>[2],
   asks: Asks,
   now: number,
-  prior?: Prior
+  prior?: Prior,
+  stats = runUsage(l, plan, events)
 ): Episode {
   const run = etaInput(l, raw, events).run,
     c = classifyRun(l, run),
@@ -766,7 +769,7 @@ export function foldEpisode(
       ownAsks,
       now
     ),
-    { model, tokens } = runUsage(l, plan, events);
+    { model, tokens } = stats;
   // HF5 keys identify an episode by hash; legacy attempt keys share the pre-HF5 episode.
   const groups = new Map<string, Set<string>>();
   for (const [key, a] of Object.entries(ownAsks))
@@ -1527,11 +1530,25 @@ export function memoryTick(
       stamp: string;
       revision: string | null;
     }[] = [];
-    for (const id of ledgerIds())
+    asks = persistedSignals(asks);
+    const usage = readUsage();
+    const runSessions = new Map<string, typeof usage.sessions>();
+    for (const session of usage.sessions) {
+      const id = session.owner?.run_id;
+      if (!id) continue;
+      if (!runSessions.has(id)) runSessions.set(id, []);
+      runSessions.get(id)?.push(session);
+    }
+    const runAsks = new Map<string, Asks>();
+    for (const [key, ask] of Object.entries(asks)) {
+      const id = key.split(':', 1)[0];
+      const group = runAsks.get(id) ?? {};
+      group[key] = ask;
+      runAsks.set(id, group);
+    }
+    for (const { ledger: l, stamp } of stateLedgers()) {
+      const id = l.run_id;
       try {
-        const l = loadLedger(id),
-          st = statSync(join(home().sa, 'runs', `${id}.json`)),
-          stamp = `${l.archon_run_id}:${String(st.mtimeMs)}:${String(st.size)}`;
         if (index.terminal[id] === stamp) continue;
         const native = dryRun ? null : runRevision(l.archon_run_id),
           revision = native
@@ -1540,9 +1557,7 @@ export function memoryTick(
               native +
               ':' +
               new Bun.CryptoHasher('sha256')
-                .update(
-                  JSON.stringify(Object.entries(asks).filter(([k]) => k.startsWith(id + ':')))
-                )
+                .update(JSON.stringify(runAsks.get(id) ?? {}))
                 .digest('hex')
             : null;
         const cached = live[id];
@@ -1577,7 +1592,7 @@ export function memoryTick(
         if (!Array.isArray(raw.events)) throw new Error('events missing');
         const events = raw.events,
           run = etaInput(l, raw, events).run,
-          stats = runUsage(l, plan, events);
+          stats = runUsage(l, plan, events, runSessions.get(id) ?? []);
         observed.push({ l, plan, raw: run, events, stats, stamp, revision });
         if (['completed', 'failed', 'cancelled'].includes(run.status)) {
           deliveries[id] = {
@@ -1643,6 +1658,7 @@ export function memoryTick(
       } catch (e) {
         error(id, e);
       }
+    }
     const priorOf = (ss: { duration: number; tokens: number | null }[]): Prior => {
       const totals = ss.flatMap(v => (v.tokens === null ? [] : [v.tokens]));
       return {
@@ -1704,7 +1720,7 @@ export function memoryTick(
               .flatMap(([, ss]) => ss)
               .filter(s => s.key === priorKey(plan.repo, plan.packages[0], stats.model))
           ),
-          e = foldEpisode(l, plan, raw, events, asks, now, prior),
+          e = foldEpisode(l, plan, raw, events, runAsks.get(l.run_id) ?? {}, now, prior, stats),
           etaMs = (eta?.[l.run_id]?.weight ?? 0) * 1000;
         const heldSince = raw.status === 'paused' ? holdSince(raw, l) : undefined;
         if (
@@ -1866,8 +1882,8 @@ export function memoryTick(
             acceptance: [],
             findings: [],
             diff: null,
-            tokens: readUsage()
-              .sessions.filter(s => s.owner?.job_id === j.id)
+            tokens: usage.sessions
+              .filter(s => s.owner?.job_id === j.id)
               .map(s => ({ role: j.role ?? null, model: s.model, total: s.total })),
             asks: [],
             dispositions: [],

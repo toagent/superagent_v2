@@ -331,6 +331,47 @@ export class WorkflowRunPauseConflictError extends Error {
   }
 }
 
+/**
+ * Archive only settled telemetry. The storage adapter owns the transaction
+ * and removes exactly the returned ids after the cold copy is durable.
+ */
+export async function archiveWorkflowEvents(
+  before: Date,
+  transaction: (
+    move: (
+      query: (sql: string, params: string[]) => Promise<{ id: string }[]>,
+      prune: (ids: string[]) => Promise<number>
+    ) => Promise<number>
+  ) => Promise<number>
+): Promise<number> {
+  return transaction(async (query, prune) => {
+    await query(
+      'CREATE TABLE IF NOT EXISTS workflow_events_archive AS SELECT * FROM remote_agent_workflow_events WHERE 0',
+      []
+    );
+    await query(
+      'CREATE UNIQUE INDEX IF NOT EXISTS archived_event_id ON workflow_events_archive(id)',
+      []
+    );
+    await query(
+      'CREATE INDEX IF NOT EXISTS archived_event_run ON workflow_events_archive(workflow_run_id,event_order)',
+      []
+    );
+    const rows = await query(
+      `INSERT INTO workflow_events_archive
+      SELECT e.* FROM remote_agent_workflow_events e JOIN remote_agent_workflow_runs r ON r.id=e.workflow_run_id
+      WHERE r.status IN ('completed','failed','cancelled') AND r.completed_at < $1 AND e.event_type='provider_event'
+      AND NOT EXISTS (SELECT 1 FROM workflow_events_archive a WHERE a.id=e.id)
+      ORDER BY e.created_at LIMIT 1000 RETURNING id`,
+      [before.toISOString()]
+    );
+    if (!rows.length) return 0;
+    const removed = await prune(rows.map(r => r.id));
+    if (removed !== rows.length) throw new Error('workflow event archive count mismatch');
+    return removed;
+  });
+}
+
 export interface IWorkflowStore
   extends IRunTreeStore, IWorkflowRunNodeSessionStore, IResourceStartStore {
   setToolCallAttention(

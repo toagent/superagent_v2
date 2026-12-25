@@ -37,8 +37,8 @@ export function stateDbPath(sa = process.env.SUPERAGENT_HOME): string {
 export function openStateDb(path = stateDbPath()): SqliteDatabase {
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
-  db.run('PRAGMA journal_mode = WAL');
   db.run('PRAGMA busy_timeout = 5000');
+  db.run('PRAGMA journal_mode = WAL');
   db.run(`
     CREATE TABLE IF NOT EXISTS runs (
       run_id TEXT PRIMARY KEY, archon_run_id TEXT NOT NULL, repo TEXT NOT NULL,
@@ -48,6 +48,8 @@ export function openStateDb(path = stateDbPath()): SqliteDatabase {
     );
     CREATE INDEX IF NOT EXISTS runs_started_at_id ON runs(started_at, archon_run_id);
     CREATE INDEX IF NOT EXISTS runs_status_started_at ON runs(status, started_at);
+    CREATE TABLE IF NOT EXISTS unreadable_ledgers(run_id TEXT PRIMARY KEY,error TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS decision_states (root TEXT PRIMARY KEY, state_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS asks (
       key TEXT PRIMARY KEY, run_id TEXT NOT NULL, hold TEXT NOT NULL, status TEXT NOT NULL,
       ask_json TEXT NOT NULL, generation INTEGER, updated_at TEXT NOT NULL
@@ -158,7 +160,7 @@ export function upsertAsk(db: SqliteDatabase, ask: StateAsk): void {
 export function listStateAsks(path?: string): StateAsk[] {
   const db = openStateDb(path);
   try {
-    return db.query('SELECT * FROM asks ORDER BY key').all() as StateAsk[];
+    return db.query("SELECT * FROM asks WHERE status!='removed' ORDER BY key").all() as StateAsk[];
   } finally {
     db.close();
   }

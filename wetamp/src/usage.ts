@@ -380,9 +380,25 @@ export function usageEvidence(query = archonJson, since?: string) {
   return { claims, eta, runs, agySessions: [...agySessions.values()], agyDays };
 }
 // prettier-ignore
+let cachedUsage: {path:string; stamp:string; value:UsageCache}|undefined;
 export function readUsage(): UsageCache {
-  const c = obj(json(join(root(), 'cache.json')));
-  return Array.isArray(c.sessions) && Array.isArray(c.daily) ? c as unknown as UsageCache : { at: null, status: '用量未知（ccusage 不可用：未刷新）', sources: {}, sessions: [], daily: [] };
+  const path = join(root(), 'cache.json');
+  const stat = statSync(path, { throwIfNoEntry: false });
+  const stamp = stat && [stat.ino, stat.mtimeMs, stat.size].join(':');
+  if (stamp && cachedUsage?.path === path && cachedUsage.stamp === stamp) return cachedUsage.value;
+  const c = obj(json(path));
+  if (Array.isArray(c.sessions) && Array.isArray(c.daily)) {
+    const value = c as unknown as UsageCache;
+    if (stamp) cachedUsage = { path, stamp, value };
+    return value;
+  }
+  return {
+    at: null,
+    status: '用量未知（ccusage 不可用：未刷新）',
+    sources: {},
+    sessions: [],
+    daily: [],
+  };
 }
 // prettier-ignore
 export const usageCommand = (client: CcusageClient, mode: 'session' | 'daily', since?: string): string[] => ['nice', '-n', '10', 'bunx', 'ccusage@20.0.28', client, mode, '--json', ...(since ? ['--since', since] : [])];

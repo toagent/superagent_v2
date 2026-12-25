@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunView } from './archon';
 import { executionAdmissionLock } from '@archon/workflows/execution-lifecycle';
@@ -16,12 +16,17 @@ export function loadLedger(run: string): Ledger {
   const p = ledgerPath(run);
   if (!existsSync(p) && existsSync(stateDbPath())) {
     const record = getStateRun(run);
-    if (record) return JSON.parse(record.ledger_json) as Ledger;
+    if (record) return parseLedger(run, record.ledger_json);
   }
   if (!existsSync(p)) throw new Error(`unknown run ${run} (no ${p})`);
+  return parseLedger(run, readFileSync(p, 'utf8'));
+}
+
+export function parseLedger(run: string, content: string): Ledger {
+  const p = ledgerPath(run);
   let o: Partial<Record<string, unknown>> | null;
   try {
-    o = JSON.parse(readFileSync(p, 'utf8')) as typeof o;
+    o = JSON.parse(content) as typeof o;
   } catch (e) {
     throw new Error(`ledger ${p}: ${(e as Error).message}`);
   }
@@ -55,8 +60,7 @@ export function mutateLedger(
         const before = serializeLedger(current);
         mutate(current);
         const after = serializeLedger(current);
-        if (after !== before) writeAtomic(ledgerPath(current.run_id), after);
-        if (after !== before && existsSync(stateDbPath())) {
+        if (after !== before) {
           const candidate = current as unknown as Record<string, unknown>;
           withStateTransaction(db => {
             upsertRun(db, {
@@ -72,6 +76,16 @@ export function mutateLedger(
               source_hash: new Bun.CryptoHasher('sha256').update(after).digest('hex'),
               updated_at: new Date().toISOString(),
             });
+            const path = ledgerPath(current.run_id);
+            writeAtomic(path, after);
+            const stamp = statSync(path).mtimeMs;
+            db.run('UPDATE runs SET source_mtime=? WHERE run_id=?', [stamp, current.run_id]);
+            db.run('INSERT OR REPLACE INTO state_sources VALUES (?,?,?,?)', [
+              path,
+              stamp,
+              new Bun.CryptoHasher('sha256').update(after).digest('hex'),
+              new Date().toISOString(),
+            ]);
           });
         }
         Object.assign(ledger, current);

@@ -1,4 +1,12 @@
-// 纯函数：驾驶舱与 tick 共用监测口径，不读取运行时或提醒列表。
+import { stateAsks, syncAsks } from './state-import';
+import { withStateTransaction } from './state-db';
+// tick 中未提交的回答优先于持久化状态。
+export function persistedSignals(pending: Asks): Asks {
+  return withStateTransaction(db => {
+    syncAsks(db);
+    return { ...stateAsks<Ask>(db), ...pending };
+  });
+}
 import { parseDbTimestamp } from '@archon/workflows/duration';
 import { createHash } from 'node:crypto';
 import { HOLD_POLICY } from './reasons';

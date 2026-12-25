@@ -239,20 +239,29 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
 /** Report snapshot: read-only SQLite, complete histories of runs selected by started_at.
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
-export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean }) {
-  const db = new Database(join(home().archon, 'archon.db'), { readonly: true });
+export function reportRuns(since: string, until: string, opts?: { includeProviderEvents?: boolean; history?:boolean; state?: import("bun:sqlite").Database }) {
+  const db = opts?.state ?? new Database(join(home().archon, 'archon.db'), { readonly: true });
+  const prefix = opts?.state ? 'engine.' : '';
+  if(opts?.state) {
+    const path=join(home().archon,'archon.db');
+    if(!existsSync(path)) throw new Error('archon.db missing');
+    db.run("ATTACH DATABASE ? AS engine",[path]);
+  }
+  const start = since || '0001-01-01';
   try {
     return db.transaction(() => {
       const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('../../packages/workflows/src/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
-        'SELECT * FROM remote_agent_workflow_runs WHERE started_at >= ? AND started_at < ?'
-      ).all(since || '0001-01-01', until);
-      const excludeEvents = `AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
-      const rows = db.query<Omit<import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string }, [string, string]>(
-        `SELECT e.* FROM remote_agent_workflow_events e JOIN remote_agent_workflow_runs r
-         ON r.id = e.workflow_run_id WHERE r.started_at >= ? AND r.started_at < ?
-         ${excludeEvents}
-         ORDER BY e.workflow_run_id, e.event_order, e.created_at, e.rowid`
-      ).all(since || '0001-01-01', until);
+        `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE started_at < ? AND (started_at >= ? ${opts?.history ? "OR status='paused'" : ''})`
+      ).all(until, start);
+      const archive = db.query(`SELECT 1 FROM ${prefix}sqlite_master WHERE type='table' AND name='workflow_events_archive'`).get();
+      const windowEvents = (table:string) => `SELECT e.*,e.rowid AS source_order FROM ${prefix}remote_agent_workflow_runs r CROSS JOIN ${prefix}${table} e
+         ON r.id = e.workflow_run_id WHERE r.started_at >= $since AND r.started_at < $until
+         AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
+      const rows = db.query<Omit<import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string;source_order:number }, [{$since:string;$until:string}]>(
+        `${windowEvents('remote_agent_workflow_events')}
+         ${archive ? 'UNION ALL '+windowEvents('workflow_events_archive') : ''}
+         ORDER BY workflow_run_id, event_order, created_at, source_order`
+      ).all({$since:start,$until:until});
       const by = new Map<string, import('../../packages/workflows/src/schemas/workflow-event').WorkflowEventRow[]>();
       for (const row of rows) {
         const events = by.get(row.workflow_run_id) ?? [];
@@ -261,7 +270,7 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
       }
       return new Map(runs.map(row => [row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: by.get(row.id) ?? [] }]));
     })();
-  } finally { db.close(); }
+  } finally { if(!opts?.state) db.close(); }
 }
 
 export const tail = (s: string, n = 400): string => s.trim().slice(-n);
