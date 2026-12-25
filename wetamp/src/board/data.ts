@@ -163,6 +163,26 @@ export function readLedger(id: string): Ledger | string {
 
 export { OUTSIDE, confined, workflowRoles, type Role } from './workflow';
 
+type RunNode = NonNullable<RunView['nodes']>[number];
+// 轻量夹具在运行时可能省略 execution 子字段，通过部分视图统一做空值保护。
+const partialExecution = (
+  n?: RunNode
+):
+  | {
+      invocation?: { loopPath?: NonNullable<RunNode['execution']>['invocation']['loopPath'] };
+      binding?: {
+        model?: {
+          requested?: string;
+          resolved?: NonNullable<NonNullable<RunNode['execution']>['binding']['model']>['resolved'];
+        };
+      };
+    }
+  | undefined => n?.execution;
+const modelOf = (n?: RunNode): string | null => {
+  const m = partialExecution(n)?.binding?.model;
+  return m?.resolved?.source === 'provider' ? m.resolved.value : (m?.requested ?? null);
+};
+
 export function rowOf(
   l: Ledger,
   run: RunView,
@@ -314,7 +334,7 @@ export function rowOf(
           .map(n => {
             const id = authoredNodeId(n.nodeId),
               suffix = Number(/-r(\d+)$/.exec(id)?.[1] ?? 0),
-              last = n.execution?.invocation.loopPath.at(-1);
+              last = partialExecution(n)?.invocation?.loopPath?.at(-1);
             return suffix > 0
               ? suffix
               : last &&
@@ -367,26 +387,18 @@ export function rowOf(
     working_path: run.working_path,
     activeNodes: nodes
       .filter(n => n.state === 'running')
-      .map(n => {
-        const m = n.execution?.binding.model;
-        return {
-          id: n.nodeId,
-          role: roleOf(n.nodeId),
-          model: m?.resolved.source === 'provider' ? m.resolved.value : (m?.requested ?? null),
-          ...(n.startedAt ? { startedAt: n.startedAt } : {}),
-          ...(progress[n.nodeId] ? { progress: progress[n.nodeId] } : {}),
-        };
-      }),
+      .map(n => ({
+        id: n.nodeId,
+        role: roleOf(n.nodeId),
+        model: modelOf(n),
+        ...(n.startedAt ? { startedAt: n.startedAt } : {}),
+        ...(progress[n.nodeId] ? { progress: progress[n.nodeId] } : {}),
+      })),
     archon_id: l.archon_run_id,
-    coderModel: (() => {
-      const m = nodes.find(n => roleOf(n.nodeId) === 'coder' && n.execution?.binding.model)
-        ?.execution?.binding.model;
-      return m?.resolved.source === 'provider' ? m.resolved.value : (m?.requested ?? null);
-    })(),
-    model: (() => {
-      const m = nodes.find(n => n.nodeId === current)?.execution?.binding.model;
-      return m?.resolved.source === 'provider' ? m.resolved.value : (m?.requested ?? null);
-    })(),
+    coderModel: modelOf(
+      nodes.find(n => roleOf(n.nodeId) === 'coder' && partialExecution(n)?.binding?.model)
+    ),
+    model: modelOf(nodes.find(n => n.nodeId === current)),
     run_id: l.run_id,
     state: c.state,
     exit: c.exit,
