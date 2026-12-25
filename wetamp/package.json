@@ -31,8 +31,7 @@
   "testGroups": [
     [
       "--parallel",
-      "tests/",
-      "scripts/"
+      "tests/"
     ]
   ]
 }

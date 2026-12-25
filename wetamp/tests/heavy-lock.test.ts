@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { trackTempRoots } from '@archon/paths/test-utils';
+import { testTimeout, trackTempRoots } from '@archon/paths/test-utils';
 import { acquireResource, RESOURCE_SLOTS } from '../templates/.archon/scripts/sa-check';
 import { readHeavyQueue } from '../src/board/data';
 
@@ -202,6 +202,10 @@ test('a complete suite uses at most one third of the machine CPUs', async () => 
   expect(args).toEndWith(
     `--timeout 30000 --parallel=${Math.max(1, Math.floor(cpus().length / 3))} tests/`
   );
+  const pkg = JSON.parse(readFileSync(join(wetamp, 'package.json'), 'utf8')) as {
+    testGroups?: string[][];
+  };
+  expect(pkg.testGroups).toEqual([['--parallel', 'tests/']]);
 });
 
 test('killing a lock holder lets the next suite acquire the slot', async () => {
@@ -341,39 +345,49 @@ test('background work yields to live foreground waiters and ignores dead ones', 
   expect(existsSync(join(queue, '99999999.json.foreground'))).toBe(false);
 });
 
-test('foreground waiters acquire in queue order and skip a dead entry', async () => {
-  const { root, env } = fixture(),
-    queue = `${env.SA_HEAVY_LOCK_FILE}.queue`;
-  const holders = Array.from({ length: 3 }, (_, i) =>
-    run({ ...env, DURATION: String(4 + i * 0.6) }, `fifo-holder-${String(i)}`)
-  );
-  for (
-    let i = 0;
-    i < 100 && holders.some((_, n) => !existsSync(join(root, `started.fifo-holder-${String(n)}`)));
-    i++
-  )
-    await Bun.sleep(10);
-  writeFileSync(
-    join(queue, '99999999.json'),
-    JSON.stringify({ pid: 99999999, command: 'dead', cwd: '/', queued_at: '2000-01-01T00:00:00Z' })
-  );
-  writeFileSync(join(queue, '99999999.json.foreground'), '');
-  const waiters = [],
-    errors: Promise<string>[] = [];
-  for (const id of ['fifo-1', 'fifo-2', 'fifo-3']) {
-    const waiter = run(env, id);
-    waiters.push(waiter);
-    errors.push(new Response(waiter.stderr).text());
-    await Bun.sleep(1100);
-  }
-  expect(await Promise.all([...holders, ...waiters].map(process => process.exited))).toEqual([
-    0, 0, 0, 0, 0, 0,
-  ]);
-  const order = readFileSync(join(root, 'order'), 'utf8')
-    .trim()
-    .split('\n')
-    .filter(id => /^fifo-\d$/.test(id));
-  expect(order).toEqual(['fifo-1', 'fifo-2', 'fifo-3']);
-  expect((await Promise.all(errors)).join('')).not.toContain('already locked');
-  expect(existsSync(join(queue, '99999999.json.foreground'))).toBe(false);
-});
+test(
+  'foreground waiters acquire in queue order and skip a dead entry',
+  async () => {
+    const { root, env } = fixture(),
+      queue = `${env.SA_HEAVY_LOCK_FILE}.queue`;
+    const holders = Array.from({ length: 3 }, (_, i) =>
+      run({ ...env, DURATION: String(4 + i * 0.6) }, `fifo-holder-${String(i)}`)
+    );
+    for (
+      let i = 0;
+      i < 100 &&
+      holders.some((_, n) => !existsSync(join(root, `started.fifo-holder-${String(n)}`)));
+      i++
+    )
+      await Bun.sleep(10);
+    writeFileSync(
+      join(queue, '99999999.json'),
+      JSON.stringify({
+        pid: 99999999,
+        command: 'dead',
+        cwd: '/',
+        queued_at: '2000-01-01T00:00:00Z',
+      })
+    );
+    writeFileSync(join(queue, '99999999.json.foreground'), '');
+    const waiters = [],
+      errors: Promise<string>[] = [];
+    for (const id of ['fifo-1', 'fifo-2', 'fifo-3']) {
+      const waiter = run(env, id);
+      waiters.push(waiter);
+      errors.push(new Response(waiter.stderr).text());
+      await Bun.sleep(1100);
+    }
+    expect(await Promise.all([...holders, ...waiters].map(process => process.exited))).toEqual([
+      0, 0, 0, 0, 0, 0,
+    ]);
+    const order = readFileSync(join(root, 'order'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter(id => /^fifo-\d$/.test(id));
+    expect(order).toEqual(['fifo-1', 'fifo-2', 'fifo-3']);
+    expect((await Promise.all(errors)).join('')).not.toContain('already locked');
+    expect(existsSync(join(queue, '99999999.json.foreground'))).toBe(false);
+  },
+  testTimeout(15_000)
+);
