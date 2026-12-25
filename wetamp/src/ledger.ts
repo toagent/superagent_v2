@@ -5,6 +5,7 @@ import { executionAdmissionLock } from '@archon/workflows/execution-lifecycle';
 import { confined } from './board/workflow';
 import { home, writeAtomic } from './config';
 import type { Ledger } from './cli';
+import { getStateRun, stateDbPath, withStateTransaction, upsertRun } from './state-db';
 export type { Ledger } from './cli';
 
 export const ledgerPath = (run: string): string => join(home().sa, 'runs', `${run}.json`);
@@ -13,6 +14,10 @@ const LEDGER_STRINGS = ['run_id', 'archon_run_id', 'gen_dir', 'repo', 'branch', 
 /** 读并校验 ledger；坏文件抛带路径的错误，不当成空对象。 */
 export function loadLedger(run: string): Ledger {
   const p = ledgerPath(run);
+  if (!existsSync(p) && existsSync(stateDbPath())) {
+    const record = getStateRun(run);
+    if (record) return JSON.parse(record.ledger_json) as Ledger;
+  }
   if (!existsSync(p)) throw new Error(`unknown run ${run} (no ${p})`);
   let o: Partial<Record<string, unknown>> | null;
   try {
@@ -51,6 +56,28 @@ export function mutateLedger(
         mutate(current);
         const after = serializeLedger(current);
         if (after !== before) writeAtomic(ledgerPath(current.run_id), after);
+        if (after !== before && existsSync(stateDbPath()))
+          withStateTransaction(db => {
+            upsertRun(db, {
+              run_id: current.run_id,
+              archon_run_id: current.archon_run_id,
+              repo: current.repo,
+              branch: current.branch,
+              workflow: current.workflow,
+              started_at:
+                typeof (current as { started_at?: unknown }).started_at === 'string'
+                  ? (current as { started_at: string }).started_at
+                  : null,
+              status:
+                typeof (current as { status?: unknown }).status === 'string'
+                  ? (current as { status: string }).status
+                  : 'unknown',
+              ledger_json: after,
+              source_mtime: Date.now(),
+              source_hash: new Bun.CryptoHasher('sha256').update(after).digest('hex'),
+              updated_at: new Date().toISOString(),
+            });
+          });
         Object.assign(ledger, current);
         return;
       } finally {
