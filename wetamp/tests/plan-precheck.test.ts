@@ -66,10 +66,8 @@ test('missing acceptance executable blocks plan precheck before provider work', 
 test('generator inputs require registered outputs; non-engine repos are skipped', () => {
   const root = fixture(),
     subject = plan(root, ['wetamp/schemas/plan.schema.json'], ['bun run type-check']);
-  expect(planPrecheck(subject, root).blocking.join('\n')).toContain(
-    'wetamp/src/plan-types.generated.ts'
-  );
-  subject.packages[0].scope.write.push('wetamp/src/plan-types.generated.ts');
+  expect(planPrecheck(subject, root).blocking).toEqual([]);
+  expect(subject.packages[0].scope.write).toContain('wetamp/src/plan-types.generated.ts');
   expect(planPrecheck(subject, root).blocking).toEqual([]);
   const foreign = tmp();
   expect(
@@ -97,6 +95,7 @@ test('direct unit test consumers report info instead of blocking until covered o
   const unhinted = planPrecheck(subject, root);
   expect(unhinted.blocking).toEqual([]);
   expect(unhinted.info.join('\n')).toContain('wetamp/tests/foo.test.ts');
+  expect(subject.packages[0].scope.read_hint).toEqual(['wetamp/tests/foo.test.ts']);
   subject.packages[0].scope.read_hint = ['wetamp/tests/foo.test.ts'];
   const hinted = planPrecheck(subject, root);
   expect(hinted.blocking).toEqual([]);

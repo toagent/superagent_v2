@@ -198,6 +198,7 @@ import {
   loadPlan,
   milestones,
   scratch,
+  shardPlanComponents,
   validatePlan,
   type Plan,
 } from './plan';
@@ -1281,10 +1282,66 @@ export function runMemoryAdmission(probe: () => MemoryReading = memoryReading):
     : { ok: true, memory };
 }
 
+interface RunResult {
+  exit: number;
+  output: Record<string, unknown>;
+}
+
 function startRun(planPath: string, a: Args): number {
   const allow_overlap = a.flags['allow-overlap']?.trim();
   if (a.flags['allow-overlap'] !== undefined && !allow_overlap)
     throw new Error('--allow-overlap requires a non-empty reason');
+  let shards: Plan[] = [];
+  if (a.flags.adopt === undefined && !a.flags.fake && process.env.SA_NO_AUTO_SHARD !== '1') {
+    try {
+      const plan = loadPlan(planPath);
+      assertSecretFree(plan);
+      const { tiers } = loadModelRouting(plan.mode ?? 'auto');
+      shards = shardPlanComponents(plan, tiers.policy.net_lines_budget);
+    } catch {
+      shards = [];
+    }
+  }
+  if (shards.length <= 1) {
+    const res = startSingleRun(planPath, a, allow_overlap);
+    print(res.output);
+    return res.exit;
+  }
+  const plansDir = join(home().sa, 'plans');
+  mkdirSync(plansDir, { recursive: true });
+  const batchId = newRunId();
+  const shardPaths = shards.map((shard, index) => {
+    const path = join(plansDir, `shard-${batchId}-${String(index)}.json`);
+    writeAtomic(path, JSON.stringify(shard, null, 2) + '\n');
+    return path;
+  });
+  const receipts: Record<string, unknown>[] = [];
+  for (const shardPath of shardPaths) {
+    const res = startSingleRun(shardPath, a, allow_overlap);
+    if (res.exit !== 0) {
+      const launched_run_ids = receipts
+        .map(r => r.run_id)
+        .filter((id): id is string => typeof id === 'string');
+      print(launched_run_ids.length ? { ...res.output, launched_run_ids } : res.output);
+      return res.exit;
+    }
+    receipts.push(res.output);
+  }
+  print({
+    ...receipts[0],
+    sharded: true,
+    shard_count: receipts.length,
+    run_ids: receipts.map(r => r.run_id),
+    shards: receipts.map(r => ({
+      run_id: r.run_id,
+      archon_run_id: r.archon_run_id,
+      branch: r.branch,
+    })),
+  });
+  return 0;
+}
+
+function startSingleRun(planPath: string, a: Args, allow_overlap?: string): RunResult {
   const run = newRunId();
   let phase: 'preflight' | 'admission' | 'engine' = 'preflight';
   let release: (() => void) | undefined;
@@ -1317,10 +1374,8 @@ function startRun(planPath: string, a: Args): number {
         ? readClaudeHealth(Date.now())
         : refreshClaudeHealth(undefined, undefined, tiers).health,
       admissionHealth = claudeAdmission(plan.mode, health);
-    if (!admissionHealth.ok) {
-      print({ ...admissionHealth, status: 'rejected' });
-      return EXIT_USAGE;
-    }
+    if (!admissionHealth.ok)
+      return { exit: EXIT_USAGE, output: { ...admissionHealth, status: 'rejected' } };
     const routing = routeState(tiers, plan.mode, Date.now(), health);
     if (a.flags.adopt !== undefined && !adoptId)
       throw new Error('--adopt requires a non-empty run id');
@@ -1342,36 +1397,39 @@ function startRun(planPath: string, a: Args): number {
           throw new Error(`preflight: plan lint: ${plan_lint.warnings.join('; ')}`);
         // Report unreadable scope evidence before capacity inspection can fail on the same DB.
         const conflicts = scopeOverlaps(plan);
-        if (!allow_overlap && conflicts.some(conflict => conflict.error !== undefined)) {
-          print({
-            ok: false,
-            status: 'rejected',
-            reason: 'scope_overlap',
-            overlap_warnings: conflicts,
-          });
-          return EXIT_USAGE;
-        }
+        if (!allow_overlap && conflicts.some(conflict => conflict.error !== undefined))
+          return {
+            exit: EXIT_USAGE,
+            output: {
+              ok: false,
+              status: 'rejected',
+              reason: 'scope_overlap',
+              overlap_warnings: conflicts,
+            },
+          };
         phase = 'admission';
         const memoryAdmission = runMemoryAdmission();
-        if (!memoryAdmission.ok) {
-          print({ ...memoryAdmission, phase, status: 'rejected' });
-          return EXIT_ADMISSION;
-        }
+        if (!memoryAdmission.ok)
+          return {
+            exit: EXIT_ADMISSION,
+            output: { ...memoryAdmission, phase, status: 'rejected' },
+          };
         if (memoryAdmission.memory.source === 'os')
           console.error(
             `superagent: memory pressure unavailable; source=os free=${String(memoryAdmission.memory.free)}`
           );
         const admission = waitForRunAdmission();
-        if (!admission.ok) {
-          print({
-            ok: false,
-            phase,
-            status: 'rejected',
+        if (!admission.ok)
+          return {
             exit: EXIT_ADMISSION,
-            reason: admission.reason,
-          });
-          return EXIT_ADMISSION;
-        }
+            output: {
+              ok: false,
+              phase,
+              status: 'rejected',
+              exit: EXIT_ADMISSION,
+              reason: admission.reason,
+            },
+          };
         release = admission.release;
         phase = 'preflight';
         const checked = Bun.spawnSync(
@@ -1403,38 +1461,40 @@ function startRun(planPath: string, a: Args): number {
             join(home().sa, 'launch-failures', `${run}.json`),
             JSON.stringify(failure) + '\n'
           );
-          print(failure);
-          return EXIT_ALIAS_DRIFT;
+          return { exit: EXIT_ALIAS_DRIFT, output: failure };
         }
         // Refresh warnings under the launch lock to include runs admitted during preflight.
         const overlap_warnings = scopeOverlaps(plan);
-        if (!allow_overlap && overlap_warnings.some(conflict => conflict.error !== undefined)) {
-          print({ ok: false, status: 'rejected', reason: 'scope_overlap', overlap_warnings });
-          return EXIT_USAGE;
-        }
+        if (!allow_overlap && overlap_warnings.some(conflict => conflict.error !== undefined))
+          return {
+            exit: EXIT_USAGE,
+            output: { ok: false, status: 'rejected', reason: 'scope_overlap', overlap_warnings },
+          };
         const launchBranch = lastJson(checked.stdout.toString())?.launch_branch;
         const delivery = planDelivery(plan);
         const merge = mergeLock(delivery.checkout);
-        if (!merge.ok) {
-          print({
-            ok: false,
-            reason: 'merge_lock_busy',
-            next_action: '目标检出正在合并，请稍后重试',
-          });
-          return EXIT_ADMISSION;
-        }
+        if (!merge.ok)
+          return {
+            exit: EXIT_ADMISSION,
+            output: {
+              ok: false,
+              reason: 'merge_lock_busy',
+              next_action: '目标检出正在合并，请稍后重试',
+            },
+          };
         releaseMerge = merge.release;
         const paths = checkoutChanges(delivery.checkout);
-        if (paths.length) {
-          print({
-            ok: false,
-            status: 'rejected',
-            reason: 'target_dirty',
-            paths: paths.slice(0, 20),
-            action: '先 commit/stash 目标检出的改动后重跑',
-          });
-          return EXIT_USAGE;
-        }
+        if (paths.length)
+          return {
+            exit: EXIT_USAGE,
+            output: {
+              ok: false,
+              status: 'rejected',
+              reason: 'target_dirty',
+              paths: paths.slice(0, 20),
+              action: '先 commit/stash 目标检出的改动后重跑',
+            },
+          };
         let adopted: { ledger: Ledger; run: RunView } | undefined;
         let adoptedTiers = tiers;
         let priorExecutionPath: string | undefined;
@@ -1655,7 +1715,7 @@ function startRun(planPath: string, a: Args): number {
         const quota = relayQuota(gen.dir, 'start');
         const notice = routeNotice(routing, false);
         if (notice) quota.quota = [quota.quota, notice].filter(Boolean).join(' · ');
-        print({
+        const output = {
           run_id: run,
           archon_run_id: l.archon_run_id,
           branch,
@@ -1669,9 +1729,9 @@ function startRun(planPath: string, a: Args): number {
           ...(recent_failures.length ? { recent_failures } : {}),
           retro_hints: retroHints(plan.repo),
           ...quota,
-        });
+        };
         recordSuccessfulDispatch(home().sa, l.launcher);
-        return 0;
+        return { exit: 0, output };
       });
     });
   } catch (e) {
@@ -1686,8 +1746,7 @@ function startRun(planPath: string, a: Args): number {
     };
     mkdirSync(join(home().sa, 'launch-failures'), { recursive: true });
     writeAtomic(join(home().sa, 'launch-failures', `${run}.json`), JSON.stringify(failure) + '\n');
-    print(failure);
-    return e instanceof SecretInputError ? EXIT_USAGE : 1;
+    return { exit: e instanceof SecretInputError ? EXIT_USAGE : 1, output: failure };
   } finally {
     releaseMerge?.();
     release?.();
