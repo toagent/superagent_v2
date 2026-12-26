@@ -1,7 +1,22 @@
 import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { createElement } from 'react';
+import { renderToString } from 'ink';
 import { allMarshals, cwdFilter, panelModel, renderPanel } from '../src/panel';
-import type { Heartbeat, TickRecord } from '../src/heartbeat';
+import {
+  heartbeat as buildHeartbeat,
+  shouldWriteHeartbeat,
+  type Heartbeat,
+  type TickRecord,
+} from '../src/heartbeat';
+import { cockpit } from '../src/board/cockpit';
+import { rowOf, type Snapshot } from '../src/board/data';
+import { HeartbeatFrame } from '../src/board/HeartbeatView';
 import { unknownProgress } from '../src/board/eta';
+import { generalKey } from '../src/stall';
+import { tmp } from './helpers';
 
 const now = Date.parse('2026-10-30T12:10:00Z');
 const tick = (minutes = 0): TickRecord => ({ at: new Date(now - minutes * 60_000).toISOString() });
@@ -170,4 +185,109 @@ test('等待和空转告警随快照漂移过期，任务与原始快照保留',
   expect(value.marshals[0]!.waiting).toHaveLength(1);
   Reflect.deleteProperty(value.marshals[0]!.waiting[0]!, 'waited_s');
   expect(panelModel(value, tick(), now + 3_600_000).stats.waiting).toBe(1);
+});
+
+test('多包跨里程碑进度透传、非首包停滞状态纠偏与宽窄屏预算', () => {
+  const root = tmp(),
+    gen = join(root, 'gen'),
+    owner = { client: 'codex' as const, host: 'host', pid: 1, cwd: root };
+  mkdirSync(gen, { recursive: true });
+  writeFileSync(
+    join(gen, 'plan.json'),
+    JSON.stringify({
+      packages: [
+        { id: 'p1', title: '一', milestone: 'm1' },
+        { id: 'p2', title: '二', milestone: 'm2' },
+        { id: 'p3', title: '三', milestone: 'm2' },
+      ],
+    })
+  );
+  const ledger = {
+    run_id: '20261030-mp1',
+    archon_run_id: 'a-mp1',
+    repo: root,
+    branch: 'sa/mp1',
+    workflow: 'w',
+    console: 'codex',
+    started_at: new Date(now - 120_000).toISOString(),
+    gen_dir: gen,
+    plan: 'plan.json',
+    log: '',
+    transcript: '',
+    recoveries: [],
+  };
+  const run = {
+    id: 'a-mp1',
+    status: 'running' as const,
+    metadata: { execution_owner: { host: hostname(), pid: process.pid } },
+    nodes: [
+      { nodeId: 'code-p1', state: 'completed' as const },
+      { nodeId: 'settle-p1', state: 'completed' as const },
+      { nodeId: 'code-p2', state: 'running' as const },
+      { nodeId: 'verify-p3', state: 'running' as const },
+    ],
+  };
+  const row = rowOf(ledger, run, {
+    now,
+    roles: new Map([
+      ['code-p2', 'coder'],
+      ['verify-p3', 'coder'],
+    ]),
+    coordination: { owner, presence: { state: 'online', activity: 'active' } },
+  });
+  expect(row.engine?.packages).toMatchObject({ done: 1, total: 3 });
+  const snap: Snapshot = {
+    at: new Date(now).toISOString(),
+    summary: {},
+    rows: [row],
+    general: {
+      [generalKey('20261030-mp1', 'code-p2')]: {
+        state: 'working',
+        spinning: false,
+        idle_s: 0,
+        waiting_command: false,
+        cpu: 10,
+      },
+      [generalKey('20261030-mp1', 'verify-p3')]: {
+        state: 'stalled',
+        spinning: false,
+        idle_s: 600,
+        waiting_command: false,
+        cpu: 0,
+      },
+    },
+  };
+  const hb1 = buildHeartbeat(
+    snap,
+    cockpit(snap, now),
+    now,
+    () => ({ state: 'online', activity: 'active' }),
+    new Set(),
+    new Set()
+  );
+  expect(hb1.marshals[0]?.running[0]?.packages).toMatchObject({ done: 1, total: 3 });
+  const hb2 = structuredClone(hb1);
+  hb2.marshals[0]!.running[0]!.packages!.done = 2;
+  expect(shouldWriteHeartbeat(hb1, hb2, now + 1000)).toBe(true);
+  const model = panelModel(hb1, tick(), now);
+  expect(model.runs[0]?.activeNodes).toHaveLength(2);
+  expect(model.attention.find(a => a.id === '20261030-mp1')?.run?.general).toBe('stalled');
+  const wide = renderPanel(hb1, tick(), now, allMarshals, 100);
+  expect(wide).toContain('包 1/3 · p2·编码、p3·验收');
+  expect(wide).toContain('停滞 10m');
+  expect(renderPanel(hb1, tick(), now, allMarshals, 48)).toContain('包 1/3');
+  for (const [w, h] of [
+    [100, 18],
+    [46, 14],
+  ] as const) {
+    const out = renderToString(
+      createElement(HeartbeatFrame, { model, quota: 'q', now, width: w, rows: h }),
+      { columns: w }
+    )
+      .split('\n')
+      .map(Bun.stripANSI);
+    expect(out.length).toBeLessThanOrEqual(h - 1);
+    expect(out.every(l => Bun.stringWidth(l) <= w)).toBe(true);
+    expect(out.join('\n')).toContain('包 1/3');
+  }
 });

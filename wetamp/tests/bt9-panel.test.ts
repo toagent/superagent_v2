@@ -434,7 +434,9 @@ test('2 runs, 1 job, pending/superseded and all four token roles render the shar
   expect(d.metrics).toEqual(cockpit(s, now).metrics);
   expect(html).not.toContain('<script>任务');
   expect(html).toContain('&lt;script&gt;任务');
-  expect(html).toContain('15000');
+  expect(html).toContain("new EventSource('/sa/events')");
+  expect(html).toContain('<svg');
+  expect(html).not.toContain('location.reload');
   expect(html).toMatchSnapshot();
   s.asks = {};
   expect(panel(overview(s))).not.toContain('id="needs"');

@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Terminal } from '@xterm/headless';
 import { openTerminalScreen } from '../src/board/screen';
+import { watchHeartbeatDir } from '../src/cli-subcommands';
+import { writeAtomic } from '../src/config';
+import { tmp } from './helpers';
 
 class Input extends EventEmitter {
   isTTY = true;
@@ -97,4 +102,37 @@ test('相同帧与尺寸跳过写入，q 和 Ctrl-C 请求退出', () => {
     expect(exits).toEqual([code]);
     screen.close();
   }
+});
+
+test('watchHeartbeatDir 兼容 writeAtomic 防抖触发、忽略噪声文件并安全降级与清理', async () => {
+  const missing = watchHeartbeatDir(join(tmp(), 'missing'), () => undefined, 20);
+  expect(missing.watching).toBe(false);
+  missing.close();
+  const dir = tmp();
+  mkdirSync(join(dir, 'live'), { recursive: true });
+  let hits = 0;
+  const watcher = watchHeartbeatDir(
+    dir,
+    () => {
+      hits++;
+    },
+    50
+  );
+  expect(watcher.watching).toBe(true);
+  writeFileSync(join(dir, 'supervise-tick.log'), 'n');
+  writeFileSync(join(dir, 'x.lock'), 'n');
+  await Bun.sleep(100);
+  expect(hits).toBe(0);
+  writeAtomic(join(dir, 'heartbeat.json'), '{"at":"2026-10-30T00:00:00Z"}\n');
+  writeAtomic(join(dir, 'tick.json'), '{"at":"2026-10-30T00:00:00Z"}\n');
+  for (let i = 0; i < 20 && hits === 0; i++) await Bun.sleep(30);
+  expect(hits).toBe(1);
+  writeFileSync(join(dir, 'live', 's1.json'), '{}');
+  for (let i = 0; i < 20 && hits < 2; i++) await Bun.sleep(30);
+  expect(hits).toBeGreaterThanOrEqual(2);
+  watcher.close();
+  const afterClose = hits;
+  writeAtomic(join(dir, 'heartbeat.json'), '{"at":"2026-10-30T00:01:00Z"}\n');
+  await Bun.sleep(100);
+  expect(hits).toBe(afterClose);
 });

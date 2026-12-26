@@ -477,6 +477,14 @@ test('HF5c rechecks identity before each signal and preserves a replacement stat
 });
 test('HF5c status exposes legacy ownership when launchd is absent, including orphaned server', () => {
   const { s, living, live } = legacyFixture();
+  const shared = {
+    ...s,
+    label: 'fixture',
+    socket: 'local',
+    engine_hash: 'test',
+    server_pid: undefined,
+  };
+  expect(consoleStatus(shared, true, live).server_pid_alive).toBe(true);
   expect(consoleStatus(s, false, live)).toEqual({
     state: 'legacy',
     pid_alive: true,
@@ -488,6 +496,7 @@ test('HF5c status exposes legacy ownership when launchd is absent, including orp
     pid_alive: false,
     server_pid_alive: true,
   });
+  expect(consoleStatus(shared, true, live).server_pid_alive).toBe(false);
   living.clear();
   expect(consoleStatus(s, false, live).state).toBe('stopped');
   expect(consoleStatus(s, true, live).state).toBe('starting');

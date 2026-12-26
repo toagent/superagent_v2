@@ -2,6 +2,8 @@ import { parseDbTimestamp } from '@archon/workflows/duration';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, chmodSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { watch, type FSWatcher } from 'node:fs';
+import { elapsedAt } from '../board/data';
 import { dirname, join } from 'node:path';
 import { engineDateTime, engineDay, home, loadTiers, WETAMP, writeAtomic } from '../config';
 import type { RelayQuotaCache, RelayQuotaPool } from '../relay-quota';
@@ -18,7 +20,7 @@ import { memoryOverview, memoryPanel } from './memory';
 import { makeWritable } from '../engine';
 import { normalizeLaunchdPath } from '../launchd-path';
 import { bootstrapLaunchd, bootoutLaunchd, kickstartLaunchd, printLaunchd } from '../launchd';
-import { hudEvents, HudEventsUnsupported } from './events';
+import { hudEvents, HudEventsUnsupported, observedUsage } from './events';
 
 interface LegacyWebState {
   port: number;
@@ -127,7 +129,8 @@ export async function migrate(
 }
 export function consoleStatus(s: ConsoleState | null, launched: boolean, live = alive) {
   const pid_alive = !!s && live(s.pid),
-    server_pid_alive = !!s?.server_pid && live(s.server_pid);
+    server_pid_alive =
+      s && 'label' in s && !s.server_pid ? pid_alive : !!s?.server_pid && live(s.server_pid);
   return {
     state: launched
       ? pid_alive
@@ -210,9 +213,14 @@ function quotaOverview() {
     };
   } catch { return null; }
 }
-export function overview(s: Snapshot, snapshotAt = s.at, servedAt = new Date().toISOString()) {
+export function overview(
+  s: Snapshot,
+  snapshotAt = s.at,
+  servedAt = new Date().toISOString(),
+  observed?: import('../board/cockpit').Observations
+) {
   const now = Date.parse(s.at),
-    c = cockpit(s, now),
+    c = cockpit(s, now, observed),
     day = engineDay(now);
   const today = new Set(
     s.rows
@@ -222,6 +230,13 @@ export function overview(s: Snapshot, snapshotAt = s.at, servedAt = new Date().t
       )
       .map(r => r.run_id)
   );
+  const durations = new Map(s.rows.map(r => [r.run_id, elapsedAt(r, now)]));
+  const counts = new Map(observed?.runs);
+  for (const x of s.usage?.sessions ?? []) {
+    const id = x.owner?.run_id;
+    if (id && (observed || s.usage?.status === 'ok'))
+      counts.set(id, (counts.get(id) ?? 0) + x.total);
+  }
   const order = new Map(s.rows.map(r => [r.run_id, parseDbTimestamp(r.started_at)]));
   const state = (v: string): string =>
     ({
@@ -268,6 +283,8 @@ export function overview(s: Snapshot, snapshotAt = s.at, servedAt = new Date().t
         role: r.role,
         tokens: r.tokens === '未知' ? '—' : r.tokens,
         elapsed: r.elapsed,
+        seconds: durations.get(r.id),
+        count: counts.get(r.id),
         state: state(r.state),
         stage: r.stage,
         node: r.node,
@@ -289,7 +306,7 @@ export const webOverview = (s: Snapshot, snapshotAt?: string): ReturnType<typeof
   const prepared = (s as WebSnapshot).web;
   return prepared
     ? { ...prepared, snapshot_at: snapshotAt ?? prepared.snapshot_at }
-    : overview(s, snapshotAt);
+    : overview(s, snapshotAt, new Date().toISOString(), observedUsage(s));
 };
 export const html = (s: string | number): string =>
   String(s).replace(
@@ -298,21 +315,44 @@ export const html = (s: string | number): string =>
   );
 // prettier-ignore
 export function panel(d: Partial<ReturnType<typeof overview>>, body?: string): string {
-  const rows = d.tokenRows,
-    models = [...new Set(rows?.flatMap(r => Object.keys(r.models)) ?? [])].sort();
-  const cells = (xs: (string | number)[]): string => xs.map(x => `<td>${html(x)}</td>`).join('');
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>superagent</title><style>
 /* Colors from packages/web/src/experiments/console/theme.css. */
 :root{color-scheme:dark;--surface:oklch(0.175 0.007 265);--surface-elevated:oklch(0.205 0.009 265);--border:oklch(0.275 0.012 265);--text-primary:oklch(0.975 0.004 265);--text-secondary:oklch(0.745 0.014 265);--brand-teal:oklch(0.755 0.165 168)}
 body{background:var(--surface);color:var(--text-primary);font:15px system-ui;margin:24px auto;padding:0 20px;max-width:1200px}a{color:var(--brand-teal)}header{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{font-size:20px}h2{font-size:17px}section{margin-top:24px;overflow:auto}table{width:100%;border-collapse:collapse;background:var(--surface-elevated)}td,th{text-align:left;padding:10px;border-bottom:1px solid var(--border)}p,small{color:var(--text-secondary)}#tokens td:not(:first-child){font-variant-numeric:tabular-nums;text-align:right}li{margin:12px 0}
 </style><body>${
     body ??
-    `<header id="metrics"><h1>superagent · 跑 ${String(d.running ?? 0)} · 等你 ${String(d.needs?.length ?? 0)} · 今日 ${String(d.metrics?.completed ?? 0)}/${String(d.metrics?.decided ?? 0)}</h1><p>更新 ${html(d.at ?? '—')} · <a href="/console">Archon 控制台</a> · <a href="/sa/memory">经验与进化</a></p></header>
-${d.needs?.length ? `<section id="needs"><h2>需要你</h2><p>按当前具名选项处理；手机未授权或不支持的事项请在 Mac 处理</p><ul>${d.needs.map(r => `<li>${html(r.project)} · ${html(r.question)} · 已等待 ${html(r.waiting)}</li>`).join('')}</ul></section>` : ''}
-<section id="tokens"><h2>今日 token</h2><table><thead><tr><th>角色</th><th>合计</th>${models.map(m => `<th>${html(m)}</th>`).join('')}</tr></thead><tbody>${rows ? rows.map(r => `<tr>${cells([r.role, fmtTokens(r.total), ...models.map(m => fmtTokens(r.models[m] ?? 0))])}</tr>`).join('') : '<tr><td colspan="2">今日用量未知</td></tr>'}</tbody></table><p>仅本机日志。未归属：没有 superagent 派发证据的交互终端会话；证据不足的会话也保留在此，不猜角色。</p></section>
-<section id="runs"><h2>今日 run</h2><table><thead><tr><th>项目</th><th>任务</th><th>run</th><th>角色·模型</th><th>token</th><th>用时</th><th>状态</th></tr></thead><tbody>${(d.runs ?? []).map(r => `<tr>${cells([r.project + (r.coordination ? ` · ${ownerLabel(r.coordination.owner)} ${r.coordination.presence.state} 交接${String(r.coordination.pending)}` : ''), r.title])}<td>${r.url ? `<a href="${html(r.url)}">${html(r.id)}</a>` : html(r.id)}</td>${cells([r.role, r.tokens, r.elapsed, r.state])}</tr>`).join('')}</tbody></table></section>`
-  }<script>setInterval(()=>location.reload(),15000)</script></body></html>`;
+    sections(d)
+  }${body === undefined ? `<script>
+const stream=new EventSource('/sa/events');
+stream.onmessage=event=>{
+  const template=document.createElement('template');
+  template.innerHTML=JSON.parse(event.data).sections;
+  for(const id of ['metrics','needs','tokens','runs']){
+    const old=document.getElementById(id), next=template.content.querySelector('#'+id);
+    if(old && next) old.replaceWith(next);
+    else if(old) old.remove();
+    else if(next) document.getElementById('metrics').after(next);
+  }
+};
+</script>` : '<script>setInterval(()=>location.reload(),15000)</script>'}</body></html>`;
 }
+// prettier-ignore
+function sections(d: Partial<ReturnType<typeof overview>>): string {
+  const rows = d.tokenRows,
+    models = [...new Set(rows?.flatMap(r => Object.keys(r.models)) ?? [])].sort();
+  const cells = (xs: (string | number)[]): string => xs.map(x => `<td>${html(x)}</td>`).join('');
+  const recent = d.runs?.slice(0, 8) ?? [];
+  const bar = (label: string, value: number, max: number, color: string) =>
+    `<div>${html(label)} <svg width="120" height="10" role="img" aria-label="${html(label)}"><rect width="${String(100 * value / Math.max(1,max))}%" height="10" fill="${color}"/></svg></div>`;
+  const distribution = rows?.flatMap(r => Object.entries(r.models).map(([m,n]) => [r.role+' · '+m,n] as const)) ?? [];
+  const peak = Math.max(...distribution.map(x => x[1]));
+  const seconds = Math.max(...recent.map(r => r.seconds ?? 0)), tokens = Math.max(...recent.map(r => r.count ?? 0));
+  return `<header id="metrics"><h1>superagent · 跑 ${String(d.running ?? 0)} · 等你 ${String(d.needs?.length ?? 0)} · 今日 ${String(d.metrics?.completed ?? 0)}/${String(d.metrics?.decided ?? 0)}</h1><p>更新 ${html(d.at ?? '—')} · <a href="/console">Archon 控制台</a> · <a href="/sa/memory">经验与进化</a></p></header>
+${d.needs?.length ? `<section id="needs"><h2>需要你</h2><p>按当前具名选项处理；手机未授权或不支持的事项请在 Mac 处理</p><ul>${d.needs.map(r => `<li>${html(r.project)} · ${html(r.question)} · 已等待 ${html(r.waiting)}</li>`).join('')}</ul></section>` : ''}
+<section id="tokens"><h2>今日 token</h2>${distribution.map(([name,n])=>bar(name+' '+fmtTokens(n),n,peak,'var(--brand-teal)')).join('')}<table><thead><tr><th>角色</th><th>合计</th>${models.map(m => `<th>${html(m)}</th>`).join('')}</tr></thead><tbody>${rows ? rows.map(r => `<tr>${cells([r.role, fmtTokens(r.total), ...models.map(m => fmtTokens(r.models[m] ?? 0))])}</tr>`).join('') : '<tr><td colspan="2">今日用量未知</td></tr>'}</tbody></table><p>本机日志与引擎已观测用量。未归属：没有 superagent 派发证据的交互终端会话；证据不足的会话也保留在此，不猜角色。</p></section>
+<section id="runs"><h2>今日 run</h2>${recent.map(r=>`<p>${html(r.project)} · ${html(r.id)}</p>`+(r.seconds == null?'':bar('用时 '+r.elapsed,r.seconds,seconds,'var(--brand-teal)'))+(r.count == null?'':bar('token '+r.tokens,r.count,tokens,'currentColor'))).join('')}<table><thead><tr><th>项目</th><th>任务</th><th>run</th><th>角色·模型</th><th>token</th><th>用时</th><th>状态</th></tr></thead><tbody>${(d.runs ?? []).map(r => `<tr>${cells([r.project + (r.coordination ? ` · ${ownerLabel(r.coordination.owner)} ${r.coordination.presence.state} 交接${String(r.coordination.pending)}` : ''), r.title])}<td>${r.url ? `<a href="${html(r.url)}">${html(r.id)}</a>` : html(r.id)}</td>${cells([r.role, r.tokens, r.elapsed, r.state])}</tr>`).join('')}</tbody></table></section>`;
+}
+
 const same = (a: string, b: string): boolean => {
   const x = Buffer.from(a),
     y = Buffer.from(b);
@@ -327,9 +367,76 @@ export function handler(
   forward: typeof fetch = fetch,
   unix?: string,
   snapshot: () => Snapshot = () => ({ at: new Date().toISOString(), summary: {}, rows: [] }),
-  update: () => Promise<void> = () => Promise.resolve(),
+  update: (force?: boolean) => Promise<void> = () => Promise.resolve(),
   memorySnapshot: () => Promise<Snapshot> = () => Promise.resolve(snapshot())
 ): (r: Request) => Promise<Response> {
+  const listeners = new Set<(frame: Uint8Array) => void>();
+  const watchers: FSWatcher[] = [];
+  let debounce: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let refreshing = false, dirty = false;
+  const publish = async () => {
+    if (refreshing) { dirty = true; return; }
+    refreshing = true;
+    try {
+      await update(true);
+      if (!listeners.size) return;
+      const data = get();
+      broadcast('data: ' + JSON.stringify({ ...data, sections: sections(data) }) + '\n\n');
+    } catch {
+      broadcast('event: unavailable\ndata: {}\n\n');
+    } finally {
+      refreshing = false;
+      if (dirty && listeners.size) schedule();
+      dirty = false;
+    }
+  };
+  function broadcast(message: string) {
+    const bytes = new TextEncoder().encode(message);
+    for (const send of listeners) send(bytes);
+  }
+  function schedule() {
+    if (listeners.size && !debounce) debounce = setTimeout(() => {
+      debounce = undefined;
+      void publish();
+    }, 150);
+  }
+  function subscribe(signal: AbortSignal) {
+    let stop: () => void;
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (bytes: Uint8Array) => {
+          if ((controller.desiredSize ?? 0) > 0) controller.enqueue(bytes);
+        };
+        stop = () => {
+          signal.removeEventListener('abort', abort);
+          if (!listeners.delete(send) || listeners.size) return;
+          for (const watcher of watchers.splice(0)) watcher.close();
+          clearTimeout(debounce);
+          clearInterval(heartbeat);
+          debounce = undefined;
+        };
+        function abort() { stop(); controller.close(); }
+        if (signal.aborted) { controller.close(); return; }
+        signal.addEventListener('abort', abort, { once: true });
+        listeners.add(send);
+        if (listeners.size === 1) {
+          for (const dir of new Set([home().sa, home().archon])) {
+            try {
+              const watcher = watch(dir, (_, file) => {
+                if (!file || /^(?:(state|archon)\.db(-wal)?|heartbeat\.json)$/.test(file)) schedule();
+              });
+              watcher.on('error', () => { watcher.close(); });
+              watchers.push(watcher);
+            } catch { /* Periodic snapshots cover missing directories. */ }
+          }
+          heartbeat = setInterval(schedule, 15000);
+        }
+        if (!refreshing) void publish();
+      },
+      cancel() { stop(); },
+    });
+  }
   return async r => {
     const headers: Record<string, string> = {
       'X-Content-Type-Options': 'nosniff',
@@ -387,6 +494,10 @@ export function handler(
     }
     if (url.pathname === '/sa/data') return respond(JSON.stringify(get()), 200, 'application/json');
     if (url.pathname === '/sa/events') {
+      if (url.searchParams.get('stream') === '1' || r.headers.get('accept')?.includes('text/event-stream'))
+        return new Response(r.method === 'HEAD' ? null : subscribe(r.signal), {
+          headers: { ...headers, 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' },
+        });
       try {
         const page = hudEvents(url.searchParams.get('after'), url.searchParams.get('limit'));
         return respond(JSON.stringify(page), 200, 'application/json');
@@ -466,7 +577,7 @@ export function createDemandSnapshot(
 ): {
   snapshot: () => Snapshot;
   snapshotAt: () => string | undefined;
-  update: () => Promise<void>;
+  update: (force?: boolean) => Promise<void>;
 } {
   let snapshot: Snapshot = { summary: {}, rows: [], at: new Date().toISOString() };
   let pending: Promise<void> | undefined;
@@ -502,7 +613,11 @@ export function createDemandSnapshot(
   return {
     snapshot: () => snapshot,
     snapshotAt: () => (loadedAt === undefined ? undefined : new Date(loadedAt).toISOString()),
-    update: () => {
+    update: force => {
+      if (force) {
+        viewedAt = undefined;
+        return reload();
+      }
       viewedAt = now();
       if (loadedAt === undefined) return reload();
       if (now() - loadedAt >= freshMs) void reload().catch(logFailure);
@@ -692,7 +807,11 @@ async function serve(): Promise<void> {
     server = Bun.serve({
       hostname: '127.0.0.1',
       port,
-      fetch: consoleHandler,
+      fetch(request, server) {
+        const url = new URL(request.url);
+        if (url.pathname === '/sa/events' && (url.searchParams.get('stream') === '1' || request.headers.get('accept')?.includes('text/event-stream'))) server.timeout(request, 0);
+        return consoleHandler(request);
+      },
     });
     writeAtomic(
       stateFile(),

@@ -265,7 +265,8 @@ test('手机宽度使用紧凑投影并区分阶段异常与停摆', () => {
       expect(lines[1]).toMatch(/异常0.*数据0s前.*跑2.*等1/);
       expect(lines).toContain('+1 条需处理');
       expect(lines.find(line => line.includes('当前 run-1 · 验收 · 已用 2m'))).toBeDefined();
-      expect(lines).toContain('+1 个 run');
+      expect(lines.find(line => line.includes('在跑 run-2 · 验收 · 已用 2m'))).toBeDefined();
+      expect(lines).not.toContain('+1 个 run');
       const quotaStart = lines.findIndex(line => line.startsWith('额度：'));
       expect(quotaStart).toBeGreaterThan(0);
       expect(
@@ -280,6 +281,11 @@ test('手机宽度使用紧凑投影并区分阶段异常与停摆', () => {
       expect(lines.length).toBeLessThanOrEqual(rows - 1);
     }
   }
+  const crowded = frame(heartbeat(['idle', 'working', 'working', 'working']), 40, 10, quota)
+    .split('\n')
+    .map(Bun.stripANSI);
+  expect(crowded.some(line => /^\+\d+ 个 run$/.test(line))).toBe(true);
+  expect(crowded.length).toBeLessThanOrEqual(9);
   const failed = { at: new Date(now).toISOString(), failover: { ok: false, error: 'down' } };
   expect(frame(value, 40, 24, quota, undefined, failed)).toContain('巡检运行中·failover异常');
   expect(frame(value, 40, 24, quota, undefined, failed)).not.toContain('巡检可能停了');

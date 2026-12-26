@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { defaultHeartbeatAllRoots, heartbeatCli } from '../src/cli-subcommands';
+import { repoScope } from '../src/coord';
+import { WETAMP } from '../src/config';
 import { gitRepo, tmp } from './helpers';
 
 const modulePath = join(import.meta.dir, '../hooks/heartbeat-panel.cjs');
@@ -286,4 +289,81 @@ test('concurrent ensures create once with the right command and failures stay co
   expect(readFileSync(join(failed.home, 'logs/heartbeat-panel.log'), 'utf8')).toContain(
     'terminal_close_failed'
   );
+});
+
+test('orca-board 与引擎主检出默认启用 --all，显式 --cwd 保持单仓过滤', async () => {
+  const f = fixture(),
+    board = join(f.home, 'orca-board'),
+    alias = join(f.home, 'board-link');
+  mkdirSync(board, { recursive: true });
+  symlinkSync(board, alias);
+  expect(
+    Bun.spawnSync([process.execPath, modulePath, 'ensure', alias, '0'], {
+      env: f.env,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    }).exitCode
+  ).toBe(0);
+  expect(
+    invocations(f.calls)
+      .find(call => call[1] === 'create')!
+      .join(' ')
+  ).toContain(`'heartbeat' '--watch' '--all'`);
+  const savedHome = process.env.SUPERAGENT_HOME,
+    savedCwd = process.cwd(),
+    logs: string[] = [],
+    origLog = console.log;
+  const repoA = gitRepo(tmp()),
+    repoB = gitRepo(tmp());
+  writeFileSync(
+    join(f.home, 'heartbeat.json'),
+    JSON.stringify({
+      at: new Date().toISOString(),
+      reclaim_pending: 0,
+      unowned: 0,
+      unreadable: 0,
+      marshals: [
+        {
+          owner: 'unknown',
+          owner_key: 'unknown',
+          cwd: repoA,
+          repo_path: repoA,
+          project: 'projA',
+          running: [],
+          waiting: [],
+          line: '',
+        },
+        {
+          owner: 'unknown',
+          owner_key: 'unknown',
+          cwd: repoB,
+          repo_path: repoB,
+          project: 'projB',
+          running: [],
+          waiting: [],
+          line: '',
+        },
+      ],
+    })
+  );
+  try {
+    process.env.SUPERAGENT_HOME = f.home;
+    console.log = (s: unknown) => logs.push(String(s));
+    for (const dir of [board, dirname(repoScope(WETAMP).id)]) {
+      process.chdir(dir);
+      logs.length = 0;
+      expect(await heartbeatCli(['heartbeat'])).toBe(0);
+      expect(logs.join('\n')).toContain('projA、projB');
+    }
+    logs.length = 0;
+    expect(await heartbeatCli(['heartbeat', '--cwd', repoA])).toBe(0);
+    expect(logs.join('\n')).toContain('projA');
+    expect(logs.join('\n')).not.toContain('projB');
+    expect(defaultHeartbeatAllRoots(f.home, join(tmp(), 'wetamp'))).toHaveLength(2);
+  } finally {
+    console.log = origLog;
+    process.chdir(savedCwd);
+    if (savedHome === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = savedHome;
+  }
 });
