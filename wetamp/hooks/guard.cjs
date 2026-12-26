@@ -330,12 +330,23 @@ function commanderGate(payload, client, env, text, root) {
   }
 }
 
-function workerTurnBudget() {
+const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const STUCK_CMD_MSG =
+  'G-S 检测到连续重复执行相同命令打转无新进展。禁止原样盲试：请立即换最小定位手段、回退死胡同改动，或将非阻断边缘项记入 deviations 直接收口提交。';
+function workerTurnBudget(env = process.env) {
   const cfg = policy.worker_turn_budget;
   if (cfg === undefined) return { warn: 60, max: 85 };
   if (!cfg || typeof cfg !== 'object') return null;
-  const warn = cfg.warn === undefined ? 60 : cfg.warn;
-  const max = cfg.max === undefined ? 85 : cfg.max;
+  const size = env.SA_PKG_THOROUGH !== '1' && typeof env.SA_PKG_SIZE === 'string'
+    ? env.SA_PKG_SIZE.trim().toUpperCase()
+    : '';
+  const tier =
+    size && cfg.by_size && typeof cfg.by_size === 'object' && Object.hasOwn(cfg.by_size, size) &&
+    cfg.by_size[size] && typeof cfg.by_size[size] === 'object'
+      ? cfg.by_size[size]
+      : cfg;
+  const warn = tier.warn === undefined ? (cfg.warn === undefined ? 60 : cfg.warn) : tier.warn;
+  const max = tier.max === undefined ? (cfg.max === undefined ? 85 : cfg.max) : tier.max;
   if (
     typeof warn !== 'number' || !Number.isFinite(warn) || warn <= 0 ||
     typeof max !== 'number' || !Number.isFinite(max) || max <= 0
@@ -348,6 +359,75 @@ function workerTurnStateFile(payload, env) {
     payload.session_id || payload.conversationId || payload.transcript_path || payload.transcriptPath || ''
   ).trim();
   return scope || session ? sessionStateFile(saHome(env), `${scope}:${session}`) : null;
+}
+function normalizeShellAction(raw) {
+  let text = raw.trim();
+  while (text.startsWith(REDACT_PREFIX)) text = text.slice(REDACT_PREFIX.length).trim();
+  return `cmd:${text.replace(/\s+/g, ' ')}`;
+}
+function workerAction(payload, client, env) {
+  const name = String(payload.tool_name || payload.toolCall?.name || '');
+  const input =
+    payload.tool_input && typeof payload.tool_input === 'object'
+      ? payload.tool_input
+      : payload.toolCall?.args && typeof payload.toolCall.args === 'object'
+        ? payload.toolCall.args
+        : {};
+  const cwd =
+    typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd) ? payload.cwd : process.cwd();
+  const shell =
+    client === 'agy'
+      ? name === 'run_command' && typeof input.CommandLine === 'string'
+        ? input.CommandLine
+        : undefined
+      : shellText(name, input);
+  if (shell !== undefined) return { kind: 'shell', action: normalizeShellAction(shell) };
+  let target = null;
+  try {
+    if (client === 'agy' && (AGY_WRITES.has(name) || AGY_EDITS.has(name))) {
+      const raw = name === 'edit_file' ? input.Path || input.TargetFile : input.TargetFile || input.Path;
+      if (typeof raw === 'string' && raw.trim()) {
+        const decoded = redline.agyPath(raw);
+        target = resolvePath(path.resolve(cwd, decoded === raw ? redline.expand(raw, env) : decoded));
+      }
+    } else if (client !== 'agy' && name === 'apply_patch') {
+      const files = [...new Set(
+        microEdit.patchEdits(input)
+          .map(e => (typeof e.file === 'string' && e.file.trim() ? resolvePath(path.resolve(cwd, e.file)) : ''))
+          .filter(Boolean)
+      )].sort();
+      if (files.length) target = files.join(',');
+    } else if (client !== 'agy' && WORKER_EDIT_TOOLS.has(name)) {
+      const raw = input.file_path || input.notebook_path;
+      if (typeof raw === 'string' && raw.trim())
+        target = resolvePath(path.resolve(cwd, redline.expand(raw, env)));
+    }
+  } catch {
+    target = null;
+  }
+  return target ? { kind: 'edit', path: target, action: `edit:${target}` } : { kind: 'other', action: `tool:${name}` };
+}
+function detectStuck(recent, edit, isEdit) {
+  const last = recent.at(-1);
+  if (
+    typeof last === 'string' && last.startsWith('cmd:') &&
+    recent.length >= 4 && recent.slice(-4).every(item => item === last)
+  )
+    return { key: `repeat:${last}`, reason: STUCK_CMD_MSG };
+  if (
+    recent.length === 6 &&
+    recent.every(item => typeof item === 'string' && item.startsWith('cmd:')) &&
+    recent[0] === recent[2] && recent[2] === recent[4] &&
+    recent[1] === recent[3] && recent[3] === recent[5] &&
+    recent[0] !== recent[1]
+  )
+    return { key: `osc:${[recent[0], recent[1]].sort().join('\0')}`, reason: STUCK_CMD_MSG };
+  if (isEdit && edit && edit.count >= 5)
+    return {
+      key: `edit:${edit.path}`,
+      reason: `G-S 已连续修改同一文件 ${edit.count} 次未运行任何验证命令；请停止过度防御盲改，立即运行一次 brief 中的定向 accept 命令根据真实结果收口。`,
+    };
+  return null;
 }
 function workerTurnGate(payload, client, env = process.env) {
   try {
@@ -370,14 +450,18 @@ function workerTurnGate(payload, client, env = process.env) {
         withState(file, state => {
           state.worker_tool_calls = 0;
           state.worker_warned = false;
+          state.recent_actions = [];
+          state.consec_edit = null;
+          state.stuck_notices = [];
         });
       return null;
     }
     if (event !== 'PreToolUse') return null;
     const toolName = String(payload.tool_name || payload.toolCall?.name || '');
     if (client === 'agy' && toolName === 'finish') return null;
-    const budget = workerTurnBudget();
+    const budget = workerTurnBudget(env);
     if (!budget) return null;
+    const act = workerAction(payload, client, env);
     return withState(file, state => {
       const calls = state.worker_tool_calls === undefined ? 0 : state.worker_tool_calls;
       if (!Number.isSafeInteger(calls) || calls < 0) return null;
@@ -386,20 +470,34 @@ function workerTurnGate(payload, client, env = process.env) {
         const msg = `G-W 当前节点工具调用已达上限（${budget.max} 次），禁止继续调用工具。请勿重试任何工具，立即基于当前已完成的代码修改输出最终结构化 JSON 结果（若已完成填 status:"done"，未完成填 status:"partial"、error_class:"budget_exhausted" 并如实记录 changed_files 与 notes），保留工作树交由引擎验收或热续接。`;
         return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
       }
-      if (count < budget.warn) {
-        state.worker_tool_calls = count;
-        return null;
+      const recent = Array.isArray(state.recent_actions) ? state.recent_actions : [];
+      const notices = Array.isArray(state.stuck_notices) ? state.stuck_notices : [];
+      const prevEdit =
+        state.consec_edit && typeof state.consec_edit === 'object' &&
+        typeof state.consec_edit.path === 'string' && Number.isSafeInteger(state.consec_edit.count)
+          ? state.consec_edit
+          : null;
+      const nextRecent = [...recent, act.action].slice(-6);
+      const nextEdit =
+        act.kind === 'shell'
+          ? null
+          : act.kind === 'edit'
+            ? { path: act.path, count: prevEdit?.path === act.path ? prevEdit.count + 1 : 1 }
+            : prevEdit;
+      const stuck = detectStuck(nextRecent, nextEdit, act.kind === 'edit');
+      if (stuck && !notices.includes(stuck.key)) {
+        state.stuck_notices = [...notices, stuck.key];
+        return client === 'agy' ? { decision: 'deny', reason: stuck.reason } : deny(stuck.reason, 'stuck');
       }
       const warnMsg = `SUPERAGENT 轮次收敛提醒（${count}/${budget.max}）：当前节点工具调用已达预警线，请停止支线探索，完成最小定向验证后立即输出最终结构化结果交回。`;
-      if (client === 'agy') {
-        if (state.worker_warned) {
-          state.worker_tool_calls = count;
-          return null;
-        }
+      if (count >= budget.warn && client === 'agy' && !state.worker_warned) {
         state.worker_warned = true;
         return agyNotice(warnMsg);
       }
       state.worker_tool_calls = count;
+      state.recent_actions = nextRecent;
+      state.consec_edit = nextEdit;
+      if (count < budget.warn || client === 'agy') return null;
       return { systemMessage: warnMsg };
     });
   } catch {
@@ -676,7 +774,7 @@ async function decideAgy(payload, env, latestInput) {
   }
   if (derived) {
     const budget = workerTurnGate(
-      { ...payload, hook_event_name: 'PreToolUse', cwd, tool_name: name },
+      { ...payload, hook_event_name: 'PreToolUse', cwd, tool_name: name, tool_input: args },
       'agy',
       env
     );

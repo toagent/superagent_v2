@@ -65,7 +65,15 @@
       "allow_new_code_files": false
     },
     "commander_gate": { "mode": "block", "investigate_calls": 100 },
-    "worker_turn_budget": { "warn": 60, "max": 85 },
+    "worker_turn_budget": {
+      "warn": 60,
+      "max": 85,
+      "by_size": {
+        "S": { "warn": 25, "max": 40 },
+        "M": { "warn": 45, "max": 65 },
+        "L": { "warn": 60, "max": 85 }
+      }
+    },
     "risk_paths": [
       "**/auth/**",
       "**/authentication/**",

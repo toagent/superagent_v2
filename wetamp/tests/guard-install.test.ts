@@ -424,7 +424,7 @@ function budgetFixture(budget: Record<string, unknown>) {
     const argv = unset ? ['env', '-u', 'SUPERAGENT_HOME', '-u', 'ARCHON_HOME', 'node', guard, client] : ['node', guard, client];
     const p = Bun.spawnSync(argv, {
       stdin: Buffer.from(JSON.stringify(payload)),
-      env: { ...process.env, HOME: root, SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', ...env },
+      env: { ...process.env, HOME: root, SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', SA_PKG_SIZE: '', SA_PKG_THOROUGH: '', ...env },
       stdout: 'pipe', stderr: 'pipe',
     });
     expect(p.exitCode, p.stderr.toString()).toBe(0);
@@ -498,4 +498,100 @@ test('worker turn budget: non-general roles unaffected and unset/empty/unwritabl
   const off = budgetFixture({ warn: 0, max: 0 });
   for (let i = 0; i < 3; i++)
     expect(off.call('claude', off.pre('claude', 'off'), { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'off' })).toBeNull();
+});
+
+// prettier-ignore
+const deniedReason = (client: string, res: Record<string, any> | null) =>
+  client === 'agy' ? (res?.decision === 'deny' ? res.reason : undefined) : res?.hookSpecificOutput?.permissionDecision === 'deny' ? res.hookSpecificOutput.permissionDecisionReason : undefined;
+// prettier-ignore
+const shellCall = (root: string, client: string, sid: string, command: string, codexTool = 'exec_command') =>
+  client === 'agy'
+    ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: command } } }
+    : { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: client === 'claude' ? 'Bash' : codexTool, tool_input: { command } };
+
+// prettier-ignore
+test('worker turn budget: by_size S/M/L tiers, SA_PKG_THOROUGH=1 fallback, and unset SUPERAGENT_HOME', () => {
+  const { root, call } = budgetFixture({
+    warn: 3, max: 4,
+    by_size: { S: { warn: 1, max: 2 }, M: { warn: 2, max: 3 }, L: { warn: 3, max: 4 } },
+  });
+  for (const [client, sid, extra, unset, warn, max] of [
+    ['claude', 'sz-s', { SA_PKG_SIZE: 'S' }, false, 1, 2],
+    ['codex', 'sz-m', { SA_PKG_SIZE: 'M' }, false, 2, 3],
+    ['claude', 'sz-l', { SA_PKG_SIZE: 'L' }, false, 3, 4],
+    ['claude', 'sz-thorough', { SA_PKG_SIZE: 'S', SA_PKG_THOROUGH: '1' }, false, 3, 4],
+    ['codex', 'sz-unset', { HOME: join(root, 'h-unset') }, true, 3, 4],
+  ] as const) {
+    const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid, ...extra };
+    for (let i = 1; i <= max; i++) {
+      const res = call(client, shellCall(root, client, sid, `echo step-${i}`), env, unset);
+      if (i < warn) expect(res).toBeNull();
+      else expect(res?.systemMessage).toContain(`轮次收敛提醒（${i}/${max}）`);
+    }
+    expect(deniedReason(client, call(client, shellCall(root, client, sid, `echo step-${max + 1}`), env, unset))).toContain(`已达上限（${max} 次）`);
+  }
+  const agyEnv = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'sz-agy', SA_PKG_SIZE: 'S', HOME: join(root, 'h-agy') };
+  expect(call('agy', shellCall(root, 'agy', 'sz-agy', 'echo 1'), agyEnv, true)?.reason).toContain('轮次收敛提醒（1/2）');
+  expect(call('agy', shellCall(root, 'agy', 'sz-agy', 'echo 1'), agyEnv, true)).toEqual({ decision: 'allow' });
+  expect(call('agy', shellCall(root, 'agy', 'sz-agy', 'echo 2'), agyEnv, true)).toEqual({ decision: 'allow' });
+  expect(deniedReason('agy', call('agy', shellCall(root, 'agy', 'sz-agy', 'echo 3'), agyEnv, true))).toContain('已达上限（2 次）');
+  expect(call('agy', { hookEventName: 'PreToolUse', conversationId: 'sz-agy', cwd: root, toolCall: { name: 'finish', args: {} } }, agyEnv, true)).toEqual({ decision: 'allow' });
+});
+
+// prettier-ignore
+test('stuck detector: 4x repeat and 6-step A-B oscillation deny once across clients and reset on hooks', () => {
+  const { root, call } = budgetFixture({ warn: 30, max: 40 }), prefix = '. ~/.wetamp/jail/sa-redact.sh;';
+  for (const [client, resetPayload] of [
+    ['claude', { hook_event_name: 'SessionStart', session_id: 'stk-claude', cwd: root }],
+    ['codex', { hook_event_name: 'UserPromptSubmit', session_id: 'stk-codex', cwd: root, prompt: 'go' }],
+    ['agy', { hookEventName: 'PreInvocation', conversationId: 'stk-agy', cwd: root }],
+  ] as const) {
+    const sid = `stk-${client}`, env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid };
+    const run = (c: string) => call(client, shellCall(root, client, sid, c, 'shell_command'), env);
+    for (const c of ['bun test', `${prefix}  bun   test`, ' bun  test ']) expect(deniedReason(client, run(c))).toBeUndefined();
+    const hit = run(`${prefix} bun test`);
+    expect(deniedReason(client, hit)).toContain('G-S 检测到连续重复执行相同命令打转无新进展');
+    if (client !== 'agy')
+      expect(client === 'claude' ? hit?.superagentPermissionCategory : hit?.systemMessage).toBe(client === 'claude' ? 'stuck' : 'superagent.permission.stuck');
+    expect(deniedReason(client, run('bun test'))).toBeUndefined();
+    for (const c of ['cmd-a', 'cmd-b', 'cmd-a', 'cmd-b', 'cmd-a']) expect(deniedReason(client, run(c))).toBeUndefined();
+    expect(deniedReason(client, run('cmd-b'))).toContain('G-S 检测到连续重复执行相同命令打转无新进展');
+    expect(deniedReason(client, run('cmd-b'))).toBeUndefined();
+    expect(deniedReason(client, run('cmd-a'))).toBeUndefined();
+    call(client, resetPayload, env);
+    for (let i = 0; i < 3; i++) expect(deniedReason(client, run('bun test'))).toBeUndefined();
+    expect(deniedReason(client, run('bun test'))).toContain('G-S 检测到连续重复执行相同命令打转无新进展');
+  }
+  for (const role of ['', 'reviewer'])
+    for (let i = 0; i < 5; i++)
+      expect(deniedReason('claude', call('claude', shellCall(root, 'claude', `r-${role}`, 'bun test'), { SUPERAGENT_ROLE: role, SA_JOB_ID: `stk-${role || 'cmd'}` }))).toBeUndefined();
+});
+
+// prettier-ignore
+test('stuck detector: 5 consecutive blind edits deny once, shell resets counter, and agy finish stays exempt', () => {
+  const { root, call } = budgetFixture({ warn: 30, max: 40 }), target = join(root, 'target.ts');
+  writeFileSync(target, 'v0\n');
+  const patch = '*** Begin Patch\n*** Update File: target.ts\n@@\n-v0\n+v1\n*** End Patch';
+  const edit = (client: string, sid: string) =>
+    client === 'agy'
+      ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'edit_file', args: { Path: target, Target: 'v0', Replacement: 'v1' } } }
+      : client === 'claude'
+        ? { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: target, old_string: 'v0', new_string: 'v1' } }
+        : { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'apply_patch', tool_input: { input: patch } };
+  for (const client of ['claude', 'codex', 'agy'] as const) {
+    const sid = `edit-${client}`, env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid };
+    for (let i = 0; i < 4; i++) expect(deniedReason(client, call(client, edit(client, sid), env))).toBeUndefined();
+    const read = client === 'agy'
+      ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'read_file', args: { Path: target } } }
+      : { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Read', tool_input: { file_path: target } };
+    expect(deniedReason(client, call(client, read, env))).toBeUndefined();
+    expect(deniedReason(client, call(client, edit(client, sid), env))).toContain('G-S 已连续修改同一文件 5 次未运行任何验证命令');
+    expect(deniedReason(client, call(client, edit(client, sid), env))).toBeUndefined();
+    if (client === 'agy')
+      expect(call('agy', { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'finish', args: {} } }, env)).toEqual({ decision: 'allow' });
+    const sid2 = `edit-reset-${client}`, env2 = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid2 };
+    for (let i = 0; i < 4; i++) expect(deniedReason(client, call(client, edit(client, sid2), env2))).toBeUndefined();
+    expect(deniedReason(client, call(client, shellCall(root, client, sid2, 'bun test'), env2))).toBeUndefined();
+    for (let i = 0; i < 4; i++) expect(deniedReason(client, call(client, edit(client, sid2), env2))).toBeUndefined();
+  }
 });

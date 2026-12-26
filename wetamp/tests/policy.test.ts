@@ -531,9 +531,17 @@ test('superagent lease store, workspace hook, and entry files enforce fences and
 test('worker_turn_budget policy defaults are snapshotted and hashed', () => {
   const tiers = loadTiers();
   const frozen = snapshotPolicy(tiers) as Record<string, unknown>;
-  expect(frozen.worker_turn_budget).toEqual({ warn: 60, max: 85 });
-  expect(loadPolicy('').worker_turn_budget).toEqual({ warn: 60, max: 85 });
+  const expected = {
+    warn: 60,
+    max: 85,
+    by_size: { S: { warn: 25, max: 40 }, M: { warn: 45, max: 65 }, L: { warn: 60, max: 85 } },
+  };
+  expect(frozen.worker_turn_budget).toEqual(expected);
+  expect(loadPolicy('').worker_turn_budget).toEqual(expected);
   const altered = structuredClone(tiers) as typeof tiers & { policy: Record<string, unknown> };
-  altered.policy.worker_turn_budget = { warn: 30, max: 50 };
+  altered.policy.worker_turn_budget = {
+    ...expected,
+    by_size: { ...expected.by_size, S: { warn: 20, max: 35 } },
+  };
   expect(snapshotPolicy(altered).hash).not.toBe(frozen.hash);
 });
