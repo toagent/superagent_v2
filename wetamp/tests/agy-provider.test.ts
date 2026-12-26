@@ -114,7 +114,12 @@ test('回放事件，校验工作目录、环境、原始模型标识和结构�
   ]);
   expect(JSON.parse(readFileSync(join(f.home, 'stdin'), 'utf8'))).toEqual({
     event: 'user',
-    message: { role: 'user', content: '检查' },
+    message: {
+      role: 'user',
+      content: expect.stringMatching(
+        /终端.*rg.*find.*禁止调用.*grep_search.*mcp_.*已确认存在.*文件。\n\n检查$/
+      ),
+    },
   });
   expect(readFileSync(join(f.home, 'cwd'), 'utf8').trim()).toBe(f.cwd);
   expect(readFileSync(join(f.home, 'env'), 'utf8')).toBe('node-env');
@@ -485,7 +490,7 @@ test('真实 policy wrapper 从冻结路由派发 agy，失败后用新会话修
     expect(readFileSync(join(f.home, 'args'), 'utf8')).not.toContain(pack);
     expect(JSON.parse(readFileSync(join(f.home, 'stdin'), 'utf8'))).toEqual({
       event: 'user',
-      message: { role: 'user', content: `${pack}.no-skills.md` },
+      message: { role: 'user', content: expect.stringContaining(`\n\n${pack}.no-skills.md`) },
     });
     const attempts = readPolicyAttempts(artifacts);
     expect(attempts.map(a => [a.node, a.provider, a.status])).toEqual([

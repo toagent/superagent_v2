@@ -237,7 +237,12 @@ export async function* runAgy(
       cwd,
       env,
       detached: true,
-      stdin: new Blob([agyInput(prompt)]),
+      stdin: new Blob([
+        agyInput(
+          '代码检索请用输出经过秘密遮蔽的终端命令（rg、find），禁止调用 grep_search 或 mcp_* 批量搜索工具，其输出在送入模型前无法遮蔽。原生读取仅用于已确认存在的文件。\n\n' +
+            prompt
+        ),
+      ]),
       stderr: 'pipe',
     });
   } catch {

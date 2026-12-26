@@ -2154,6 +2154,10 @@ describe('renderBrief', () => {
     const caps = capsOf(fixture, p, []);
     const brief = renderBrief(p, '/GEN/hints/core.md', caps);
     expect(brief).toContain('净增行数上限：0');
+    expect(brief).toContain(
+      'CONTEXT_PACK 无重跑提示即表示该可选文件不存在，切勿直接用原生工具读取'
+    );
+    expect(brief).toContain('先用终端 `test -f` 确认存在后再读');
     expect(brief).not.toContain('规模参考目标');
     expect(brief).toContain(
       "bun '/GEN/.archon/scripts/sa-check.ts' net-lines '/GEN/attempts/.packages/core.net-lines.json'"
