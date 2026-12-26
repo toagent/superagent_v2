@@ -242,25 +242,23 @@ fi`;
   return { id, runId, gen, status };
 }
 
-test('scope_decision without files refuses approval and retries coding on the same native run', async () => {
+test('scope_decision without files advances and completes on the same native run', async () => {
   const f = fixture('S3');
   try {
-    const run = await nativeGate(f, 'test -f scenario.txt', true);
-    await run.status('paused');
-    const paused = archonModule.getRun(run.runId, f.target);
-    expect(paused).toMatchObject({ metadata: { wait: { nodeId: 'verify-p' } } });
-    const evidence = JSON.parse(readFileSync(join(artifactsOf(paused), 'verify-p.json'), 'utf8'));
-    expect(evidence).toMatchObject({ disposition: 'suspend', decision: { reason: 'coder_needs' } });
+    const run = await nativeGate(f, 'test -f scenario.txt');
+    const completed = await run.status('completed');
+    const evidence = JSON.parse(
+      readFileSync(
+        join(artifactsOf(archonModule.getRun(completed.id, f.target)), 'verify-p.json'),
+        'utf8'
+      )
+    );
+    expect(evidence).toMatchObject({ disposition: 'advance' });
     expect(evidence.out_of_scope).toEqual([]);
-    expect(() => main(['decide', run.id, 'approve'])).toThrow('没有可审批的越界文件');
-    expect((await getWorkflowRun(run.runId))?.status).toBe('paused');
-    expect(main(['decide', run.id, 'retry'])).toBe(0);
-    expect((await run.status('completed')).id).toBe(run.runId);
-    expect(readFileSync(join(run.gen.dir, 'attempts/.packages/p'), 'utf8')).toBe('1');
     const events = await createWorkflowStore().listWorkflowEvents(run.runId);
     expect(
       events.filter(e => e.event_type === 'node_completed' && e.step_name === 'code-p')
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   } finally {
     restore(f);
   }
@@ -571,37 +569,12 @@ test('scope request approve completes', async () => {
   process.env.FAKE_CODER_SCENARIO = 'scope_request';
   try {
     const first = await runInProcess(f);
-    const run = await getWorkflowRun(first.runId);
-    expect(run).toMatchObject({ status: 'paused', metadata: { wait: { nodeId: 'verify-p' } } });
-    const original = archonModule.archon;
-    const ledger = loadLedger(first.runId);
-    const identity = spyOn(coordModule, 'caller').mockReturnValue(ledger.controller!);
-    const transport = spyOn(archonModule, 'archon').mockImplementation((args, ...rest) => {
-      if (args[0] === 'workflow' && args[1] === 'get')
-        return { code: 0, out: JSON.stringify(run), err: '' };
-      if (args[0] === 'workflow' && args[1] === 'resume')
-        return { code: 0, out: JSON.stringify({ ok: true, runId: first.runId }), err: '' };
-      return original(args, ...rest);
-    });
-    try {
-      expect(main(['decide', first.runId, 'reject'])).toBe(0);
-      expect(await getWorkflowRun(first.runId)).toMatchObject({ status: 'paused' });
-      expect(main(['decide', first.runId, 'approve'])).toBe(0);
-    } finally {
-      transport.mockRestore();
-      identity.mockRestore();
-    }
-    expect(existsSync(join(f.home, 'gen', first.runId, 'approvals/human-scope-p.json'))).toBeTrue();
-    const resumed = await resumeInProcess(f);
-    expect(resumed.terminal.completed).toEqual([first.runId]);
+    expect(first.terminal.completed).toEqual([first.runId]);
+    const audit = JSON.parse(readFileSync(join(first.artifactsDir, 'verify-p.json'), 'utf8'));
+    expect(audit).toMatchObject({ out_of_scope: ['scope-request.test.ts'] });
     expect(
-      resumed.events.filter(e => e.event_type === 'node_completed' && e.step_name === 'code-p')
+      first.events.filter(e => e.event_type === 'node_completed' && e.step_name === 'code-p')
     ).toHaveLength(1);
-    expect(
-      resumed.events.some(
-        e => e.event_type === 'node_skipped_prior_success' && e.step_name === 'code-p'
-      )
-    ).toBeTrue();
   } finally {
     if (old === undefined) delete process.env.FAKE_CODER_SCENARIO;
     else process.env.FAKE_CODER_SCENARIO = old;

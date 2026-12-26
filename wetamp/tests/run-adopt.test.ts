@@ -188,7 +188,8 @@ test.each([undefined, 'codex', 'gemini'] as const)('run --adopt inherits the AI 
   const workflow = vendor ? workflowOf(ledger.gen_dir, ledger.workflow) : makeTestResolvedWorkflow({ name: 'adopt' });
   if (vendor) for (const id of ['code-core', 'repair-core']) {
     expect(workflow.nodes.find(node => node.id === id)).toMatchObject({
-      model: vendor === 'codex' ? '@sa-coder-0' : '@sa-coder-1', ...(vendor === 'gemini' ? { context: 'fresh' } : {}),
+      model: vendor === 'codex' ? '@sa-coder-0' : '@sa-coder-1',
+      ...(vendor === 'gemini' ? { context: id === 'repair-core' ? { resume: 'code-core' } : 'fresh' } : {}),
     });
   }
   let assistant: 'claude' | 'codex' = 'claude';
