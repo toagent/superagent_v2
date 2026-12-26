@@ -1,3 +1,4 @@
+import { observedUsage } from './events';
 import { createLoader } from '../board/data';
 import { overview, type WebSnapshot } from './server';
 
@@ -27,7 +28,7 @@ process.on('message', (message: { id: number; limit: number }) => {
         at: snapshot.at,
         summary: {},
         rows: [],
-        web: overview(snapshot),
+        web: overview(snapshot, snapshot.at, new Date().toISOString(), observedUsage(snapshot)),
       };
       send({
         id,
