@@ -150,13 +150,23 @@ export interface Cockpit {
 }
 const decisionText = (d: NonNullable<CockpitRun['decision']>): string =>
   `${d.event} 是=${d.yes} 否=${d.no}`;
+interface Receipt {
+  model: string | null;
+  total: number;
+  owner: { run_id: string; role?: import('./workflow').Role };
+}
+export interface Observations {
+  today: Receipt[];
+  runs: Map<string, number>;
+}
+
 /** Pure projection shared by Ink and HTTP; collection remains owned by the existing loader/cache. */
-export function cockpit(s: Snapshot, now = Date.now()): Cockpit {
+export function cockpit(s: Snapshot, now = Date.now(), observed?: Observations): Cockpit {
   const day = engineDay(now),
     c = s.usage;
   const daily = c?.daily.filter(d => d.day === day) ?? [];
   const known = c?.status === 'ok' && daily.length > 0;
-  // A day-scoped result from the existing usage collector proves role/day attribution. Older caches stay unknown.
+  // A partial collector can still prove the sessions that succeeded for this day.
   const byRole = new Map<string, number>();
   const tokenRows = ['元帅', '军师', '将军', '未归属'].map(role => ({
     role,
@@ -164,13 +174,18 @@ export function cockpit(s: Snapshot, now = Date.now()): Cockpit {
     models: {} as Record<string, number>,
   }));
   const todaySessions =
-    c?.today?.day === day && c.today.status === 'ok'
+    c?.today?.day === day && (c.today.status === 'ok' || (observed && c.today.sessions.length))
       ? c.today.sessions
       : c?.since === day.replaceAll('-', '')
         ? c.sessions
         : null;
-  if (known && todaySessions)
-    for (const x of todaySessions)
+  const hasUsage = Boolean(
+    (known && todaySessions !== null) ||
+    (observed && (observed.today.length > 0 || (todaySessions?.length ?? 0) > 0))
+  );
+  const receipts = observed?.today.map(x => ({ ...x, parts: undefined })) ?? [];
+  if (hasUsage)
+    for (const x of [...(todaySessions ?? []), ...receipts])
       for (const p of x.parts?.length ? x.parts : [x]) {
         const tag = roleTag(x.owner?.role, p.model);
         byRole.set(tag, (byRole.get(tag) ?? 0) + p.total);
@@ -195,8 +210,9 @@ export function cockpit(s: Snapshot, now = Date.now()): Cockpit {
   }
   const runTokens = (id: string, field: 'run_id' | 'job_id' = 'run_id'): string => {
     const xs = (field === 'run_id' ? byRun : byJob).get(id) ?? [];
-    return c?.status === 'ok' && xs.length
-      ? fmtTokens(xs.reduce((n, x) => n + x.total, 0))
+    const extra = field === 'run_id' ? observed?.runs.get(id) : undefined;
+    return ((c?.status === 'ok' || observed) && xs.length) || extra !== undefined
+      ? fmtTokens(xs.reduce((n, x) => n + x.total, extra ?? 0))
       : '未知';
   };
   const project = (r: BoardRow, why?: string): CockpitRun => {
@@ -427,7 +443,7 @@ export function cockpit(s: Snapshot, now = Date.now()): Cockpit {
     });
   }
   return {
-    tokenRows: known && todaySessions ? tokenRows.sort((a, b) => b.total - a.total) : null,
+    tokenRows: hasUsage ? tokenRows.sort((a, b) => b.total - a.total) : null,
     metrics: metricsOf(s.rows, s.summary, now),
     tokens: known ? fmtTokens(daily.reduce((n, d) => n + d.total, 0)) : '未知',
     roleTokens: byRole.size

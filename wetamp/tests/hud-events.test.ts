@@ -1,9 +1,11 @@
+import { cockpit } from '../src/board/cockpit';
+import { engineDay } from '../src/config';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handler } from '../src/web/server';
-import { hudEvents, toolKind } from '../src/web/events';
+import { observedUsage, hudEvents, toolKind } from '../src/web/events';
 import { tmp } from './helpers';
 
 function fixture() {
@@ -154,4 +156,88 @@ test('/sa/events shares authentication, avoids snapshot refresh, and rejects Pos
   expect(response.status).toBe(501);
   expect(await response.text()).toContain('Postgres');
   expect(updates).toBe(0);
+});
+
+test('observed receipts survive adoption, exclude historical days and consume cached sessions once', () => {
+  const { db, add } = fixture();
+  const root = process.env.SUPERAGENT_HOME!;
+  const state = new Database(join(root, 'state.db'));
+  try {
+    const file = join(root, 'runs/delivery.json');
+    const record = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...record, adoptions: [{ from: 'old', to: 'engine' }] }));
+    state.exec(`CREATE TABLE policy_attempts(run_id,node,attempt_id,model,provider,tokens_json,updated_at);
+      INSERT INTO policy_attempts VALUES ('old','code-one','a','demo','codex','{"input":9,"output":1}',datetime('now')),
+      ('engine','code-one','b','demo','codex','{"input":10,"output":2}',datetime('now')),
+      ('engine','code-one','b','demo','codex','{"input":10,"output":2}',datetime('now'))`);
+    add(1, 'node_completed', 'code-one', { attempt: { id: 'a' } }, 'old');
+    db.exec("UPDATE remote_agent_workflow_events SET created_at='2020-01-01T00:00:00Z'");
+    add(2, 'node_completed', 'code-one', { attempt: { id: 'b' }, session_id: 'same' });
+    const snap = {
+      at: new Date().toISOString(),
+      rows: [{ run_id: 'delivery' }],
+      summary: {},
+    } as import('../src/board/data').Snapshot;
+    const live = observedUsage(snap);
+    expect(live.runs.get('delivery')).toBe(22);
+    expect(live.today).toMatchObject([{ total: 12, owner: { role: 'coder' } }]);
+    const x = { client: 'codex', id: 'same', total: 12, owner: { run_id: 'delivery' } };
+    snap.usage = {
+      sessions: [x],
+      today: { day: engineDay(Date.now()), sessions: [x] },
+    } as typeof snap.usage;
+    expect(observedUsage(snap).today).toEqual([]);
+    expect(observedUsage(snap).runs.get('delivery')).toBe(10);
+    const other = { ...x, id: 'distinct', total: 7, model: 'demo' };
+    Object.assign(snap.usage!, {
+      status: 'unavailable',
+      daily: [],
+      sessions: [x, other],
+      today: { day: engineDay(Date.now()), status: 'unavailable', sessions: [x, other] },
+    });
+    const partial = observedUsage(snap);
+    const view = cockpit({ ...snap, rows: [] }, Date.parse(snap.at), partial);
+    expect(view.tokenRows?.reduce((n, r) => n + r.total, 0)).toBe(19);
+  } finally {
+    state.close();
+    db.close();
+  }
+});
+
+test('snapshot stream shares refresh and releases both cancel and abort subscriptions', async () => {
+  const { db } = fixture();
+  db.close();
+  let loads = 0;
+  const handle = handler(
+    39890,
+    'fixture',
+    () => ({ running: loads }),
+    'http://unused',
+    fetch,
+    undefined,
+    undefined,
+    async () => {
+      loads++;
+    }
+  );
+  const controller = new AbortController();
+  const request = (path: string, accept = '') =>
+    new Request('http://localhost:39890/sa/events' + path, {
+      signal: controller.signal,
+      headers: { host: 'localhost:39890', accept },
+    });
+  expect((await handle(request('?stream=1'))).status).toBe(401);
+  const first = await handle(request('?t=fixture', 'text/event-stream'));
+  const reader = first.body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('"running":1');
+  const second = await handle(request('?t=fixture&stream=1'));
+  const other = second.body!.getReader();
+  await other.read();
+  await reader.read();
+  writeFileSync(join(process.env.SUPERAGENT_HOME!, 'heartbeat.json'), '{}');
+  await Promise.all([reader.read(), other.read()]);
+  expect(loads).toBe(3);
+  await reader.cancel();
+  controller.abort();
+  expect((await other.read()).done).toBe(true);
 });

@@ -1,10 +1,15 @@
+import { Database } from 'bun:sqlite';
+import { archonRunIds } from '../archon';
+import { clock } from '../ledger-metrics';
+import type { Snapshot } from '../board/data';
+import { sessionKey, type UsageSession } from '../usage';
 import { openSqliteLeaseDatabase } from '@archon/core/workflows/sqlite-lease-store';
 import { tmpdir } from 'node:os';
 import { basename, resolve, sep } from 'node:path';
-import { stageKind } from '../board/cockpit';
+import { stageKind, type Observations } from '../board/cockpit';
 import { workflowRoles, type Role } from '../board/workflow';
 import { loadLedger } from '../cli';
-import { home } from '../config';
+import { engineDay, home } from '../config';
 import { scratch } from '../plan';
 export class HudEventsUnsupported extends Error {}
 type ToolKind = keyof typeof TOOLS | 'mcp' | 'other';
@@ -125,4 +130,134 @@ export function hudEvents(after?: string | null, requestedLimit?: string | null)
   } finally {
     db.close();
   }
+}
+
+export function observedUsage(snapshot: Snapshot): Observations {
+  const result: Observations = { today: [], runs: new Map() };
+  const now = Date.parse(snapshot.at),
+    day = engineDay(now);
+  let state: Database | undefined, archon: Database | undefined;
+  try {
+    state = new Database(resolve(home().sa, 'state.db'), { readonly: true });
+    const attempts = state.query<Record<string, string>, [string]>(
+      'SELECT node,attempt_id,model,provider,tokens_json FROM policy_attempts WHERE run_id=? AND tokens_json IS NOT NULL LIMIT 2048'
+    );
+    try {
+      archon = openSqliteLeaseDatabase(home().archon);
+    } catch {
+      /* Lifetime totals still have evidence. */
+    }
+    const key = (client: string, id: string) => JSON.stringify([client, sessionKey(id)]);
+    const sessions = (xs: UsageSession[] = []) => new Map(xs.map(x => [key(x.client, x.id), x]));
+    const all = sessions(snapshot.usage?.sessions);
+    const today = sessions(
+      snapshot.usage?.today?.day === day && snapshot.usage.today.sessions.length
+        ? snapshot.usage.today.sessions
+        : snapshot.usage?.since === day.replaceAll('-', '')
+          ? snapshot.usage.sessions
+          : []
+    );
+    // Policy retries may share one engine session. Consume each cached balance once.
+    const balance = (xs: Map<string, UsageSession>) =>
+      new Map([...xs].map(([k, v]) => [k, v.total]));
+    const lifetime = balance(all),
+      daily = balance(today);
+    const uncovered = (index: Map<string, number>, k: string, amount: number) => {
+      const available = index.get(k) ?? 0;
+      index.set(k, Math.max(0, available - amount));
+      return Math.max(0, amount - available);
+    };
+    const seen = new Set<string>();
+    let remaining = 4096;
+    for (const row of snapshot.rows.slice(0, 200)) {
+      if (!remaining) break;
+      try {
+        const ledger = loadLedger(row.run_id),
+          roles = workflowRoles(ledger);
+        for (const id of archonRunIds(ledger).reverse().slice(0, 16)) {
+          if (!remaining) break;
+          const indexed = attempts.all(id);
+          if (!indexed.length) continue;
+          // Policy dispatch and engine attempts have independent UUIDs.
+          const events = new Map<string, { created_at: string; session: string }>();
+          try {
+            const rows = archon
+              ?.query<Record<string, string>, [string]>(
+                `SELECT step_name,created_at,data FROM remote_agent_workflow_events
+               WHERE workflow_run_id=? AND event_type IN ('node_completed','node_failed')
+               ORDER BY event_order DESC LIMIT 2048`
+              )
+              .all(id);
+            for (const e of rows ?? []) {
+              let data;
+              try {
+                data = object(JSON.parse(e.data));
+              } catch {
+                continue;
+              }
+              const attempt = object(data.attempt).id;
+              const evidence = {
+                created_at: e.created_at,
+                session: typeof data.session_id === 'string' ? data.session_id : '',
+              };
+              if (!events.has(e.step_name)) events.set(e.step_name, evidence);
+              if (typeof attempt !== 'string') continue;
+              const k = key(e.step_name, attempt);
+              if (!events.has(k)) events.set(k, evidence);
+            }
+          } catch {
+            /* A missing event store cannot establish the day of a terminal run. */
+          }
+          for (const a of indexed) {
+            if (!remaining) break;
+            remaining--;
+            // Adoption aliases point to one Superagent run. Deduplicate at that
+            // boundary so replayed attempts from the old and current Archon IDs
+            // cannot inflate the run or daily totals.
+            const identity = JSON.stringify([row.run_id, a.node, a.attempt_id]);
+            if (seen.has(identity)) continue;
+            seen.add(identity);
+            let t;
+            try {
+              t = object(JSON.parse(a.tokens_json));
+            } catch {
+              continue;
+            }
+            if (finite(t.input) === undefined || finite(t.output) === undefined) continue;
+            const total = Math.max(finite(t.total) ?? 0, Number(t.input) + Number(t.output));
+            const e = events.get(key(a.node, a.attempt_id)) ?? events.get(a.node);
+            const at = e
+              ? clock(e.created_at)
+              : row.state === 'running' && id === ledger.archon_run_id
+                ? clock(row.started_at)
+                : NaN;
+            const session = e?.session && key(a.provider, e.session);
+            const extra =
+              session && all.get(session)?.owner?.run_id === row.run_id
+                ? uncovered(lifetime, session, total)
+                : total;
+            if (extra || !result.runs.has(row.run_id))
+              result.runs.set(row.run_id, (result.runs.get(row.run_id) ?? 0) + extra);
+            if (at <= now && engineDay(at) === day) {
+              const delta = session ? uncovered(daily, session, total) : total;
+              if (delta || !total)
+                result.today.push({
+                  total: delta,
+                  model: a.model,
+                  owner: { run_id: row.run_id, role: roles?.get(a.node) },
+                });
+            }
+          }
+        }
+      } catch {
+        /* A missing ledger must not hide other runs. */
+      }
+    }
+  } catch {
+    /* The read-only index may not exist yet. */
+  } finally {
+    state?.close();
+    archon?.close();
+  }
+  return result;
 }
