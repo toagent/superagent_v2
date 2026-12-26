@@ -1016,91 +1016,67 @@ test('dispatch follows an eligible cross-vendor pool after a typed 503', async (
   expect(chunks).toContainEqual(expect.objectContaining({ type: 'result', text: 'done' }));
 });
 
-test('runtime scales coding effort by package size/risk whitelist and injects env for all three providers', async () => {
-  const s = runtimeFixture(),
-    b = s.plan.packages[0];
+test('runtime scales coding effort and injects env for all three providers', async () => {
+  const s = runtimeFixture();
+  const b: Plan['packages'][number] = {
+    ...s.plan.packages[0],
+    size: 'S',
+    risk: 'G1',
+    review: false,
+  };
   s.tiers.routing.coder.models.push('gemini-4-neon-high');
   writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
-  const mk = (id: string, milestone: string, o: Partial<typeof b>) => ({
+  const mk = (id: string, milestone: string, o: Partial<typeof b> = {}) => ({
     ...b,
     id,
     milestone,
-    size: 'S' as const,
-    risk: 'G1' as const,
-    review: false,
     review_reason: undefined,
     scope: { write: [`src/${id}.ts`] },
     ...o,
   });
   s.plan.packages = [
-    mk('s', 'm1', {}),
+    mk('s', 'm1'),
     mk('m', 'm2', { size: 'M' }),
     mk('l', 'm3', { size: 'L' }),
     mk('w', 'm4', { scope: { write: ['src/auth/k.ts'] } }),
     mk('g', 'm5', { risk: 'G2' }),
   ];
   for (const r of ['r1', 'r2'])
-    writeFileSync(join(s.artifacts, `diff-m1-${r}.json`), JSON.stringify({ risk: 'G1' }));
-  const capture = async (p: 'codex' | 'claude' | 'agy', nodeId: string, mode?: string) => {
+    writeFileSync(join(s.artifacts, `diff-m1-${r}.json`), '{"risk":"G1"}');
+  const probe = async (p: 'codex' | 'claude' | 'agy', nodeId: string, mode?: string) => {
     s.plan.mode = mode;
     writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
     let seen: SendQueryOptions | undefined;
     const f = fake(opts => ((seen = opts), success));
+    const env = { ...(p === 'agy' ? agyReady(s.root) : {}), SA_POLICY_PATH: s.policyPath };
+    const w = wrapPolicyProvider(f, p, () => f.sendQuery);
     await inRuntime(s.root, () =>
-      collect(
-        wrapPolicyProvider(f, p, () => f.sendQuery).sendQuery('p', s.root, undefined, {
-          env: { ...(p === 'agy' ? agyReady(s.root) : {}), SA_POLICY_PATH: s.policyPath },
-          nodeConfig: { nodeId },
-        })
-      )
+      collect(w.sendQuery('p', s.root, undefined, { env, nodeConfig: { nodeId } }))
     );
-    return seen!;
+    const e = seen!.env!;
+    return `${e.SA_PKG_SIZE}/${e.SA_PKG_THOROUGH}/${e.SA_CODEX_EFFORT}/${seen!.nodeConfig?.effort ?? '-'}/${e.SUPERAGENT_ROLE ?? '-'}`;
   };
-  for (const [p, mode] of [
-    ['codex', 'single:chatgpt'],
-    ['claude', 'single:claude'],
-    ['agy', 'single:gemini'],
+  for (const [p, mode, ef, role] of [
+    ['codex', 'single:chatgpt', true, '-'],
+    ['claude', 'single:claude', true, '-'],
+    ['agy', 'single:gemini', false, 'general'],
   ] as const) {
-    const sm = await capture(p, 'code-s', mode),
-      sec = await capture(p, 'code-w', mode);
-    expect(sm.env).toMatchObject({
-      SA_PKG_SIZE: 'S',
-      SA_PKG_THOROUGH: '0',
-      SA_CODEX_EFFORT: 'medium',
-    });
-    expect(sec.env).toMatchObject({
-      SA_PKG_SIZE: 'S',
-      SA_PKG_THOROUGH: '1',
-      SA_CODEX_EFFORT: 'high',
-    });
-    if (p === 'agy') expect(sm.env?.SUPERAGENT_ROLE).toBe('general');
-    else
-      expect([String(sm.nodeConfig?.effort), String(sec.nodeConfig?.effort)]).toEqual([
-        'medium',
-        'high',
-      ]);
+    expect(await probe(p, 'code-s', mode)).toBe(`S/0/medium/${ef ? 'medium' : '-'}/${role}`);
+    expect(await probe(p, 'code-w', mode)).toBe(`S/1/high/${ef ? 'high' : '-'}/${role}`);
   }
-  for (const [nodeId, sz, th, ef] of [
-    ['repair-s', 'S', '0', 'medium'],
-    ['code-m', 'M', '0', 'medium'],
-    ['repair-m', 'M', '0', 'high'],
-    ['code-l', 'L', '0', 'high'],
-    ['code-g', 'S', '1', 'high'],
-    ['fix-m1-r2', 'S', '0', 'high'],
+  for (const [n, w] of [
+    ['repair-s', 'S/0/medium/medium/-'],
+    ['code-m', 'M/0/medium/medium/-'],
+    ['repair-m', 'M/0/high/high/-'],
+    ['code-l', 'L/0/high/high/-'],
+    ['code-g', 'S/1/high/high/-'],
+    ['fix-m1-r2', 'S/0/high/high/-'],
   ] as const)
-    expect((await capture('codex', nodeId, 'single:chatgpt')).env).toMatchObject({
-      SA_PKG_SIZE: sz,
-      SA_PKG_THOROUGH: th,
-      SA_CODEX_EFFORT: ef,
-    });
+    expect(await probe('codex', n, 'single:chatgpt')).toBe(w);
   writePolicyAttempts(s.artifacts, [
     { id: 'a1', node: 'code-s', provider: 'codex', model: pool[0].model, status: 'completed' },
   ]);
-  for (const [nodeId, ef] of [
-    ['review-m1-r1', s.tiers.policy.effort.reviewer.R1],
-    ['review-m1-r2', s.tiers.policy.effort.reviewer.R2],
-  ] as const) {
-    const rev = await capture('codex', nodeId);
-    expect([String(rev.nodeConfig?.effort), rev.env?.SA_CODEX_EFFORT]).toEqual([ef, ef]);
-  }
+  const rev = s.tiers.policy.effort.reviewer;
+  expect(await probe('codex', 'review-m1-r1')).toBe(`S/0/${rev.R1}/${rev.R1}/-`);
+  expect(await probe('codex', 'review-m1-r2')).toBe(`S/0/${rev.R2}/${rev.R2}/-`);
 });

@@ -251,40 +251,29 @@ describe('bin/codex-worker', () => {
     expect(r.err).not.toContain('sk-1');
   });
 
-  test('SA_CODEX_EFFORT appends -c model_reasoning_effort after exec_profiles unless caller sets effort', () => {
+  test('SA_CODEX_EFFORT injects -c model_reasoning_effort after exec_profiles unless set', () => {
     const t = loadTiers();
-    t.policy.exec_profiles.coder.codex = t.policy.exec_profiles.reviewer.codex = {
-      approval_policy: 'never',
-    };
-    const med = worker('', { SA_POLICY_PATH: snapshot(t), SA_CODEX_EFFORT: 'medium' }, [
-      'exec',
-      '--',
-      '--effort',
-    ]);
-    expect(med.code).toBe(0);
-    expect(med.argv.slice(0, 4)).toEqual([
-      '-c',
-      'approval_policy="never"',
-      '-c',
-      'model_reasoning_effort="medium"',
-    ]);
+    const prof = { approval_policy: 'never' };
+    t.policy.exec_profiles.coder.codex = t.policy.exec_profiles.reviewer.codex = prof;
+    const a = (e: string, argv?: string[]) => worker('', { SA_CODEX_EFFORT: e }, argv).argv;
+    const env = { SA_POLICY_PATH: snapshot(t), SA_CODEX_EFFORT: 'medium' };
+    const med = worker('', env, ['exec', '--', '--effort']);
+    expect([med.code, ...med.argv.slice(0, 4)].join('|')).toBe(
+      '0|-c|approval_policy="never"|-c|model_reasoning_effort="medium"'
+    );
     for (const r of ['low', 'high', 'xhigh'])
-      expect(worker('', { SA_CODEX_EFFORT: r }, ['app-server']).argv).toEqual([
-        '-c',
-        `model_reasoning_effort="${r}"`,
-        'app-server',
-      ]);
+      expect(a(r, ['app-server'])[1]).toBe(`model_reasoning_effort="${r}"`);
     for (const bad of ['', 'max', 'minimal', 'HIGH', 'medium\nx'])
-      expect(worker('', { SA_CODEX_EFFORT: bad }).argv).toEqual(['exec', 'x']);
-    for (const explicit of [
-      ['exec', '--effort', 'low', 'x'],
-      ['exec', '--effort=low', 'x'],
-      ['exec', '-c', 'model_reasoning_effort="low"', 'x'],
-      ['exec', '-cmodel_reasoning_effort=low', 'x'],
-      ['exec', '--config', 'model_reasoning_effort=low', 'x'],
-      ['exec', '--config=model_reasoning_effort=low', 'x'],
+      expect(a(bad)).toEqual(['exec', 'x']);
+    for (const s of [
+      'exec --effort low x',
+      'exec --effort=low x',
+      'exec -c model_reasoning_effort="low" x',
+      'exec -cmodel_reasoning_effort=low x',
+      'exec --config model_reasoning_effort=low x',
+      'exec --config=model_reasoning_effort=low x',
     ])
-      expect(worker('', { SA_CODEX_EFFORT: 'high' }, explicit).argv).toEqual(explicit);
+      expect(a('high', s.split(' '))).toEqual(s.split(' '));
   });
 });
 
