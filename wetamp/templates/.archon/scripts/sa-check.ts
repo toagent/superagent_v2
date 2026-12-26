@@ -1974,7 +1974,7 @@ async function acceptOnce(
     command_results: commandResults,
     milestone: env('MILESTONE'),
     ...result,
-    ...(scopeNeeds || (scopeApproval && env('SUSPEND_SCOPE') === '1')
+    ...(scopeNeeds || (!scopeAutoApproved && scopeApproval && env('SUSPEND_SCOPE') === '1')
       ? { disposition: 'suspend' as const }
       : {}),
     failed,

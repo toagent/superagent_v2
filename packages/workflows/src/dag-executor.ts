@@ -5164,6 +5164,39 @@ async function executeLoopGroupBody(
       }
     }
 
+    if (postBodyStatus === 'paused') {
+      const suspendedBodyNode = iterBodyNodes.find(
+        bodyNode => scopedNodeOutputs.get(bodyNode.id)?.execution?.lifecycle.status === 'suspended'
+      );
+      let waitingBodyNode: DagNode | undefined;
+      if (suspendedBodyNode === undefined) {
+        const freshRun = await deps.store.getWorkflowRun(workflowRun.id);
+        const freshWait = freshRun?.metadata?.wait;
+        if (
+          isWorkflowWaitContext(freshWait) &&
+          freshWait.owner === 'loop_group' &&
+          freshWait.nodeId === node.id &&
+          freshWait.iteration === i
+        ) {
+          waitingBodyNode = iterBodyNodes.find(
+            bodyNode =>
+              bodyNode.id === freshWait.bodyWaitId &&
+              scopedNodeOutputs.get(bodyNode.id)?.state !== 'completed'
+          );
+        }
+      }
+      if (suspendedBodyNode !== undefined || waitingBodyNode !== undefined) {
+        return {
+          state: 'running',
+          output: lastIterationOutput,
+          costUsd: loopTotalCostUsd,
+          ...(loopTotalTokens !== undefined ? { tokens: loopTotalTokens } : {}),
+          loopIterations: i,
+          suspensionPoint: 'wait',
+        };
+      }
+    }
+
     if (
       postBodyStatus === 'paused' &&
       bodySessionCursorAncestry.size > 0 &&

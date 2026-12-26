@@ -5185,6 +5185,20 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
       disposition: 'advance',
       scope_auto_approved: ['src/b.md'],
     });
+    expect(runScript(repo, {
+      kind: 'accept',
+      plan: p,
+      pkgs: 'a',
+      tag: 'diff-m1-r2',
+      base,
+      delta_base: mid,
+      risk: 'G0',
+      policy: pol,
+      coder: JSON.stringify({ status: 'done', error_class: null, needs: [] }),
+    }, SCRIPT, { ...isolatedEnv, SUSPEND_SCOPE: '1' }).out).toMatchObject({
+      disposition: 'advance',
+      scope_auto_approved: ['src/b.md'],
+    });
     write(['src/']);
     expect(go('G0')).toMatchObject({ disposition: 'advance', out_of_scope: [] });
     write(['src/a.ts']);
