@@ -95,6 +95,11 @@
             "maxItems": 5,
             "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" }
           },
+          "anchors": {
+            "type": "array",
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1 }
+          },
           "closes_debt": {
             "type": "array",
             "uniqueItems": true,

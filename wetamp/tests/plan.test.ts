@@ -89,6 +89,26 @@ describe('loadPlan', () => {
       expect(() => read(value)).toThrow('/packages/0/non_goals');
   });
 
+  test('anchors accepts optional bounded path/range/symbol entries and rejects invalid values', () => {
+    const read = (anchors: unknown) => {
+      const { path, root } = setup(p => {
+        pkgs(p)[0].anchors = anchors;
+      });
+      return loadPlan(path, [root]).packages[0].anchors;
+    };
+    expect(read(undefined)).toBeUndefined();
+    expect(read([])).toEqual([]);
+    const valid = ['wetamp/src/plan-precheck.ts', 'file.ts:10-25', 'file.ts#myFn'];
+    expect(read(valid)).toEqual(valid);
+    const atLimit = Array.from(
+      { length: 16 },
+      (_, i) => `src/f${String(i)}.ts:${String(i + 1)}-${String(i + 2)}`
+    );
+    expect(read(atLimit)).toEqual(atLimit);
+    for (const value of [[...atLimit, 'src/overflow.ts'], [''], [123], null])
+      expect(() => read(value)).toThrow('/packages/0/anchors');
+  });
+
   test('accepts Gemini console and rejects an unknown console', () => {
     const gemini = setup(p => {
       p.console = 'gemini';
