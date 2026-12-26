@@ -146,3 +146,41 @@ test('links root and subdir deps without dirtying, skips tracked/.env, and unlin
   }
   expect(readFileSync(join(worktree, 'web/venv/local'), 'utf8')).toBe('keep');
 });
+
+// prettier-ignore
+test('links and unlinks workspace level-2 package deps from main package.json', async () => {
+  const repo = gitRepo(tmp()), worktree = join(repo, '../linked-ws-deps');
+  const linked = ['packages/server/node_modules', 'packages/server/.venv', 'apps/web/venv'];
+  const skipped = ['packages/skip/node_modules', 'other/pkg/node_modules'];
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ workspaces: ['packages/*', 'apps/*', '!packages/skip'] }));
+  for (const f of ['packages/server/a.ts', 'apps/web/a.ts', 'packages/skip/a.ts', 'packages/tracked/node_modules/keep.js', 'other/pkg/a.ts']) {
+    mkdirSync(join(repo, f, '..'), { recursive: true });
+    writeFileSync(join(repo, f), 'ok\n');
+  }
+  sh('git add package.json packages apps other && git commit -qm workspaces', repo);
+  for (const d of [...linked, ...skipped]) {
+    mkdirSync(join(repo, d), { recursive: true });
+    writeFileSync(join(repo, d, 'marker'), d);
+  }
+  sh(`git worktree add --detach '${worktree}'`, repo);
+  rmSync(join(worktree, 'packages/tracked/node_modules'), { recursive: true, force: true });
+  await hook.afterCreate?.(worktree);
+  await hook.afterCreate?.(worktree);
+  for (const d of linked) expect(readlinkSync(join(worktree, d))).toBe(join(repo, d));
+  for (const s of [...skipped, 'packages/tracked/node_modules'])
+    expect(lstatSync(join(worktree, s), { throwIfNoEntry: false })).toBeUndefined();
+  expect(sh('git status --porcelain=v1 -z --untracked-files=all', worktree)).toBe(' D packages/tracked/node_modules/keep.js\0');
+  rmSync(join(worktree, 'packages/server/.venv'));
+  mkdirSync(join(worktree, 'packages/server/.venv'));
+  writeFileSync(join(worktree, 'packages/server/.venv/local'), 'keep');
+  await hook.beforeRemove?.(worktree);
+  await hook.beforeRemove?.(worktree);
+  for (const d of ['packages/server/node_modules', 'apps/web/venv']) {
+    expect(lstatSync(join(worktree, d), { throwIfNoEntry: false })).toBeUndefined();
+    expect(readFileSync(join(repo, d, 'marker'), 'utf8')).toBe(d);
+  }
+  expect(readFileSync(join(worktree, 'packages/server/.venv/local'), 'utf8')).toBe('keep');
+  writeFileSync(join(repo, 'package.json'), '{bad');
+  await hook.afterCreate?.(worktree);
+  expect(lstatSync(join(worktree, 'packages/server/node_modules'), { throwIfNoEntry: false })).toBeUndefined();
+});
