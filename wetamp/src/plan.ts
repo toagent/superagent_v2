@@ -181,6 +181,161 @@ function topo<T>(items: T[], key: (t: T) => string, deps: (t: T) => string[], wh
 }
 
 const RISK_ORDER = ['G0', 'G1', 'G2'] as const;
+const SIZE_ORDER = ['S', 'M', 'L'] as const;
+
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+const dedupChecks = (groups: Check[][]): { checks: Check[]; indexMaps: number[][] } => {
+  const checks: Check[] = [];
+  const seen = new Map<string, number>();
+  const indexMaps = groups.map(list =>
+    list.map(check => {
+      const key = canonicalJson(check);
+      const existing = seen.get(key);
+      if (existing !== undefined) return existing;
+      const idx = checks.length;
+      seen.set(key, idx);
+      checks.push(check);
+      return idx;
+    })
+  );
+  return { checks, indexMaps };
+};
+
+/** 同里程碑内满足条件的 <=L 小包内联合并为 1 包；不满足条件或单包里程碑保持原样。 */
+export function coalescePlanPackages(
+  plan: Plan,
+  netLinesBudget: Record<Pkg['size'], number> = { S: 80, M: 200, L: 450 }
+): Plan {
+  const groups = milestones(plan);
+  const idMap = new Map<string, string>();
+  const decisions = groups.map(m => {
+    const group = m.packages;
+    const totalBudget = group.reduce(
+      (sum, p) => sum + (p.max_net_lines ?? netLinesBudget[p.size]),
+      0
+    );
+    const merge =
+      group.length > 1 &&
+      group.every(p => p.kind === group[0].kind) &&
+      group.every(p => p.signoff !== 'human') &&
+      group.every(p => p.accept.every(c => !c.base_expect_fail?.length)) &&
+      totalBudget <= netLinesBudget.L;
+    for (const p of group) idMap.set(p.id, merge ? group[0].id : p.id);
+    return { group, merge, totalBudget };
+  });
+  if (decisions.every(d => !d.merge)) return plan;
+  const packages: Pkg[] = [];
+  for (const { group, merge, totalBudget } of decisions) {
+    if (!merge) {
+      for (const p of group) {
+        if (!p.deps?.length) {
+          packages.push(p);
+          continue;
+        }
+        const deps = [...new Set(p.deps.map(d => idMap.get(d) ?? d))];
+        packages.push({ ...p, deps });
+      }
+      continue;
+    }
+    const first = group[0];
+    const { checks: accept, indexMaps } = dedupChecks(group.map(p => p.accept));
+    const reqCounts = new Map<string, number>();
+    for (const p of group)
+      for (const r of p.requirements ?? []) reqCounts.set(r.id, (reqCounts.get(r.id) ?? 0) + 1);
+    const usedReqIds = new Set<string>();
+    const requirements: Requirement[] = [];
+    group.forEach((p, pi) => {
+      for (const r of p.requirements ?? []) {
+        const baseId = ((reqCounts.get(r.id) ?? 0) > 1 ? `${p.id}_${r.id}` : r.id).slice(0, 64);
+        let id = baseId;
+        for (let n = 2; usedReqIds.has(id); n++) {
+          const suffix = `-${String(n)}`;
+          id = `${baseId.slice(0, 64 - suffix.length)}${suffix}`;
+        }
+        usedReqIds.add(id);
+        requirements.push({
+          id,
+          text: r.text,
+          verified_by: [...new Set(r.verified_by.map(i => indexMaps[pi][i]))],
+        });
+      }
+    });
+    const write = [...new Set(group.flatMap(p => p.scope.write))];
+    const readHint = [...new Set(group.flatMap(p => p.scope.read_hint ?? []))];
+    const nonGoals = [...new Set(group.flatMap(p => p.non_goals ?? []))].slice(0, 5);
+    const closesDebt = [...new Set(group.flatMap(p => p.closes_debt ?? []))];
+    const envChecks = dedupChecks(group.map(p => p.environment ?? [])).checks;
+    const reviewReasons = [
+      ...new Set(group.map(p => p.review_reason?.trim()).filter((v): v is string => Boolean(v))),
+    ];
+    const notes = group
+      .map(p => p.notes?.trim())
+      .filter((v): v is string => Boolean(v))
+      .join('\n');
+    const deps = [
+      ...new Set(
+        group.flatMap(p => (p.deps ?? []).map(d => idMap.get(d) ?? d)).filter(d => d !== first.id)
+      ),
+    ];
+    const budgetSizeIdx =
+      totalBudget <= netLinesBudget.S ? 0 : totalBudget <= netLinesBudget.M ? 1 : 2;
+    const size = SIZE_ORDER[Math.max(budgetSizeIdx, ...group.map(p => SIZE_ORDER.indexOf(p.size)))];
+    const risk = RISK_ORDER[Math.max(...group.map(p => RISK_ORDER.indexOf(p.risk)))];
+    const hasMaxNetLines = group.some(p => p.max_net_lines !== undefined);
+    const hasBudgetMin = group.some(p => p.budget_min !== undefined);
+    const capsList = group
+      .map(p => p.caps)
+      .filter((c): c is NonNullable<Pkg['caps']> => Boolean(c));
+    const mergedCaps: NonNullable<Pkg['caps']> | undefined = capsList.length
+      ? {
+          ...capsList.reduce<NonNullable<Pkg['caps']>>((acc, c) => ({ ...acc, ...c }), {}),
+          ...(capsList.some(c => c.mcp)
+            ? { mcp: [...new Set(capsList.flatMap(c => c.mcp ?? []))] }
+            : {}),
+        }
+      : undefined;
+    const milestone = group.find(p => p.milestone !== undefined)?.milestone;
+    packages.push({
+      id: first.id,
+      title: group.map(p => p.title).join(' + '),
+      goal: group
+        .map(p => `[${p.id}] ${p.goal}`)
+        .join('\n')
+        .slice(0, 2000),
+      scope: { write, ...(readHint.length ? { read_hint: readHint } : {}) },
+      accept,
+      risk,
+      size,
+      ...(milestone !== undefined ? { milestone } : {}),
+      ...(first.kind !== undefined ? { kind: first.kind } : {}),
+      ...(deps.length ? { deps } : {}),
+      ...(requirements.length ? { requirements } : {}),
+      ...(nonGoals.length ? { non_goals: nonGoals } : {}),
+      ...(closesDebt.length ? { closes_debt: closesDebt } : {}),
+      ...(envChecks.length ? { environment: envChecks } : {}),
+      ...(hasMaxNetLines ? { max_net_lines: totalBudget } : {}),
+      ...(hasBudgetMin
+        ? { budget_min: group.reduce((sum, p) => sum + (p.budget_min ?? 0), 0) }
+        : {}),
+      ...(group.some(p => p.signoff === 'auto') ? { signoff: 'auto' as const } : {}),
+      ...(group.some(p => p.review === true) ? { review: true } : {}),
+      ...(reviewReasons.length ? { review_reason: reviewReasons.join('；') } : {}),
+      ...(notes ? { notes } : {}),
+      ...(mergedCaps ? { caps: mergedCaps } : {}),
+    });
+  }
+  return { ...plan, packages };
+}
 
 /** 里程碑按依赖排序；里程碑内包按拓扑排序，同一 run 内串行执行。 */
 export function milestones(plan: Plan): Milestone[] {

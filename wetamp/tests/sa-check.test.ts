@@ -31,8 +31,6 @@ import {
   readAuthorEvidence,
   ledgerOf,
   scopeRisk,
-  autoApproveScope,
-  approvableScopeTests,
   deliveryDecision as rawDeliveryDecision,
   readAttempt,
   CHECK_AUX_TIMEOUT_MS,
@@ -1551,21 +1549,19 @@ describe('gate rules', () => {
       })
     ).toMatchObject({ verdict: 'pass', rounds: 2 });
   });
-  test('red acceptance and scope violations ask for a fix before review', () => {
+  test('red acceptance asks for a fix while legacy scope_violation does not block green gate', () => {
     expect(decide({ reviews: [R('PASS')], rechecks: [C('a', false)], risk: 'G1' })).toMatchObject({
       verdict: 'fix',
       reason: 'acceptance_failed',
     });
     const check = C('scope') as Accept;
     check.decision = { kind: 'repair', reason: 'scope_violation', evidence: [], debt: [] };
-    const result = (risk: string) =>
-      decide({ reviews: [null], rechecks: [check], risk, reviewRequired: risk === 'G2' });
-    expect(result('G1')).toMatchObject({ verdict: 'fix', reason: 'scope_violation' });
-    expect(result('G2')).toMatchObject({ verdict: 'fix', reason: 'scope_violation' });
-    const reviews = Array.from({ length: MAX_ROUNDS }, () => null);
-    const limited = decide({ reviews, rechecks: reviews.map(() => check), risk: 'G2' });
-    expect(limited.verdict).toBe('escalate');
-    expect(limited.reason).toBe('scope_violation+review_limit');
+    expect(
+      decide({ reviews: [null], rechecks: [check], risk: 'G1', reviewRequired: false })
+    ).toMatchObject({ verdict: 'pass', reason: 'review_not_required' });
+    expect(
+      decide({ reviews: [R('PASS')], rechecks: [check], risk: 'G2', reviewRequired: true })
+    ).toMatchObject({ verdict: 'pass', reason: null });
   });
   test('PASS that still lists an open blocker is inconsistent', () => {
     expect(
@@ -1954,18 +1950,43 @@ describe('F-13 delivery scope', () => {
       'G2'
     );
     expect(scopeRisk([ch(['src/l'], ['100644', '120000'])], ['src'], pol, 'G0').risk).toBe('G2');
-    expect(autoApproveScope(['lib/x.ts'], pol, false)).toBeTrue();
-    expect(autoApproveScope(['lib/x.ts'], pol, true)).toBeFalse();
-    expect(autoApproveScope(['db/x.sql'], pol, false)).toBeFalse();
   });
-  test('only corresponding test files are eligible for a scope decision', () => {
-    const root = tmp();
-    mkdirSync(join(root, 'tests'));
-    writeFileSync(join(root, 'tests/direct.test.ts'), "import '../src/owned';\n");
-    expect(approvableScopeTests(['tests/owned.test.ts'], ['src/owned.ts'], root)).toBeTrue();
-    expect(approvableScopeTests(['tests/direct.test.ts'], ['src/owned.ts'], root)).toBeTrue();
-    expect(approvableScopeTests(['tests/unrelated.test.ts'], ['src/owned.ts'], root)).toBeFalse();
-    expect(approvableScopeTests(['src/unowned.ts'], ['src/owned.ts'], root)).toBeFalse();
+  test('exempt_paths are stripped before risk inference except 160000/120000 modes and removed broad risk patterns stay G1', () => {
+    const policyWithContext = { ...pol, exempt_paths: ['*.md', '**/.context/**'] };
+    expect(scopeRisk([ch(['docs/auth/guide.md'])], ['src'], policyWithContext, 'G0')).toEqual({
+      risk: 'G0',
+      review_required: false,
+      out_of_scope: [],
+    });
+    expect(scopeRisk([ch(['.context/auth/notes.ts'])], ['src'], policyWithContext, 'G0')).toEqual({
+      risk: 'G0',
+      review_required: false,
+      out_of_scope: [],
+    });
+    expect(
+      scopeRisk(
+        [ch(['docs/auth/guide.md'], ['100644', '120000'])],
+        ['src'],
+        policyWithContext,
+        'G0'
+      )
+    ).toMatchObject({ risk: 'G2', review_required: true });
+    expect(
+      scopeRisk([ch(['.context/sub'], ['000000', '160000'])], ['src'], policyWithContext, 'G0')
+    ).toMatchObject({ risk: 'G2', review_required: true });
+    for (const file of [
+      'src/policy/check.ts',
+      'src/my-policy.ts',
+      'src/release/notes.ts',
+      'src/delete-item.ts',
+      'src/purge-cache.ts',
+      'src/tokens.ts',
+    ]) {
+      expect(scopeRisk([ch([file])], ['**'], loadTiers().policy, 'G1')).toMatchObject({
+        risk: 'G1',
+        review_required: false,
+      });
+    }
   });
   test.each([
     ['ci/Jenkinsfile', 'G2'],
@@ -1973,7 +1994,7 @@ describe('F-13 delivery scope', () => {
     ['db/X.SQL', 'G2'],
     ['keys/server.PEM', 'G2'],
     ['src/UserCredential.ts', 'G2'],
-    ['src/styles/theme/tokens.css', 'G2'],
+    ['src/styles/theme/tokens.css', 'G1'],
     ['src/a.ts', 'G1'],
   ])('E3-3: gate and micro-edit risk matching agree for %s', (file, expected) => {
     const micro = require('../hooks/micro-edit.cjs');
@@ -2968,7 +2989,6 @@ describe('sa-check script', () => {
         ],
       },
       out_of_scope: ['client.generated.ts', 'uv.lock'],
-      scope_auto_approved: ['client.generated.ts', 'uv.lock'],
     });
   });
   test('accept: line budget counts only the current package after a prior package', () => {
@@ -3150,7 +3170,6 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
       disposition: 'advance',
       reason: null,
       out_of_scope: ['outside.ts'],
-      scope_auto_approved: ['outside.ts'],
       failures: [{ failure_class: 'test_env', adjudicated: true }],
     });
   });
@@ -4475,6 +4494,34 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
       reason: 'repair_exhausted:acceptance_failed',
     });
   });
+  // prettier-ignore
+  test('settle auto-commits dirty worktree only on advance in multi-package milestones', () => {
+    const root = tmp(), repo = gitRepo(root), base = sh('git rev-parse HEAD', repo).trim();
+    const multiPlan = join(root, 'multi-plan.json');
+    writeFileSync(multiPlan, JSON.stringify({
+      packages: [
+        { id: 'a', milestone: 'm1', scope: { write: ['a.txt'] }, accept: [{ cmd: 'true', timeout_s: 5 }] },
+        { id: 'b', milestone: 'm1', scope: { write: ['b.txt'] }, accept: [{ cmd: 'true', timeout_s: 5 }] },
+      ],
+    }));
+    mkdirSync(join(root, 'art'), { recursive: true });
+    writeFileSync(join(root, 'art', 'verify-a.json'), JSON.stringify({ ok: true, disposition: 'advance', reason: null, diff_hash: 'pre', head: base, same: false }));
+    writeFileSync(join(repo, 'leftover.txt'), 'untracked\n');
+    const single = runScript(repo, { kind: 'settle', plan: planFile(root, 'true'), pkgs: 'a', milestone: 'm1', tag: 'settle-a', first: 'advance', repaired: 'null' });
+    expect(single.code, single.err).toBe(0);
+    expect(sh('git rev-parse HEAD', repo).trim()).toBe(base);
+    expect(sh('git status --porcelain', repo).trim()).toContain('leftover.txt');
+    const multi = runScript(repo, { kind: 'settle', plan: multiPlan, pkgs: 'a', milestone: 'm1', base, tag: 'settle-a', first: 'advance', repaired: 'null' });
+    expect(multi.code, multi.err).toBe(0);
+    const nextHead = sh('git rev-parse HEAD', repo).trim();
+    expect(nextHead).not.toBe(base);
+    expect(sh('git status --porcelain', repo).trim()).toBe('');
+    expect(sh('git log -1 --pretty=%s', repo).trim()).toBe('chore(sa): settle settle-a');
+    expect(multi.out).toMatchObject({ head: nextHead });
+    const clean = runScript(repo, { kind: 'settle', plan: multiPlan, pkgs: 'a', milestone: 'm1', base, tag: 'settle-a', first: 'advance', repaired: 'null' });
+    expect(clean.code, clean.err).toBe(0);
+    expect(sh('git rev-parse HEAD', repo).trim()).toBe(nextHead);
+  });
   test('final accept explicitly makes repair terminal', () => {
     const root = tmp();
     const result = runScript(gitRepo(root), {
@@ -5022,7 +5069,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     }).out as { out_of_scope: string[]; disposition: string };
 
     const outside = commit('outside.ts');
-    expect(check(initial, outside)).toMatchObject({ out_of_scope: ['outside.ts'], disposition: 'repair' });
+    expect(check(initial, outside)).toMatchObject({ out_of_scope: ['outside.ts'], disposition: 'advance' });
     expect(readFileSync(join(root, 'art', 'verify-a.scope-base'), 'utf8')).toBe(runStart);
     sh('git revert --no-edit HEAD', repo);
     expect(check(initial)).toMatchObject({ out_of_scope: [], disposition: 'advance' });
@@ -5032,7 +5079,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     sh('git checkout -q main', repo);
     sh("git -c user.name=t -c user.email=t@l merge -qm resync target", repo);
     commit('outside.ts');
-    expect(check(target)).toMatchObject({ out_of_scope: ['outside.ts'], disposition: 'repair' });
+    expect(check(target)).toMatchObject({ out_of_scope: ['outside.ts'], disposition: 'advance' });
     sh('git revert --no-edit HEAD', repo);
     expect(check(target)).toMatchObject({ out_of_scope: [], disposition: 'advance' });
   });
@@ -5058,7 +5105,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     expect(check()).toMatchObject({ disposition: 'advance', out_of_scope: [] });
     writeFileSync(join(repo, 'mainline.ts'), 'package changed mainline\n');
     sh('git add mainline.ts && git -c user.name=t -c user.email=t@l commit -qm package-outside', repo);
-    expect(check()).toMatchObject({ disposition: 'repair', out_of_scope: ['mainline.ts'] });
+    expect(check()).toMatchObject({ disposition: 'advance', out_of_scope: ['mainline.ts'] });
   });
 
   // prettier-ignore
@@ -5175,15 +5222,14 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     write(['src/a.ts']);
     const scopeCoder = JSON.stringify({ status: 'blocked', error_class: 'scope_violation', needs: [{ cap: 'scope_decision' }] });
     expect(go('G0', { coder: scopeCoder })).toMatchObject({
-      disposition: 'fail',
-      reason: 'coder_needs',
-      scope_auto_approved: ['src/b.md'],
+      disposition: 'advance',
+      reason: null,
+      out_of_scope: ['src/b.md'],
     });
     expect(go('G0', { coder: JSON.stringify({ status: 'done', error_class: null, needs: [] }) })).toMatchObject({
       risk: 'G1',
       out_of_scope: ['src/b.md'],
       disposition: 'advance',
-      scope_auto_approved: ['src/b.md'],
     });
     expect(runScript(repo, {
       kind: 'accept',
@@ -5197,7 +5243,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
       coder: JSON.stringify({ status: 'done', error_class: null, needs: [] }),
     }, SCRIPT, { ...isolatedEnv, SUSPEND_SCOPE: '1' }).out).toMatchObject({
       disposition: 'advance',
-      scope_auto_approved: ['src/b.md'],
+      out_of_scope: ['src/b.md'],
     });
     write(['src/']);
     expect(go('G0')).toMatchObject({ disposition: 'advance', out_of_scope: [] });
@@ -5222,7 +5268,6 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     expect(terminal.out).toMatchObject({
       disposition: 'advance',
       out_of_scope: ['src/b.md'],
-      scope_auto_approved: ['src/b.md'],
     });
     write(['src/a.ts'], PRODUCT_FAILURE);
     const limited = runScript(repo, {
@@ -5247,27 +5292,28 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     configured.risk_paths.push('tests/**');
     writeFileSync(pol, JSON.stringify(configured));
     commit('tests/a.test.ts');
-    const held = go('G1');
-    expect(held).toMatchObject({ disposition: 'fail', reason: 'scope_approval', out_of_scope: ['tests/a.test.ts'] });
-    mkdirSync(join(root, 'approvals'));
-    writeFileSync(join(root, 'approvals/human-scope-a.json'), JSON.stringify({ diff_hash: held.diff_hash, files: ['tests/a.test.ts'] }));
-    expect(go('G1')).toMatchObject({ disposition: 'advance', out_of_scope: ['tests/a.test.ts'] });
-    writeFileSync(join(root, 'approvals/human-scope-a.json'), JSON.stringify({ diff_hash: 'stale', files: ['tests/a.test.ts'], blobs: held.scope_blobs }));
-    expect(go('G1')).toMatchObject({ disposition: 'advance', out_of_scope: ['tests/a.test.ts'] });
-    writeFileSync(join(repo, 'tests/a.test.ts'), 'changed\n');
-    sh('git add tests/a.test.ts && git -c user.name=t -c user.email=t@l commit -qm changed-test', repo);
-    expect(go('G1')).toMatchObject({ disposition: 'advance', risk: 'G2', review_required: true });
+    const outOfScopeRisk = go('G1');
+    expect(outOfScopeRisk).toMatchObject({
+      disposition: 'advance',
+      reason: null,
+      risk: 'G2',
+      review_required: true,
+      out_of_scope: ['tests/a.test.ts'],
+    });
+    expect(outOfScopeRisk).not.toHaveProperty('scope_blobs');
+    expect(outOfScopeRisk).not.toHaveProperty('scope_auto_approved');
     configured.risk_paths.push('README.md');
     writeFileSync(pol, JSON.stringify(configured));
     sh('git rm -q README.md && git -c user.name=t -c user.email=t@l commit -qm deleted-outside', repo);
     expect(go('G1', { milestone: 'm1' })).toMatchObject({
-      disposition: 'fail',
-      reason: 'scope_approval',
-      decision: { evidence: expect.arrayContaining(['README.md']) },
+      disposition: 'advance',
+      reason: null,
+      risk: 'G2',
+      review_required: true,
       out_of_scope: expect.arrayContaining(['README.md']),
     });
   }, testTimeout(15_000));
-  test('scope request survives false handback; scope approval does not grant budget', () => {
+  test('out-of-scope edits and scope_decision self-reports advance without false handback while mixed needs still flag false handback', () => {
     // prettier-ignore
     const root = tmp(), repo = gitRepo(root), base = sh('git rev-parse HEAD', repo).trim();
     for (const path of ['schema.json', 'generated.ts', 'heartbeat.ts'])
@@ -5297,37 +5343,18 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const scopeNeed = { cap: 'scope_decision', why: 'required files', minimal_ask: 'approve' };
     // prettier-ignore
     const go = (needs: object[], tag = 'verify-a') => runScript(repo, { kind: 'accept', plan, pkgs: 'a', tag, milestone: 'm1', base, run_base: base, scope_base: base, generated_paths: '[]', risk: 'G1', policy, archon: 'fixture', events_file: events, coder: JSON.stringify(needs.length ? { status: 'blocked', error_class: 'scope_violation', needs } : { status: 'done', error_class: null }) }, SCRIPT, { WORKFLOW_ID: 'fixture' }).out;
-    const held = go([scopeNeed]) as { diff_hash: string; scope_blobs: Record<string, string> };
-    expect(held).toMatchObject({
-      disposition: 'fail',
-      reason: 'scope_approval',
+    expect(go([scopeNeed])).toMatchObject({
+      disposition: 'advance',
+      reason: 'budget_exceeded',
       out_of_scope: ['generated.ts', 'heartbeat.ts', 'schema.json'],
     });
-    mkdirSync(join(root, 'approvals'));
-    // prettier-ignore
-    writeFileSync(join(root, 'approvals/human-scope-a.json'), JSON.stringify({ files: Object.keys(held.scope_blobs).sort(), blobs: held.scope_blobs }));
     expect(go([], 'diff-m1-r1')).toMatchObject({
       disposition: 'advance',
       out_of_scope: ['generated.ts', 'heartbeat.ts', 'schema.json'],
     });
-    writeFileSync(join(repo, 'generated.ts'), 'changed\n');
-    sh('git add generated.ts && git -c user.name=t -c user.email=t@l commit -qm changed', repo);
-    expect(go([], 'diff-m1-r2')).toMatchObject({
-      disposition: 'advance',
-    });
-    writeFileSync(join(repo, 'new-policy.ts'), '');
-    sh(
-      'git add new-policy.ts && git -c user.name=t -c user.email=t@l commit -qm new-outside',
-      repo
-    );
-    const next = go([], 'diff-m1-r2') as Accept;
-    expect(next.decision?.evidence.filter(value => value.endsWith('.ts'))).toEqual([
-      'new-policy.ts',
-    ]);
-    expect(next).toMatchObject({ disposition: 'fail', reason: 'scope_approval' });
     expect(go([scopeNeed, { cap: 'environment' }])).toMatchObject({ reason: 'false_handback' });
     writePlan('false');
-    expect(go([scopeNeed])).toMatchObject({ reason: 'scope_violation' });
+    expect(go([scopeNeed])).toMatchObject({ disposition: 'repair', reason: 'acceptance_failed' });
   });
   test('unknown kind fails loudly', () => {
     const root = tmp();
@@ -5547,57 +5574,55 @@ test('ROOT_ACCEPT malformed plan is an engine fault with original evidence and n
   expect(r.err).not.toContain('at plan (');
 });
 
-test.each(['historical approval', 'no outside files', 'approved request'])(
-  'pure scope decision with %s after scope approval handling',
+test.each(['scope_violation', 'plan_invalid_scope_only', 'plan_invalid_contract'] as const)(
+  'scope self-reports never block acceptance while plan_invalid non-scope needs still block: %s',
   scenario => {
     const root = tmp(),
       repo = gitRepo(root),
       base = sh('git rev-parse HEAD', repo).trim(),
-      outside = scenario !== 'no outside files',
-      approvedRequest = scenario === 'approved request',
       file = 'outside-policy.ts';
     writeFileSync(join(repo, file), 'candidate');
     sh(`git add ${file} && git -c user.name=t -c user.email=t@l commit -qm candidate`, repo);
-    const needs = [
-      { cap: 'scope_decision', why: '401 vs required 403', minimal_ask: 'resolve contract' },
-    ];
+    const needs =
+      scenario === 'plan_invalid_contract'
+        ? [
+            {
+              cap: 'requirement_decision',
+              why: '401 vs required 403',
+              minimal_ask: 'resolve contract',
+            },
+          ]
+        : [{ cap: 'scope_decision', why: 'outside file', minimal_ask: 'approve' }];
     const coder = JSON.stringify({
       status: 'blocked',
-      error_class: outside ? 'scope_violation' : 'plan_invalid',
-      ...(outside ? { changed_files: approvedRequest ? [file] : [] } : {}),
+      error_class: scenario === 'scope_violation' ? 'scope_violation' : 'plan_invalid',
+      changed_files: [file],
       needs,
       blockers: ['contract conflict'],
     });
     const plan = planFile(root, 'true');
     const value = JSON.parse(readFileSync(plan, 'utf8'));
-    value.packages[0].scope = { write: [outside ? 'src/' : file] };
+    value.packages[0].scope = { write: ['src/'] };
     writeFileSync(plan, JSON.stringify(value));
     const inputs = { plan, pkgs: 'a', coder, base, risk: 'G1' };
-    const verify = () => runScript(repo, { ...inputs, kind: 'accept', tag: 'verify-a' });
-    if (outside) {
-      const held = verify();
-      expect(held.code).toBe(1);
-      expect(held.out).toMatchObject({ reason: 'scope_approval', out_of_scope: [file] });
-      const { scope_blobs: blobs } = held.out as { scope_blobs: Record<string, string> };
-      mkdirSync(join(root, 'approvals'));
-      writeFileSync(
-        join(root, 'approvals/human-scope-a.json'),
-        JSON.stringify({ files: [file], blobs })
-      );
-    }
-    const result = verify();
-    const expected = approvedRequest
-      ? { disposition: 'advance', out_of_scope: [file], self_report_conflict: true }
-      : {
+    const result = runScript(repo, { ...inputs, kind: 'accept', tag: 'verify-a' });
+    const shouldBlock = scenario === 'plan_invalid_contract';
+    const expected = shouldBlock
+      ? {
           disposition: 'fail',
           reason: 'coder_needs',
-          out_of_scope: outside ? [file] : [],
+          out_of_scope: [file],
           decision: { kind: 'block', needs, blockers: ['contract conflict'] },
+        }
+      : {
+          disposition: 'advance',
+          reason: null,
+          out_of_scope: [file],
+          self_report_conflict: true,
         };
     expect(result.out).toMatchObject(expected);
-    expect(result.code).toBe(approvedRequest ? 0 : 1);
+    expect(result.code).toBe(shouldBlock ? 1 : 0);
     expect(result.out).not.toHaveProperty('scope_blobs');
-    expect(result.out).not.toHaveProperty('error_class_ignored');
     expect(JSON.parse(readFileSync(join(result.art, 'verify-a.json'), 'utf8'))).toMatchObject(
       expected
     );
@@ -5608,11 +5633,11 @@ test.each(['historical approval', 'no outside files', 'approved request'])(
       first: 'repair',
       repaired: coder,
     });
-    const settlement = approvedRequest
-      ? JSON.parse(readFileSync(join(settled.art, 'settle-a.json'), 'utf8'))
-      : settled.out;
+    const settlement = shouldBlock
+      ? settled.out
+      : JSON.parse(readFileSync(join(settled.art, 'settle-a.json'), 'utf8'));
     expect(settlement).toMatchObject(expected);
-    expect(settled.code).toBe(approvedRequest ? 0 : 1);
+    expect(settled.code).toBe(shouldBlock ? 1 : 0);
   }
 );
 

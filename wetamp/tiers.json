@@ -69,22 +69,18 @@
       "**/auth/**",
       "**/authentication/**",
       "**/authorization/**",
-      "**/*policy*",
-      "**/policy/**",
       "**/*permission*",
       "**/*sandbox*",
       "**/*acl*",
       "**/*secret*",
       "**/*credential*",
       "**/*password*",
-      "**/*token*",
       "**/*billing*",
       "**/*payment*",
       "**/migrations/**",
       "**/migration/**",
       "**/deploy/**",
       "**/deployment/**",
-      "**/release/**",
       "**/infra/**",
       ".github/workflows/**",
       ".gitlab-ci*",
@@ -99,9 +95,7 @@
       "**/*.p12",
       "**/*.pfx",
       "**/id_rsa*",
-      "**/id_ed25519*",
-      "**/*delete*",
-      "**/*purge*"
+      "**/id_ed25519*"
     ],
     "code_extensions": [
       ".py",
@@ -157,17 +151,17 @@
     },
     "general": {
       "name": "将军",
-      "purpose": "编码：所有控制台默认首选 gpt-6.2-sol；single:gemini 首选 gemini-4-neon-xhigh，single:claude 首选 claude-opus-5-6。",
+      "purpose": "编码：所有控制台默认首选 gpt-6.2-sol；single:gemini 首选 gemini-4-neon-high，single:claude 首选 claude-opus-5-6。",
       "pools": {
         "chatgpt": ["gpt-6.2-sol", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-sol"],
         "claude": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
-        "gemini": ["gemini-4-neon-xhigh", "gemini-4-neon-high"]
+        "gemini": ["gemini-4-neon-high", "gemini-4-neon-xhigh"]
       }
     }
   },
   "routing": {
     "gemini": {
-      "code": ["gemini-4-neon-xhigh", "gemini-4-neon-high"],
+      "code": ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
       "command": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"],
       "review": ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-neon-xhigh"]
     },
@@ -188,8 +182,8 @@
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
-        "gemini-4-neon-xhigh",
-        "gemini-4-neon-high"
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh"
       ]
     },
     "reviewer": {

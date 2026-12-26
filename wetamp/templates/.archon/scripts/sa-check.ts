@@ -1194,15 +1194,15 @@ function saveCoder(tag: string, raw: string, errorClassIgnored = false): void {
   );
 }
 
-function onlyScopeDecision(raw: string, approvedOutside?: readonly string[]): boolean {
-  try {
-    const { needs, changed_files } = JSON.parse(raw) as Coder;
-    if (approvedOutside && !changed_files?.some(path => approvedOutside.includes(path)))
-      return false;
-    return !!needs?.length && needs.every(need => need.cap === 'scope_decision');
-  } catch {
-    return false;
-  }
+function isScopeOnlyNeeds(needs: Coder['needs']): boolean {
+  return !!needs?.length && needs.every(need => need.cap === 'scope_decision');
+}
+
+function isScopeBlockReport(coder: Coder | null | undefined): boolean {
+  return (
+    isScopeOnlyNeeds(coder?.needs) ||
+    (coder?.error_class === 'scope_violation' && !coder.needs?.length)
+  );
 }
 
 function classifyCoderReport(coder: Coder | null | undefined) {
@@ -1421,20 +1421,21 @@ export function scopeRisk(
   pol: Policy,
   declared: string
 ): { risk: string; review_required: boolean; out_of_scope: string[] } {
-  const inScope = (p: string): boolean =>
-    pol.exempt_paths.some(g => glob(g, p)) ||
-    write.some(w => p === w || p.startsWith(w.replace(/\/*$/, '/')) || glob(w, p));
-  const out_of_scope = [...new Set(ch.flatMap(c => c.paths).filter(p => !inScope(p)))];
-  const riskGlob = (g: string, p: string): boolean =>
+  const matchGlob = (g: string, p: string): boolean =>
     glob(g.toLowerCase(), (g.includes('/') ? p : basename(p)).toLowerCase());
-  const inferred = ch.map(c =>
-    c.modes.some(m => m === '160000' || m === '120000') ||
-    c.paths.some(p => pol.risk_paths.some(g => riskGlob(g, p)))
+  const isExempt = (p: string): boolean => pol.exempt_paths.some(g => matchGlob(g, p));
+  const inScope = (p: string): boolean =>
+    isExempt(p) || write.some(w => p === w || p.startsWith(w.replace(/\/*$/, '/')) || glob(w, p));
+  const out_of_scope = [...new Set(ch.flatMap(c => c.paths).filter(p => !inScope(p)))];
+  const inferred = ch.map(c => {
+    if (c.modes.some(m => m === '160000' || m === '120000')) return 'G2';
+    const paths = c.paths.filter(p => !isExempt(p));
+    return paths.some(p => pol.risk_paths.some(g => matchGlob(g, p)))
       ? 'G2'
-      : c.paths.some(p => pol.code_extensions.some(e => p.endsWith(e)))
+      : paths.some(p => pol.code_extensions.some(e => p.endsWith(e)))
         ? 'G1'
-        : 'G0'
-  );
+        : 'G0';
+  });
   return {
     risk: maxRisk(declared, ...inferred),
     review_required: inferred.includes('G2'),
@@ -1442,95 +1443,11 @@ export function scopeRisk(
   };
 }
 
-const riskPath = (pol: Policy, path: string): boolean =>
-  pol.risk_paths.some(g =>
-    glob(g.toLowerCase(), (g.includes('/') ? path : basename(path)).toLowerCase())
-  );
-
-export const autoApproveScope = (paths: string[], pol: Policy, conflicts: boolean): boolean =>
-  paths.length > 0 && !conflicts && paths.every(path => !riskPath(pol, path));
-
-async function scopeConflicts(paths: string[], current: Plan): Promise<boolean> {
-  try {
-    const runs = process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'runs') : '';
-    if (runs && existsSync(runs) && !readdirSync(runs).some(file => file.endsWith('.json')))
-      return false;
-    const source = [
-      resolve(import.meta.dir, '../../../src/scope-overlap.ts'),
-      process.env.SUPERAGENT_HOME
-        ? join(process.env.SUPERAGENT_HOME, 'engine/current/wetamp/src/scope-overlap.ts')
-        : '',
-    ].find(path => path && existsSync(path));
-    if (!source) return true;
-    const { scopeOverlaps } = (await import(
-      pathToFileURL(source).href
-    )) as typeof import('../../../src/scope-overlap');
-    const probe = {
-      ...current,
-      packages: [{ ...current.packages[0], scope: { ...current.packages[0].scope, write: paths } }],
-    };
-    const own = basename(dirname(env('PLAN')));
-    return scopeOverlaps(probe).some(overlap => overlap.run_id !== own);
-  } catch {
-    return true;
-  }
-}
-
-const moduleKey = (path: string): string =>
-  path.replace(/\.(?:cjs|js|jsx|ts|tsx)$/, '').replace(/\/index$/, '');
-/** Test-only scope growth is approvable only when it names or directly imports an owned module. */
 // prettier-ignore
-export function approvableScopeTests(paths: string[], write: string[], root = process.cwd()): boolean {
-  const modules = write.filter(path => !/[*?[\]]/.test(path)).map(moduleKey);
-  const owned = (path: string): boolean => write.some(w => path === moduleKey(w) || path.startsWith(w.replace(/\/*$/, '/')) || glob(w, path));
-  return paths.length > 0 && paths.every(path => {
-    if (!/(?:^|\/)tests?\/|\.test\.[^/]+$/.test(path)) return false;
-    const name = basename(moduleKey(path.replace(/\.test(?=\.)/, '')));
-    if (modules.some(source => basename(source) === name) || write.some(w => w.endsWith("/") && ['ts', 'tsx', 'js', 'jsx', 'cjs'].some(ext => existsSync(resolve(root, w, `${name}.${ext}`))))) return true;
-    try {
-      const imports = [...readFileSync(resolve(root, path), 'utf8').matchAll(/(?:\bfrom\s+|\bimport\s+(?:[^'"]+\s+from\s+)?|(?:import|require)\s*\(\s*)['"]([^'"]+)['"]/g)]
-        .map(match => match[1]).filter(specifier => specifier.startsWith('.'))
-        .map(specifier => moduleKey(relative(root, resolve(root, dirname(path), specifier))));
-      return imports.some(owned);
-    } catch { return false; }
-  });
-}
-
-interface ScopeApproval {
-  diff_hash?: unknown;
-  files?: unknown;
-  blobs?: Record<string, unknown>;
-}
-
-// prettier-ignore
-function readDiffApproval(kind: 'scope' | 'budget', pkg: string) {
+function readBudgetApproval(pkg: string): { diff_hash?: unknown } | undefined {
   try {
-    return JSON.parse(readFileSync(join(dirname(env('PLAN')), 'approvals', `human-${kind}-${pkg}.json`), 'utf8')) as ScopeApproval & { approvals?: ScopeApproval[] };
+    return JSON.parse(readFileSync(join(dirname(env('PLAN')), 'approvals', `human-budget-${pkg}.json`), 'utf8')) as { diff_hash?: unknown };
   } catch { return undefined; }
-}
-
-function approvedScopePaths(packages: Pkg[]): Set<string> {
-  const paths = new Set<string>();
-  for (const { id } of packages) {
-    const saved = readDiffApproval('scope', id);
-    for (const approval of Array.isArray(saved?.approvals) ? saved.approvals : [saved]) {
-      if (!Array.isArray(approval?.files)) continue;
-      const files: unknown[] = approval.files;
-      if (!files.every((path): path is string => typeof path === 'string' && path.length > 0))
-        continue;
-      const blobs = approval.blobs;
-      const hasBlobs =
-        blobs &&
-        files.every(path => {
-          const blob = blobs[path];
-          return typeof blob === 'string' && /^[0-9a-f]{40,64}$/.test(blob);
-        });
-      if (hasBlobs || (typeof approval.diff_hash === 'string' && approval.diff_hash)) {
-        for (const path of files) paths.add(path);
-      }
-    }
-  }
-  return paths;
 }
 
 // prettier-ignore
@@ -1568,7 +1485,7 @@ function readAcceptance(path: string): Accept | undefined {
 }
 
 /** 一次验收：coder 处置 + 命令 + 干净工作区；有 BASE 时另存全量 patch、相对 DELTA_BASE 的增量 patch 与交付范围。 */
-type AcceptResult = Omit<Accept, 'disposition'> & { disposition?: Disposition | 'suspend' };
+type AcceptResult = Accept;
 
 export function checkpointMatches(
   candidate: { head: string; diff_hash: string; contract_hash: string },
@@ -1831,47 +1748,34 @@ async function acceptOnce(
       failure.evidence = `${approvalPath}; ${candidate.report}`;
     } else adjudication ??= pending;
   }
-  const approvedPaths = scope.out_of_scope.length ? approvedScopePaths(covered) : undefined;
-  const pendingScope = scope.out_of_scope.filter(path => !approvedPaths?.has(path));
-  const scopeAutoApproved =
-    pendingScope.length > 0 &&
-    autoApproveScope(pendingScope, policy(), await scopeConflicts(pendingScope, p));
-  // On resume, a historical approval applies to this report only if it names an approved edit.
-  const scopeDecisionRequest =
-    scope.out_of_scope.length > 0 &&
-    !scopeAutoApproved &&
-    onlyScopeDecision(coder, pendingScope.length ? undefined : scope.out_of_scope);
-  const result = {
-    ...disposition(
-      scopeDecisionRequest ? '' : coder,
+  const result = disposition(
+    coder,
+    ok,
+    {
       ok,
-      {
-        ok,
-        requirement_contract: requirementContract,
-        command_results: commandResults,
-        diff_hash: hash,
-        no_changes: noChanges,
-        same: false,
-        failed,
-        failures,
-        ...(adjudication ? { adjudication } : {}),
-        workspace_clean: !dirty,
-        log,
-        ...baseline,
-      },
-      env('ARCHON') && reviewRounds !== undefined
-        ? permissionEvidence(runEvents(), ids, env('MILESTONE'), reviewRounds)
-        : [],
-      join(artifacts, `${tag}.coder.json`),
-      reviewRounds
-    ),
-    ...(scopeDecisionRequest ? { self_report_conflict: true as const } : {}),
-  };
+      requirement_contract: requirementContract,
+      command_results: commandResults,
+      diff_hash: hash,
+      no_changes: noChanges,
+      same: false,
+      failed,
+      failures,
+      ...(adjudication ? { adjudication } : {}),
+      workspace_clean: !dirty,
+      log,
+      ...baseline,
+    },
+    env('ARCHON') && reviewRounds !== undefined
+      ? permissionEvidence(runEvents(), ids, env('MILESTONE'), reviewRounds)
+      : [],
+    join(artifacts, `${tag}.coder.json`),
+    reviewRounds
+  );
   const falseHandback =
     env('ARCHON') && reviewRounds !== undefined
       ? falseHandbackEvidence(runEvents(), coder)
       : undefined;
-  if (falseHandback && !scopeDecisionRequest)
+  if (falseHandback)
     Object.assign(result, {
       disposition: 'fail',
       reason: 'false_handback',
@@ -1890,7 +1794,7 @@ async function acceptOnce(
     lines &&
     budgetExceeded(lines.limit, lines.used) &&
     result.disposition === 'advance' &&
-    readDiffApproval('budget', pkgs[0].id)?.diff_hash !== hash
+    readBudgetApproval(pkgs[0].id)?.diff_hash !== hash
   )
     Object.assign(result, {
       reason: 'budget_exceeded',
@@ -1902,51 +1806,6 @@ async function acceptOnce(
       reason: 'acceptance_failed+review_limit',
       decision: { ...result.decision, kind: 'block', reason: 'acceptance_failed+review_limit' },
     });
-  const scopeNeeds =
-    env('SUSPEND_SCOPE') === '1' && result.reason === 'coder_needs' && onlyScopeDecision(coder);
-  const scopeApproval =
-    pendingScope.length > 0 &&
-    result.disposition === 'advance' &&
-    (scopeDecisionRequest ||
-      reviewRound > 0 ||
-      tag.startsWith('settle-') ||
-      approvableScopeTests(
-        pendingScope,
-        covered.flatMap(k => k.scope.write)
-      ));
-  const scopeBlobs =
-    scopeApproval && !scopeAutoApproved
-      ? Object.fromEntries(
-          [...scope.out_of_scope].sort().flatMap(path => {
-            try {
-              return [[path, git('rev-parse', `HEAD:${path}`).trim()]];
-            } catch {
-              return [];
-            }
-          })
-        )
-      : undefined;
-  const scopeReason = scopeApproval ? 'scope_approval' : 'scope_violation';
-  if (
-    pendingScope.length &&
-    !scopeAutoApproved &&
-    (result.disposition === 'advance' || result.disposition === 'repair')
-  ) {
-    result.disposition = scopeApproval ? 'fail' : 'repair';
-    result.reason = scopeReason;
-    result.decision = {
-      ...result.decision,
-      kind: scopeApproval ? 'block' : 'repair',
-      reason: scopeReason,
-      evidence: [
-        ...result.decision.evidence,
-        ...pendingScope,
-        scopeApproval
-          ? 'Approve this scope expansion or reject it.'
-          : 'Keep only goal-required out-of-scope changes; after acceptance passes report only scope_decision so the engine holds this diff for approval. Revert all other out-of-scope changes.',
-      ],
-    };
-  }
   saveCoder(tag, coder, result.error_class_ignored);
   const fingerprint = join(artifacts, `${tag}.fingerprint.json`);
   writeFileSync(
@@ -1974,9 +1833,6 @@ async function acceptOnce(
     command_results: commandResults,
     milestone: env('MILESTONE'),
     ...result,
-    ...(scopeNeeds || (!scopeAutoApproved && scopeApproval && env('SUSPEND_SCOPE') === '1')
-      ? { disposition: 'suspend' as const }
-      : {}),
     failed,
     failures,
     ...(adjudication ? { adjudication } : {}),
@@ -1993,8 +1849,6 @@ async function acceptOnce(
     base_results: baseResults,
     ...baseline,
     ...scope,
-    ...(scopeAutoApproved ? { scope_auto_approved: pendingScope } : {}),
-    ...(scopeBlobs ? { scope_package: pkgs[0].id, scope_blobs: scopeBlobs } : {}),
     ...(lines ? { net_lines: lines } : {}),
     head,
     checkout_fingerprint: fingerprint,
@@ -2069,10 +1923,7 @@ function finish(
         deltaBase: env('DELTA_BASE') || env('DELTA_BASE_FALLBACK'),
         resync: tag.startsWith('diff-resync-'),
         scopeBase: env('SCOPE_BASE'),
-        acceptance: {
-          ...out,
-          disposition: out.disposition === 'suspend' ? undefined : out.disposition,
-        },
+        acceptance: out,
         patch: out.patch ?? '',
         delta: out.delta ?? '',
         environment: environmentIdentity(projectEnvironment(process.env)),
@@ -2103,11 +1954,6 @@ function finish(
   const emitted = { ...out, artifact_sha256: sha(serialized) };
   // Audit/control evidence stays in the artifact; downstream packages consume only delivered data.
   const delivered = { diff_hash: out.diff_hash, head: out.head };
-  if (out.disposition === 'suspend') {
-    // Archon 保留当前节点，已有编码与验收产物继续供恢复使用。
-    process.exitCode = 75;
-    return;
-  }
   emit(
     env('KIND') === 'settle' && out.disposition !== 'fail' && env('FULL_OUTPUT') !== '1'
       ? delivered
@@ -2189,6 +2035,36 @@ async function accept(): Promise<void> {
   emit({ ...out, artifact_sha256: sha(serialized) });
 }
 
+function isMultiPackageMilestone(): boolean {
+  const p = plan();
+  const ids = env('PKGS').split(',').filter(Boolean);
+  const milestone =
+    env('MILESTONE') || (p.packages.find(pkg => ids.includes(pkg.id))?.milestone ?? 'm1');
+  return p.packages.filter(pkg => (pkg.milestone ?? 'm1') === milestone).length > 1;
+}
+
+function checkpointSettle(tag: string, out: Record<string, unknown> & AcceptResult): void {
+  if (out.disposition !== 'advance' || !isMultiPackageMilestone()) return;
+  if (!git('status', '--porcelain').trim()) return;
+  git('add', '-A');
+  if (auxiliary(['git', 'diff', '--cached', '--quiet']).exitCode === 0) return;
+  const identity = [
+    ...(auxiliary(['git', 'config', 'user.name']).exitCode === 0
+      ? []
+      : ['-c', 'user.name=superagent']),
+    ...(auxiliary(['git', 'config', 'user.email']).exitCode === 0
+      ? []
+      : ['-c', 'user.email=superagent@localhost']),
+  ];
+  git(...identity, 'commit', '--no-verify', '-m', `chore(sa): settle ${tag}`);
+  out.head = git('rev-parse', 'HEAD').trim();
+  const base = env('BASE');
+  if (base)
+    out.diff_hash = diffHash(
+      Buffer.from(git('diff', '--no-ext-diff', '--no-textconv', '--binary', base, 'HEAD', '--'))
+    );
+}
+
 /**
  * 包内修复后的结算：没有修复（verify 已 advance）就沿用 verify 的验收证据；修过则用修复输出重验，
  * 仍未 advance 即失败 repair_exhausted:<原因>——每包只有一次修复机会，不在包级循环烧调用。
@@ -2203,10 +2079,10 @@ async function settle(): Promise<void> {
       ? tag.replace(/^final-settle-/, 'final-accept-')
       : tag.replace(/^settle-/, 'verify-');
     const verifyArtifact = join(artifacts, `${sourceTag}.json`);
-    finish(
-      tag,
-      JSON.parse(readFileSync(verifyArtifact, 'utf8')) as Record<string, unknown> & Accept
-    );
+    const out = JSON.parse(readFileSync(verifyArtifact, 'utf8')) as Record<string, unknown> &
+      Accept;
+    checkpointSettle(tag, out);
+    finish(tag, out);
     return;
   }
   const out = await acceptOnce(tag, repaired);
@@ -2222,6 +2098,7 @@ async function settle(): Promise<void> {
       decision: { ...out.decision, kind: 'block', reason },
     });
   }
+  checkpointSettle(tag, out);
   finish(tag, out);
 }
 
@@ -2761,9 +2638,11 @@ export function deliveryDecision(input: {
     /* Self-report is diagnostic only. */
   }
   const report = classifyCoderReport(coder);
+  const scopeBlock = isScopeBlockReport(coder);
   const adjudication =
     coder?.status !== 'done' &&
-    ['scope_violation', 'plan_invalid'].includes(coder?.error_class ?? '') &&
+    coder?.error_class === 'plan_invalid' &&
+    !scopeBlock &&
     report.reason === 'coder_needs';
   const audit = {
     ...(coder && (report.reason || report.errorClassIgnored)
@@ -2908,7 +2787,7 @@ export function deliveryDecision(input: {
     });
     return result;
   }
-  if (check.no_changes === true && coder && coder.status !== 'done') {
+  if (check.no_changes === true && coder && coder.status !== 'done' && !scopeBlock) {
     const result = out('block', report.reason);
     Object.assign(result.decision, { blockers: coder.blockers ?? [], needs: coder.needs ?? [] });
     return result;
@@ -2967,13 +2846,6 @@ export function deliveryDecision(input: {
       check.failed?.some(command => !approved.failed?.includes(command)))
   )
     return out('block', 'acceptance_failed');
-  if (check.decision?.reason === 'scope_violation') {
-    const limited = input.reviewRounds !== null && rounds >= input.reviewRounds;
-    return out(
-      limited ? 'block' : 'repair',
-      limited ? 'scope_violation+review_limit' : 'scope_violation'
-    );
-  }
   if (!input.reviews) {
     const debt = debtOf(reviews, ledger);
     return accepted ? out('advance', null, debt) : out('repair', 'acceptance_failed', debt);
@@ -3078,7 +2950,8 @@ export function falseHandbackEvidence(events: RunEvent[], raw: string): string |
   } catch {
     return undefined;
   }
-  if (!coder || classifyCoderReport(coder).reason === null) return undefined;
+  if (!coder || classifyCoderReport(coder).reason === null || isScopeBlockReport(coder))
+    return undefined;
   const terminals = events
     .map((event, index) => ({ event, index }))
     .filter(

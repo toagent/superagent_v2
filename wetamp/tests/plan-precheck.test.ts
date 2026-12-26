@@ -204,23 +204,27 @@ test('an unresolved repeated mechanism signature blocks until a promoted PV1 pas
   mkdirSync(dir, { recursive: true });
   const saved = [process.env.SUPERAGENT_HOME, process.env.SUPERAGENT_MEMORY];
   process.env.SUPERAGENT_HOME = home;
-  const episode = (id: string, days: number, signature = 'verify:scope') => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, project: root,
-    reasons: ['scope_violation'], signature, status: 'failed', at: new Date(Date.now() - days * 86400_000).toISOString() }));
+  const episode = (id: string, days: number, signature = 'verify:accept', reasons = ['acceptance_failed']) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, project: root,
+    reasons, signature, status: 'failed', at: new Date(Date.now() - days * 86400_000).toISOString() }));
   try {
-    episode('one', 3); episode('two', 2); episode('other', 1, 'integrate:scope');
+    for (const [index, reason] of ['scope_violation', 'repair_exhausted:scope_violation'].entries()) {
+      for (let i = 1; i <= 3; i++) episode(`scope-${index}-${i}`, i, `verify:scope-${index}`, [reason]);
+    }
+    expect(planPrecheck(subject, root).blocking).toEqual([]);
+    episode('one', 3); episode('two', 2); episode('other', 1, 'integrate:accept');
     expect(planPrecheck(subject, root).blocking).toEqual([]);
     episode('three', 1);
-    expect(planPrecheck(subject, root).blocking.join('\n')).toMatch(/verify:scope 3 次.*three/);
-    const overridden = planPrecheck(subject, root, 'implemented scope guard');
+    expect(planPrecheck(subject, root).blocking.join('\n')).toMatch(/verify:accept 3 次.*three/);
+    const overridden = planPrecheck(subject, root, 'implemented acceptance guard');
     expect(overridden.blocking).toEqual([]);
-    expect(overridden.info.join('\n')).toContain('verify:scope 3 次');
+    expect(overridden.info.join('\n')).toContain('verify:accept 3 次');
     mkdirSync(promotions, { recursive: true });
     const sha = 'a'.repeat(40), at = new Date(Date.now() + 1_000).toISOString();
     writeFileSync(join(promotions, `${sha}.json`), JSON.stringify({ sha, status: 'promoted', at }));
     writeFileSync(join(promotions, `${sha}.verify.json`), JSON.stringify({ sha, status: 'passed', at }));
     const cleared = planPrecheck(subject, root);
     expect(cleared.blocking).toEqual([]);
-    expect(cleared.info.join('\n')).toMatch(/verify:scope.*PV1.*已解除/);
+    expect(cleared.info.join('\n')).toMatch(/verify:accept.*PV1.*已解除/);
     process.env.SUPERAGENT_MEMORY = 'off';
     expect(planPrecheck(subject, root).info).toContain('重复失败检查已跳过：memory 关闭');
   } finally {

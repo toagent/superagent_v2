@@ -61,6 +61,7 @@ import {
 import {
   assertReviewRouting,
   capsOf,
+  coalescePlanPackages,
   GENERATED_OUTPUT_PATHS,
   milestones,
   type Caps,
@@ -307,7 +308,6 @@ export function buildWorkflow(
       ...(descriptor.coder || candidate.provider === 'agy'
         ? { model: descriptor.coder ? coderAlias(candidate.model, tiers) : '@sa-agy-coder' }
         : {}),
-      ...(candidate.provider === 'agy' ? { context: 'fresh' } : {}),
       ...(descriptor.role !== 'review' && candidate.provider === 'claude'
         ? { maxBudgetUsd: tiers.policy.coder_budget_usd.claude }
         : {}),
@@ -1078,7 +1078,6 @@ export function buildWorkflow(
       });
       const accept = {
         kind: 'accept',
-        suspend_scope: '1',
         plan: planPath,
         policy: policyPath,
         pkgs: p.id,
@@ -1334,7 +1333,6 @@ export function buildWorkflow(
         fake ? [loopFix] : [loopFix, handoff],
         {
           kind: 'accept',
-          suspend_scope: '1',
           plan: planPath,
           policy: policyPath,
           pkgs: m.packages.map(p => p.id).join(','),
@@ -1757,6 +1755,7 @@ export function generate(
   tiers = loadTiers(),
   priorExecutionPath?: string
 ): Gen {
+  if (!carried) plan = coalescePlanPackages(plan, tiers.policy.net_lines_budget);
   const engineWetamp = engineSnapshot ? join(engineSnapshot, 'wetamp') : WETAMP;
   const engine_commit = cleanEngine();
   assertSQLite(plan.repo);

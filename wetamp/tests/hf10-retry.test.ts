@@ -71,6 +71,7 @@ for (const scope of ['package', 'milestone'] as const)
       ...plan.packages[0],
       id: `W${i + 1}`,
       milestone: 'm1',
+      size: 'M' as const,
       scope: { write: [`W${i + 1}.txt`] },
       accept: [{ cmd: `test -f W${i + 1}.txt`, timeout_s: 5 }],
     }));

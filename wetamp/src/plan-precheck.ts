@@ -7,8 +7,6 @@ import { debtSnapshot } from './debt';
 import { acceptanceExecutable, invalidScopePath } from '../templates/.archon/scripts/env-precheck';
 
 const REPEAT_FAILURE_REASONS = new Set([
-  'scope_violation',
-  'repair_exhausted:scope_violation',
   'acceptance_failed',
   'repair_exhausted:acceptance_failed',
   'ruler_invalid',

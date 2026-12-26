@@ -81,8 +81,25 @@ test('generated Gemini review alias passes Archon run-config validation', async 
   }
 });
 
-test('single:gemini pins a separate agy alias and generates fresh coder and repair nodes', async () => {
+test('single:gemini pins a separate agy alias and lets single-package repair resume', async () => {
   installPolicyExecutor();
+  const tiers = loadTiers();
+  expect(tiers.tiers.general.pools.gemini.slice(0, 2)).toEqual([
+    'gemini-4-neon-high',
+    'gemini-4-neon-xhigh',
+  ]);
+  expect(tiers.routing.gemini?.code?.slice(0, 2)).toEqual([
+    'gemini-4-neon-high',
+    'gemini-4-neon-xhigh',
+  ]);
+  expect(tiers.routing.coder.models.indexOf('gemini-4-neon-high')).toBeLessThan(
+    tiers.routing.coder.models.indexOf('gemini-4-neon-xhigh')
+  );
+  expect(tiers.tiers.commander.pools.gemini).toEqual([
+    'gemini-4-carbon-high',
+    'gemini-4-neon-xhigh',
+    'gemini-4-neon-high',
+  ]);
   const dir = tmp(),
     repo = gitRepo(dir);
   const restore = gatewayEnv(dir, 'https://example.invalid');
@@ -95,7 +112,7 @@ test('single:gemini pins a separate agy alias and generates fresh coder and repa
     const { layer } = await loadWorkflowRunConfigFile(config);
     expect(layer.aliases?.['@sa-agy-coder']).toMatchObject({
       provider: 'agy',
-      model: 'gemini-4-neon-xhigh',
+      model: 'gemini-4-neon-high',
     });
     expect(layer.aliases?.['@sa-coder']?.provider).toBe('codex');
     expect(layer.envVars?.SA_POLICY_PATH).toBe(join(generated, 'policy.json'));
@@ -106,13 +123,16 @@ test('single:gemini pins a separate agy alias and generates fresh coder and repa
       buildWorkflow(baseline, milestones(baseline), 'agy-general', generated)
         .nodes as GeneratedNode[]
     );
-    for (const id of ['code-core', 'repair-core']) {
-      expect(generatedNodes.find(node => node.id === id)).toMatchObject({
-        model: '@sa-agy-coder',
-        context: 'fresh',
-        output_format: native.find(node => node.id === id)?.output_format,
-      });
-    }
+    expect(generatedNodes.find(node => node.id === 'code-core')).toMatchObject({
+      model: '@sa-agy-coder',
+      context: 'fresh',
+      output_format: native.find(node => node.id === 'code-core')?.output_format,
+    });
+    expect(generatedNodes.find(node => node.id === 'repair-core')).toMatchObject({
+      model: '@sa-agy-coder',
+      context: { resume: 'code-core' },
+      output_format: native.find(node => node.id === 'repair-core')?.output_format,
+    });
     expect(() => validatePlan({ ...plan, gemini_review: true }, [dir])).toThrow('gemini_review');
   } finally {
     validation.mockRestore();

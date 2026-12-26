@@ -119,7 +119,7 @@ const mutations: Mutation[] = [
     from: "return !!needs?.length && needs.every(need => need.cap === 'scope_decision');",
     to: 'return false;',
     test: 'tests/sa-check.test.ts',
-    name: 'pure scope decision with historical approval',
+    name: 'scope self-reports never block acceptance while plan_invalid non-scope needs still block',
     expectedError: '"reason": "coder_needs"',
   },
   {

@@ -2,7 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
-import { capsOf, loadPlan, milestones, type Plan } from '../src/plan';
+import {
+  capsOf,
+  coalescePlanPackages,
+  loadPlan,
+  milestones,
+  validatePlan,
+  type Plan,
+} from '../src/plan';
 import { fixturePlan, gitRepo, tmp } from './helpers';
 
 const setup = (patch?: (p: Record<string, unknown>) => void): { path: string; root: string } => {
@@ -381,4 +388,88 @@ test('BYPASS_CAPACITY legacy enforcement is ignored', () => {
     const { path, root } = setup(p => (p.budget = { weighted_tokens: 0, enforcement }));
     expect(loadPlan(path, [root]).budget).toEqual({ weighted_tokens: 0 });
   }
+});
+
+describe('coalescePlanPackages', () => {
+  test('merges eligible <=L same-milestone packages and remaps requirements and cross-milestone deps', () => {
+    const shared = { cmd: 'bun run type-check', timeout_s: 30 };
+    const p1 = pkg('a', {
+      title: 'Part A',
+      goal: 'Do A',
+      scope: { write: ['src/a.ts', 'src/shared.ts'], read_hint: ['docs/x.md'] },
+      accept: [shared, { cmd: 'bun test a.test.ts', timeout_s: 10 }],
+      requirements: [{ id: 'R1', text: 'req A', verified_by: [0, 1] }],
+      non_goals: ['ng1', 'ng2', 'ng3'],
+      risk: 'G0',
+      size: 'S',
+      review_reason: 'reason A',
+    });
+    const p2 = pkg('b', {
+      title: 'Part B',
+      goal: 'Do B',
+      deps: ['a'],
+      scope: { write: ['src/shared.ts', 'src/b.ts'], read_hint: ['docs/x.md', 'docs/y.md'] },
+      accept: [
+        { timeout_s: 30, cmd: 'bun run type-check' },
+        { cmd: 'bun test b.test.ts', timeout_s: 10 },
+      ],
+      requirements: [
+        { id: 'R1', text: 'req B1', verified_by: [0, 1] },
+        { id: 'R2', text: 'req B2', verified_by: [1] },
+      ],
+      non_goals: ['ng3', 'ng4', 'ng5', 'ng6'],
+      risk: 'G2',
+      size: 'M',
+      review_reason: 'reason B',
+    });
+    const downstream = pkg('c', { milestone: 'm2', deps: ['b'], size: 'S' });
+    const root = tmp(),
+      repo = gitRepo(root);
+    const merged = coalescePlanPackages({ ...plan([p1, p2, downstream]), repo });
+    expect(() => validatePlan(merged, [root])).not.toThrow();
+    expect(merged.packages.map(p => p.id)).toEqual(['a', 'c']);
+    expect(merged.packages[0]).toMatchObject({
+      id: 'a',
+      title: 'Part A + Part B',
+      risk: 'G2',
+      size: 'L',
+      scope: {
+        write: ['src/a.ts', 'src/shared.ts', 'src/b.ts'],
+        read_hint: ['docs/x.md', 'docs/y.md'],
+      },
+      non_goals: ['ng1', 'ng2', 'ng3', 'ng4', 'ng5'],
+      review_reason: 'reason A；reason B',
+    });
+    expect(merged.packages[0].goal).toContain('Do A');
+    expect(merged.packages[0].goal).toContain('Do B');
+    expect(merged.packages[0].max_net_lines).toBeUndefined();
+    expect(merged.packages[0].accept).toHaveLength(3);
+    expect(merged.packages[0].requirements).toEqual([
+      { id: 'a_R1', text: 'req A', verified_by: [0, 1] },
+      { id: 'b_R1', text: 'req B1', verified_by: [0, 2] },
+      { id: 'R2', text: 'req B2', verified_by: [2] },
+    ]);
+    expect(merged.packages[1].deps).toEqual(['a']);
+    const withLimit = coalescePlanPackages(
+      plan([pkg('x', { size: 'S', max_net_lines: 30 }), pkg('y', { size: 'S', max_net_lines: 40 })])
+    );
+    expect(withLimit.packages).toHaveLength(1);
+    expect(withLimit.packages[0]).toMatchObject({ id: 'x', size: 'S', max_net_lines: 70 });
+  });
+
+  test('skips coalescing on single package, mixed kind, human signoff, base_expect_fail, or >L budget', () => {
+    const cases: Plan['packages'][] = [
+      [pkg('only')],
+      [pkg('a', { kind: 'frontend' }), pkg('b')],
+      [pkg('a'), pkg('b', { signoff: 'human' })],
+      [pkg('a'), pkg('b', { accept: [{ cmd: 'true', timeout_s: 1, base_expect_fail: ['s::c'] }] })],
+      [pkg('a', { size: 'M' }), pkg('b', { size: 'M' }), pkg('c', { size: 'S' })],
+      [pkg('a', { size: 'S', max_net_lines: 300 }), pkg('b', { size: 'S', max_net_lines: 200 })],
+    ];
+    for (const packages of cases) {
+      expect(coalescePlanPackages(plan(packages)).packages.map(p => p.id)).toEqual(
+        packages.map(p => p.id)
+      );
+    }
+  });
 });

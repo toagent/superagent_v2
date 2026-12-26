@@ -902,15 +902,14 @@ test('coder command templates share the same scope decision rules', () => {
   for (const requirement of [
     '净增行数上限永远不构成停下或申报 `scope_decision` 的理由',
     '`human-budget`',
-    '必要越界未命中 `tiers.json policy.risk_paths` 时直接修改',
+    '验收所需的关联测试、锁文件或必要越界文件可直接做最小化修改',
+    '勿报 `scope_decision`',
     '卡片或 hint 已授权的事项',
     '附录与代码细节不一致但能按最简解释完成的事项',
     '复用原语或上游代码的既有问题',
-    '只有以下两种情况可在 `needs` 请求 `scope_decision`',
-    '最小必要改动涉及命中 `policy.risk_paths` 的越界文件',
-    '提交且验收全绿后返回 `error_class: scope_violation`',
-    '有实际反例，且授权范围内没有可行解法',
-    '任务契约自身矛盾时用 `plan_invalid`',
+    '运行时不再因 `scope.write` 越界挂起或阻断验收',
+    '仅当任务契约自身存在无法调和的硬约束矛盾且有实际反例时',
+    '`error_class: plan_invalid`',
   ])
     expect(rules[0]).toContain(requirement);
 });
@@ -3120,5 +3119,84 @@ test('run and quick plans bind the weighted model to code and repair nodes', () 
     bindCoderRoutes(resumed, plan, changed, 'seed', state, prior);
     expect(resumed[`code-${id}`].coder?.provider).toBe('claude');
     expect(resumed[`repair-${id}`].coder).toEqual(resumed[`code-${id}`].coder);
+  }
+});
+
+test('generate coalesces <=L same-milestone packages only when not carried; buildWorkflow stays pure and agy resolve resumes', () => {
+  const root = tmp(),
+    repo = gitRepo(root);
+  const plan: Plan = {
+    ...structuredClone(fixture),
+    repo,
+    mode: 'single:gemini',
+    packages: [
+      {
+        ...structuredClone(fixture.packages[0]),
+        id: 'p1',
+        milestone: 'm1',
+        size: 'S',
+        scope: { write: ['a.ts'] },
+        accept: [{ cmd: 'true', timeout_s: 5 }],
+      },
+      {
+        ...structuredClone(fixture.packages[0]),
+        id: 'p2',
+        milestone: 'm1',
+        size: 'S',
+        scope: { write: ['b.ts'] },
+        accept: [{ cmd: 'true', timeout_s: 5 }],
+      },
+    ],
+  };
+  const pureNodes = nodesOf(buildWorkflow(plan, milestones(plan), 'pure', root));
+  expect(pureNodes.filter(n => n.id.startsWith('code-')).map(n => n.id)).toEqual([
+    'code-p1',
+    'code-p2',
+  ]);
+  const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
+  const validation = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
+  const delivery = { branch: 'main', head: 'a'.repeat(40), checkout: repo };
+  try {
+    const savedHome = process.env.SUPERAGENT_HOME;
+    process.env.SUPERAGENT_HOME = root;
+    try {
+      const who = coord.caller();
+      coord.coord().claim(coord.repoScope(repo), who);
+      coord.coord().claim(coord.runScope({ run_id: '20261226-0001', repo }), who);
+      const coalesced = generate(plan, '20261226-0001', false, undefined, undefined, delivery);
+      const coalescedPlan = JSON.parse(
+        readFileSync(join(coalesced.dir, 'plan.json'), 'utf8')
+      ) as Plan;
+      expect(coalescedPlan.packages.map(p => p.id)).toEqual(['p1']);
+      const wf = Bun.YAML.parse(
+        readFileSync(
+          join(
+            coalesced.dir,
+            '.archon/workflows',
+            coalesced.workflow,
+            `${coalesced.workflow}.yaml`
+          ),
+          'utf8'
+        )
+      ) as Record<string, unknown>;
+      const wfNodes = nodesOf(wf);
+      expect(wfNodes.filter(n => n.id.startsWith('code-')).map(n => n.id)).toEqual(['code-p1']);
+      expect(wfNodes.find(n => n.id === 'resolve-sync-review-m1')).toMatchObject({
+        model: '@sa-agy-coder',
+        context: { resume: 'code-p1' },
+      });
+      const carried = generate(plan, '20261226-0002', false, undefined, {
+        from: 'prior',
+        packages: ['p1'],
+      });
+      const carriedPlan = JSON.parse(readFileSync(join(carried.dir, 'plan.json'), 'utf8')) as Plan;
+      expect(carriedPlan.packages.map(p => p.id)).toEqual(['p1', 'p2']);
+    } finally {
+      if (savedHome === undefined) delete process.env.SUPERAGENT_HOME;
+      else process.env.SUPERAGENT_HOME = savedHome;
+    }
+  } finally {
+    validation.mockRestore();
+    engine.mockRestore();
   }
 });
