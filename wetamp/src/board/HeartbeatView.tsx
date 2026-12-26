@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import {
   attentionWait,
   commanderActivityLabel,
+  packageProgressText,
   panelDuration,
   shortRunId,
   type PanelAttention,
@@ -120,6 +121,7 @@ function RunCard({
   drift: number;
   now: number;
 }): ReactElement {
+  const pkgText = packageProgressText(run);
   const body = (
     <>
       <Box height={1}>
@@ -143,6 +145,11 @@ function RunCard({
           </Text>
         ))}
       </Text>
+      {pkgText && (
+        <Text color="cyan" wrap="truncate-end">
+          {pkgText}
+        </Text>
+      )}
       {run.estimate.pct !== null && (
         <ProgressBar progress={run.estimate} width={Math.max(10, width - (compact ? 0 : 4))} />
       )}
@@ -231,7 +238,19 @@ function MobileHeartbeatFrame({
     commanders = model.commanderActivity.slice(0, Math.max(0, contentRows - 3)),
     bodyBudget = contentRows - commanders.length,
     attention = model.attention.at(0),
-    current = model.attention.find(item => item.run)?.run ?? model.runs.at(0),
+    extraAttentionRow = bodyBudget >= 4 && model.attention.length > 1 ? 1 : 0,
+    runBudget = Math.max(0, bodyBudget - 3 - extraAttentionRow),
+    attnRun = model.attention.find(item => item.run),
+    orderedRuns = attnRun
+      ? [
+          ...model.runs.filter(r => r.id === attnRun.id && r.project === attnRun.project),
+          ...model.runs.filter(r => !(r.id === attnRun.id && r.project === attnRun.project)),
+        ]
+      : model.runs,
+    shownRunCount =
+      orderedRuns.length <= runBudget ? orderedRuns.length : Math.max(0, runBudget - 1),
+    shownRuns = orderedRuns.slice(0, runBudget === 1 && orderedRuns.length > 1 ? 1 : shownRunCount),
+    hiddenRuns = orderedRuns.length - shownRuns.length,
     checkedAge = Math.max(0, Math.floor((now - Date.parse(model.checkedAt)) / 1000)),
     clock = engineDateTime(now).slice(11, 16),
     health = !model.health.alive
@@ -284,24 +303,28 @@ function MobileHeartbeatFrame({
           )}
         </Text>
       )}
-      {bodyBudget >= 4 && model.attention.length > 1 && (
+      {extraAttentionRow > 0 && (
         <Text color="yellow" wrap="truncate-end">
           +{String(model.attention.length - 1)} 条需处理
         </Text>
       )}
-      {bodyBudget >= 5 && (
-        <Text wrap="truncate-end">
-          {fit(
-            current
-              ? `当前 ${shortRunId(current.id)} · ${current.stage} · 已用 ${age(current.elapsed_s, drift)}`
-              : '当前 暂无在跑任务',
-            width
-          )}
-        </Text>
+      {runBudget >= 1 && !orderedRuns.length && (
+        <Text wrap="truncate-end">{fit('当前 暂无在跑任务', width)}</Text>
       )}
-      {bodyBudget >= 6 && model.runs.length > 1 && (
+      {shownRuns.map((run, index) => {
+        const pkg = packageProgressText(run, true);
+        return (
+          <Text key={`${run.project}-${run.id}`} wrap="truncate-end">
+            {fit(
+              `${index === 0 ? '当前' : '在跑'} ${shortRunId(run.id)} · ${run.stage}${pkg ? ` · ${pkg}` : ''} · 已用 ${age(run.elapsed_s, drift)}`,
+              width
+            )}
+          </Text>
+        );
+      })}
+      {hiddenRuns > 0 && runBudget > shownRuns.length && (
         <Text dimColor wrap="truncate-end">
-          +{String(model.runs.length - 1)} 个 run
+          +{String(hiddenRuns)} 个 run
         </Text>
       )}
       {quotaLines.map((line, index) => (
@@ -346,7 +369,7 @@ export function HeartbeatFrame({
     runningRows = model.runs.length ? 1 : 2,
     shownAttentionRows = Math.min(attentionRows, Math.max(0, bodyBudget - 3 - runningRows)),
     fixedBodyRows = Math.min(bodyBudget, 3 + shownAttentionRows + runningRows),
-    cardRows = compact ? 4 : 6,
+    cardRows = (compact ? 4 : 6) + (model.runs.some(r => (r.packages?.total ?? 0) > 1) ? 1 : 0),
     cardBudget = Math.max(0, bodyBudget - fixedBodyRows - (model.runs.length ? 1 : 0)),
     capacity = width < 20 ? 0 : Math.floor(cardBudget / cardRows) * columns,
     shown = model.runs.slice(0, capacity),

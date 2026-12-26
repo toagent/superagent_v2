@@ -43,7 +43,17 @@ async function run(argv: string[], signal: AbortSignal): Promise<number> {
     target = a._[1];
     interval = boardInterval(a.flags.interval);
     limit = Math.floor(positive(a.flags.limit, Number.MAX_SAFE_INTEGER, 'limit'));
-    const base = createLoader(signal);
+    const live = !a.flags.json && !target && (a.flags.once === true || !process.stdout.isTTY);
+    const base = createLoader(
+      signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      live ? { mode: 'live' } : undefined
+    );
     let url: string | undefined;
     load = async n => ({ ...(await base(n)), web_url: url });
     const resident = webState();

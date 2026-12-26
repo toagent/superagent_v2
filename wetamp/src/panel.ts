@@ -73,6 +73,15 @@ const generalState = (item: PanelRun, drift: number): string => {
   }[item.general];
 };
 
+export interface PanelActiveNode {
+  node?: string;
+  stage: string;
+  stageKind: StageKind;
+  role: string;
+  general: PanelGeneralState;
+  generalDetails?: Marshal['running'][number]['general'];
+  progress?: Marshal['running'][number]['progress'];
+}
 export interface PanelRun {
   id: string;
   project: string;
@@ -87,6 +96,22 @@ export interface PanelRun {
   general: PanelGeneralState;
   generalDetails?: Marshal['running'][number]['general'];
   progress?: Marshal['running'][number]['progress'];
+  packages?: Marshal['running'][number]['packages'];
+  activeNodes?: PanelActiveNode[];
+}
+export function packageProgressText(
+  run: Pick<PanelRun, 'packages' | 'activeNodes'>,
+  compact = false
+): string | undefined {
+  if (!run.packages || run.packages.total <= 1) return undefined;
+  const head = `包 ${String(run.packages.done)}/${String(run.packages.total)}`;
+  if (compact) return head;
+  const running = run.packages.items.filter(item => item.state === 'running');
+  const shown = running.length
+    ? running
+    : run.packages.items.filter(item => item.state === 'failed');
+  const detail = shown.map(item => `${item.id}${item.stage ? `·${item.stage}` : ''}`).join('、');
+  return detail ? `${head} · ${detail}` : head;
 }
 export interface PanelAttention {
   id: string;
@@ -140,22 +165,44 @@ export function panelModel(
       if (found) found.items.push(item);
       else grouped.set(key, { marshal, items: [item] });
     }
+  const severity = (item: Marshal['running'][number]): number => {
+    const kind = generalKind(item);
+    if (kind === 'stalled') return 5;
+    if (kind === 'idle') return 4;
+    if (kind === 'working' && item.general?.spinning) return 3;
+    if (kind === 'working') return 2;
+    if (kind === 'handed_back') return 1;
+    return 0;
+  };
   const runs = [...grouped.values()].map(({ marshal, items }): PanelRun => {
-    const first = items[0];
+    const first = items[0],
+      primary = items.reduce((best, cur) => (severity(cur) > severity(best) ? cur : best), first),
+      packages = items.find(item => item.packages)?.packages,
+      activeNodes: PanelActiveNode[] = items.map(item => ({
+        ...(item.node ? { node: item.node } : {}),
+        stage: item.stage,
+        stageKind: stageKind(item.node),
+        role: item.role,
+        general: generalKind(item),
+        ...(item.general ? { generalDetails: item.general } : {}),
+        ...(item.progress ? { progress: item.progress } : {}),
+      }));
     return {
       id: first.id,
       project: marshal.project,
       title: first.title,
-      stage: first.stage,
-      stageKind: stageKind(first.node),
-      ...(first.node ? { node: first.node } : {}),
+      stage: primary.stage,
+      stageKind: stageKind(primary.node),
+      ...(primary.node ? { node: primary.node } : {}),
       roles: items.map(item => item.role),
       elapsed_s: first.elapsed_s,
       last_activity_s: first.last_activity_s,
-      estimate: first.estimate,
-      general: generalKind(first),
-      ...(first.general ? { generalDetails: first.general } : {}),
-      ...(first.progress ? { progress: first.progress } : {}),
+      estimate: primary.estimate,
+      general: generalKind(primary),
+      ...(primary.general ? { generalDetails: primary.general } : {}),
+      ...(primary.progress ? { progress: primary.progress } : {}),
+      ...(packages ? { packages } : {}),
+      activeNodes,
     };
   });
   const byRun = new Map(runs.map(run => [`${run.project}\0${run.id}`, run]));
@@ -174,7 +221,16 @@ export function panelModel(
         if (expired(item.general.idle_s)) continue;
         const run = byRun.get(`${marshal.project}\0${item.id}`);
         if (!run) continue;
-        attention.push({ id: item.id, project: marshal.project, text: item.title, run });
+        const itemRun: PanelRun = {
+          ...run,
+          stage: item.stage,
+          stageKind: stageKind(item.node),
+          ...(item.node ? { node: item.node } : {}),
+          general: generalKind(item),
+          generalDetails: item.general,
+          ...(item.progress ? { progress: item.progress } : {}),
+        };
+        attention.push({ id: item.id, project: marshal.project, text: item.title, run: itemRun });
       }
     for (const wait of marshal.waiting) {
       if (expired(wait.waited_s)) continue;
@@ -243,7 +299,13 @@ export function renderPanel(
     ];
   if (width < 60) {
     const attention = model.attention.at(0),
-      current = model.attention.find(item => item.run)?.run ?? model.runs.at(0),
+      attnRun = model.attention.find(item => item.run),
+      orderedRuns = attnRun
+        ? [
+            ...model.runs.filter(r => r.id === attnRun.id && r.project === attnRun.project),
+            ...model.runs.filter(r => !(r.id === attnRun.id && r.project === attnRun.project)),
+          ]
+        : model.runs,
       clock = engineDateTime(now).slice(11, 16),
       headerFixed = `心跳｜｜${clock}｜${health}`,
       compact = [
@@ -252,10 +314,12 @@ export function renderPanel(
         ...commanderLines,
         attention ? `需处理｜${shortRunId(attention.id)}｜${attention.text}` : '需处理｜无',
         ...(model.attention.length > 1 ? [`+${String(model.attention.length - 1)} 条需处理`] : []),
-        current
-          ? `当前｜${shortRunId(current.id)}｜${current.stage}｜已用 ${current.elapsed_s === null ? '未知' : panelDuration(current.elapsed_s + drift)}`
-          : '当前｜暂无在跑任务',
-        ...(model.runs.length > 1 ? [`+${String(model.runs.length - 1)} 个 run`] : []),
+        ...(orderedRuns.length
+          ? orderedRuns.map((run, index) => {
+              const pkg = packageProgressText(run, true);
+              return `${index === 0 ? '当前' : '在跑'}｜${shortRunId(run.id)}｜${run.stage}${pkg ? `｜${pkg}` : ''}｜已用 ${run.elapsed_s === null ? '未知' : panelDuration(run.elapsed_s + drift)}`;
+            })
+          : ['当前｜暂无在跑任务']),
       ];
     return compact.map(line => fit(line, Math.max(1, width))).join('\n');
   }
@@ -288,9 +352,16 @@ export function renderPanel(
     const progress = run.progress
       ? `${String(Math.floor(((run.progress.elapsed_s ?? 0) + drift) / 60))}/${String(Math.floor(run.progress.budget_s / 60))} 分钟 · ${run.progress.last_event_s === null ? '最近事件未知' : `最近事件 ${String(run.progress.last_event_s + drift)}s 前`}`
       : `已用 ${elapsed}｜最近活动 ${activity}`;
+    const pkgText = packageProgressText(run),
+      concurrent = run.activeNodes && run.activeNodes.length > 1 ? run.activeNodes : undefined;
     lines.push(
       `${shortRunId(run.id)}｜${run.project}｜${run.title}`,
       `  阶段 ${run.stage}｜执行者 ${run.roles.join('、')}`,
+      ...(pkgText
+        ? [`  ${pkgText}`]
+        : concurrent
+          ? [`  并发 ${concurrent.map(n => `${n.node ?? n.stage}·${n.role}`).join('、')}`]
+          : []),
       `  ${progress}｜将军 ${generalState(run, drift)}`
     );
   }

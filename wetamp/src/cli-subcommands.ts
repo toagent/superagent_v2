@@ -1,7 +1,15 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs as parse } from 'node:util';
 import { archonRunIds, getRun, type RunView } from './archon';
 import { openTerminalScreen } from './board/screen';
@@ -816,6 +824,103 @@ export function ntfyCli(
   return 0;
 }
 
+const WATCHED_ROOT_FILES = new Set([
+  'heartbeat.json',
+  'tick.json',
+  'state.db',
+  'state.db-wal',
+  'state.db-shm',
+  'ntfy-pause.json',
+  'asks.json',
+]);
+const IGNORED_WATCH_RE = /(?:^|\.)(?:tmp|lock|log)(?:\.|$)/;
+
+export function watchHeartbeatDir(
+  root: string,
+  onChange: () => void,
+  debounceMs = 180
+): { close: () => void; watching: boolean } {
+  const watchers: FSWatcher[] = [];
+  let liveWatcher: FSWatcher | undefined,
+    timer: ReturnType<typeof setTimeout> | undefined,
+    closed = false,
+    watching = false;
+  const trigger = (): void => {
+    if (closed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!closed) onChange();
+    }, debounceMs);
+  };
+  const attachLive = (): boolean => {
+    const liveDir = join(root, 'live');
+    if (closed || liveWatcher || !existsSync(liveDir)) return false;
+    try {
+      liveWatcher = watch(liveDir, { persistent: false }, (_event, filename) => {
+        const name = filename ?? '';
+        if (!name || !IGNORED_WATCH_RE.test(name)) trigger();
+      });
+      liveWatcher.on('error', () => undefined);
+      watchers.push(liveWatcher);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const rootWatcher = watch(root, { persistent: false }, (_event, filename) => {
+      const name = filename ?? '';
+      if (name === 'live') {
+        if (!liveWatcher && attachLive()) trigger();
+        return;
+      }
+      if (!name || (!IGNORED_WATCH_RE.test(name) && WATCHED_ROOT_FILES.has(name))) trigger();
+    });
+    rootWatcher.on('error', () => undefined);
+    watchers.push(rootWatcher);
+    watching = true;
+  } catch {
+    /* Fall back safely to 60s timer when fs.watch is unavailable. */
+  }
+  attachLive();
+  return {
+    watching,
+    close: () => {
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      for (const item of watchers)
+        try {
+          item.close();
+        } catch {
+          /* ignore */
+        }
+      watchers.length = 0;
+      liveWatcher = undefined;
+    },
+  };
+}
+
+const canonicalPath = (value: string): string => {
+  try {
+    return realpathSync(value);
+  } catch {
+    return resolve(value);
+  }
+};
+export function defaultHeartbeatAllRoots(saHome = home().sa, wetampDir = WETAMP): string[] {
+  let engineRoot = join(wetampDir, '..');
+  try {
+    engineRoot = dirname(repoScope(wetampDir).id);
+  } catch {
+    /* non-git fallback */
+  }
+  return [canonicalPath(engineRoot), canonicalPath(join(saHome, 'orca-board'))];
+}
+
 export async function heartbeatCli(argv: string[]): Promise<number> {
   const a = parseArgs(argv);
   if (a._.length !== 1 || (a.flags.all && a.flags.cwd))
@@ -831,17 +936,23 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
   if (!a.flags.all) {
     let cwd = a.flags.cwd;
     if (!cwd) {
-      const git = Bun.spawnSync(['git', 'rev-parse', '--show-toplevel'], {
-        cwd: process.cwd(),
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-      if (git.exitCode !== 0)
-        throw new Error('heartbeat: current directory is not inside a git repository');
-      cwd = git.stdout.toString().trim();
+      const allRoots = defaultHeartbeatAllRoots();
+      if (!allRoots.includes(canonicalPath(process.cwd()))) {
+        const git = Bun.spawnSync(['git', 'rev-parse', '--show-toplevel'], {
+          cwd: process.cwd(),
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        if (git.exitCode !== 0)
+          throw new Error('heartbeat: current directory is not inside a git repository');
+        const top = git.stdout.toString().trim();
+        if (!allRoots.includes(canonicalPath(top))) cwd = top;
+      }
     }
-    filter = cwdFilter(cwd);
-    scopeLabel = basename(cwd);
+    if (cwd) {
+      filter = cwdFilter(cwd);
+      scopeLabel = basename(cwd);
+    }
   }
   const readActivity = () => commanderActivity(home().sa, Date.now());
   const readHeartbeat = (): Heartbeat | undefined => {
@@ -963,7 +1074,8 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
     };
     process.stdout.on('resize', resize);
     render();
-    const dataTimer = setInterval(refresh, 15_000);
+    const watcher = watchHeartbeatDir(home().sa, refresh);
+    const dataTimer = setInterval(refresh, 60_000);
     const clockTimer = setInterval(render, 500);
     const quotaTimer = setInterval(refreshQuota, 300_000);
     const promotionTimer = setInterval(() => {
@@ -973,6 +1085,7 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
     try {
       return await exited;
     } finally {
+      watcher.close();
       clearInterval(dataTimer);
       clearInterval(clockTimer);
       clearInterval(quotaTimer);
@@ -989,16 +1102,33 @@ export async function heartbeatCli(argv: string[]): Promise<number> {
     resolveStop('stop');
   };
   process.once('SIGINT', stop);
+  let wake: (() => void) | undefined;
+  const watcher = watchHeartbeatDir(home().sa, () => {
+    wake?.();
+  });
   try {
     for (;;) {
       const activity = readActivity();
       await notifyTickStale(readModel(activity));
       process.stdout.write(`\x1b[2J\x1b[H${draw(activity)}\n`);
-      if ((await Promise.race([Bun.sleep(15_000), interrupted])) === 'stop') break;
+      let fallback: ReturnType<typeof setTimeout> | undefined;
+      const nextTick = new Promise<'tick'>(resolve => {
+        wake = () => {
+          resolve('tick');
+        };
+        fallback = setTimeout(() => {
+          resolve('tick');
+        }, 60_000);
+      });
+      const outcome = await Promise.race([nextTick, interrupted]);
+      wake = undefined;
+      if (fallback) clearTimeout(fallback);
+      if (outcome === 'stop') break;
       const exit = heartbeatEngineExitCode(startedEngine);
       if (exit) return exit;
     }
   } finally {
+    watcher.close();
     process.removeListener('SIGINT', stop);
   }
   return 0;
