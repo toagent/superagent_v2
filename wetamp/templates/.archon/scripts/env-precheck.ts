@@ -1,10 +1,29 @@
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 // prettier-ignore
 const hookNames = new Set(('applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive post-update reference-transaction push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman post-index-change').split(' '));
+const LOCK_FILES = [
+  'bun.lock',
+  'bun.lockb',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+] as const;
 const installs: Record<string, string> = {
   bun: 'bun install --frozen-lockfile',
   npm: 'npm ci',
@@ -56,8 +75,28 @@ export function invalidScopePath(path: string, cwd?: string): boolean {
   return candidate === relativeHome || candidate.startsWith(relativeHome + '/');
 }
 
+export function worktreeBinPath(
+  cwd: string,
+  basePath = process.env.PATH ?? '',
+  repoRoot?: string
+): string {
+  const roots = [
+    ...new Set([cwd, repoRoot].filter((dir): dir is string => !!dir).map(dir => resolve(dir))),
+  ];
+  const bins = roots
+    .flatMap(root => [
+      join(root, '.venv', 'bin'),
+      join(root, 'venv', 'bin'),
+      join(root, 'node_modules', '.bin'),
+    ])
+    .filter(dir => statSync(dir, { throwIfNoEntry: false })?.isDirectory());
+  const existing = basePath ? basePath.split(delimiter).filter(Boolean) : [];
+  return [...new Set([...bins, ...existing])].join(delimiter);
+}
+
 /** 只核验可以静态解析的首个程序，复合 shell 表达式交给实际验收。 */
 export function acceptanceExecutable(cwd: string, cmd: string): string | undefined {
+  const rootCwd = cwd;
   let command = cmd.trim();
   if (!command) return '<empty>';
   const cd = /^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&\s*/.exec(command);
@@ -83,7 +122,9 @@ export function acceptanceExecutable(cwd: string, cmd: string): string | undefin
     )
   )
     return undefined;
-  return Bun.which(executable, { cwd }) ? undefined : executable;
+  return Bun.which(executable, { cwd, PATH: worktreeBinPath(cwd, process.env.PATH, rootCwd) })
+    ? undefined
+    : executable;
 }
 
 export function staticAcceptanceFailures(
@@ -107,17 +148,20 @@ export function staticAcceptanceFailures(
   });
 }
 
-const dependencyRecord = (cwd: string, pkg: PackageDeclaration, locks: string[]) => {
+const workspaceManifests = (cwd: string, pkg: PackageDeclaration): string[] => {
   const patterns = Array.isArray(pkg.workspaces)
     ? pkg.workspaces
     : (pkg.workspaces?.packages ?? []);
-  const manifests = patterns.flatMap(pattern => [
+  return patterns.flatMap(pattern => [
     ...new Bun.Glob(`${pattern.replace(/\/$/, '')}/package.json`).scanSync({
       cwd,
       onlyFiles: true,
     }),
   ]);
-  const files = [...new Set(['package.json', ...locks, ...manifests])].sort();
+};
+
+const dependencyRecord = (cwd: string, pkg: PackageDeclaration, locks: string[]) => {
+  const files = [...new Set(['package.json', ...locks, ...workspaceManifests(cwd, pkg)])].sort();
   const digest = createHash('sha256');
   for (const file of files)
     digest
@@ -126,6 +170,44 @@ const dependencyRecord = (cwd: string, pkg: PackageDeclaration, locks: string[])
       .update(readFileSync(join(cwd, file)))
       .update('\0');
   return { digest: digest.digest('hex'), path: join(cwd, 'node_modules', '.sa-deps.sha256') };
+};
+
+const sharedDependenciesMatch = (cwd: string, dir: string, digest: string): boolean => {
+  try {
+    const sourceRoot = dirname(realpathSync(dir));
+    if (sourceRoot === realpathSync(cwd)) return false;
+    const manifest = join(sourceRoot, 'package.json');
+    if (!existsSync(manifest)) return false;
+    const sourcePkg = JSON.parse(readFileSync(manifest, 'utf8')) as PackageDeclaration;
+    const sourceLocks = LOCK_FILES.filter(file => existsSync(join(sourceRoot, file)));
+    if (!sourceLocks.length) return false;
+    return dependencyRecord(sourceRoot, sourcePkg, sourceLocks).digest === digest;
+  } catch {
+    return false;
+  }
+};
+
+const unlinkSymlinkedNodeModules = (cwd: string): void => {
+  const targets = new Set<string>([join(cwd, 'node_modules')]);
+  const manifest = join(cwd, 'package.json');
+  if (existsSync(manifest)) {
+    try {
+      const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as PackageDeclaration;
+      for (const file of workspaceManifests(cwd, pkg))
+        targets.add(join(cwd, dirname(file), 'node_modules'));
+    } catch {
+      // Fall back to direct child scan when package.json cannot be parsed.
+    }
+  }
+  if (statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(cwd, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules')
+        targets.add(join(cwd, entry.name, 'node_modules'));
+    }
+  }
+  for (const target of targets) {
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target);
+  }
 };
 
 /** Shared, portable observation only. Recovery is a separate, explicitly authorized operation. */
@@ -159,7 +241,10 @@ export function envPrecheck(cwd: string) {
           manager && installs[manager] ? [installs[manager]] : []);
       else if (pkg) {
         const record = dependencyRecord(cwd, pkg, present.map(([file]) => file));
-        if (!existsSync(record.path) || readFileSync(record.path, 'utf8').trim() !== record.digest)
+        const stale = lstatSync(dir).isSymbolicLink()
+          ? !sharedDependenciesMatch(cwd, dir, record.digest)
+          : !existsSync(record.path) || readFileSync(record.path, 'utf8').trim() !== record.digest;
+        if (stale)
           fail(`dependency declarations changed: ${record.path}`,
             manager && installs[manager] ? [installs[manager]] : [], 'dependency_record_stale');
       }
@@ -214,6 +299,7 @@ export async function provisionEnvironment(cwd: string, signal?: AbortSignal,
       let exit = -1, output = '';
       try {
         signal?.throwIfAborted();
+        if (Object.values(installs).includes(cmd)) unlinkSymlinkedNodeModules(cwd);
         const p = Bun.spawn(['sh', '-c', cmd], { cwd, env: process.env, stdin: 'ignore',
           stdout: 'pipe', stderr: 'pipe', timeout: RECOVERY_TIMEOUT_MS, signal });
         const [status, stdout, stderr] = await Promise.all([
@@ -234,8 +320,7 @@ export async function provisionEnvironment(cwd: string, signal?: AbortSignal,
       if (Object.values(installs).includes(cmd)) {
         const manifest = join(cwd, 'package.json');
         const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as PackageDeclaration;
-        const locks = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json',
-          'pnpm-lock.yaml', 'yarn.lock'].filter(file => existsSync(join(cwd, file)));
+        const locks = LOCK_FILES.filter(file => existsSync(join(cwd, file)));
         const dependency = dependencyRecord(cwd, pkg, locks);
         // An install that exits 0 without node_modules stays a typed precheck failure below.
         if (existsSync(dirname(dependency.path))) writeFileSync(dependency.path, `${dependency.digest}\n`);

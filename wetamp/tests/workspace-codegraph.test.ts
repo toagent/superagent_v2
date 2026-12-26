@@ -5,11 +5,17 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { excludeCodegraph, publish, refreshCodegraphIndex } from '../src/integration';
+import {
+  excludeCodegraph,
+  excludeWorktreeSharedPaths,
+  publish,
+  refreshCodegraphIndex,
+} from '../src/integration';
 import { createSuperagentWorkspaceHook } from '../src/spi/workspace-lifecycle';
 import { gitRepo, sh, tmp } from './helpers';
 
@@ -86,4 +92,57 @@ test('refreshCodegraphIndex skips missing dir, symlink, off mode and missing bin
   for (const bin of ['off', join(root, 'missing-bin'), nonExec])
     await withBin(bin, () => expect(refreshCodegraphIndex(repo)).toBe(false));
   await withBin('/bin/sh', () => expect(refreshCodegraphIndex(linked)).toBe(false));
+});
+
+test('links root and subdir deps without dirtying, skips tracked/.env, and unlinks safely', async () => {
+  const repo = gitRepo(tmp()),
+    worktree = join(repo, '../linked-deps'),
+    ext = join(tmp(), 'ext');
+  mkdirSync(join(repo, 'web'), { recursive: true });
+  mkdirSync(join(repo, 'tracked-pkg/node_modules'), { recursive: true });
+  mkdirSync(ext, { recursive: true });
+  writeFileSync(join(repo, 'web/index.ts'), 'export {};\n');
+  writeFileSync(join(repo, 'tracked-pkg/node_modules/keep.js'), 'tracked\n');
+  sh('git add web/index.ts tracked-pkg/node_modules/keep.js && git commit -qm subdirs', repo);
+  for (const dir of ['node_modules', '.venv', 'web/node_modules', 'web/venv']) {
+    mkdirSync(join(repo, dir), { recursive: true });
+    writeFileSync(join(repo, dir, 'marker'), dir);
+  }
+  symlinkSync(ext, join(repo, 'venv'), 'dir');
+  writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+  sh(`git worktree add --detach '${worktree}'`, repo);
+  rmSync(join(worktree, 'tracked-pkg/node_modules'), { recursive: true, force: true });
+  excludeWorktreeSharedPaths(repo);
+  const exclude = readFileSync(
+    sh('git rev-parse --path-format=absolute --git-path info/exclude', repo).trim(),
+    'utf8'
+  ).split(/\r?\n/);
+  for (const p of [
+    '.codegraph',
+    '.codegraph/',
+    'node_modules',
+    'node_modules/',
+    '.venv',
+    '.venv/',
+    'venv',
+    'venv/',
+  ])
+    expect(exclude).toContain(p);
+  await hook.afterCreate?.(worktree);
+  for (const dir of ['node_modules', '.venv', 'web/node_modules', 'web/venv'])
+    expect(readlinkSync(join(worktree, dir))).toBe(join(repo, dir));
+  for (const skip of ['.env', 'venv', 'tracked-pkg/node_modules'])
+    expect(lstatSync(join(worktree, skip), { throwIfNoEntry: false })).toBeUndefined();
+  expect(sh('git status --porcelain=v1 -z --untracked-files=all', worktree)).toBe(
+    ' D tracked-pkg/node_modules/keep.js\0'
+  );
+  rmSync(join(worktree, 'web/venv'));
+  mkdirSync(join(worktree, 'web/venv'));
+  writeFileSync(join(worktree, 'web/venv/local'), 'keep');
+  await hook.beforeRemove?.(worktree);
+  for (const dir of ['node_modules', '.venv', 'web/node_modules']) {
+    expect(lstatSync(join(worktree, dir), { throwIfNoEntry: false })).toBeUndefined();
+    expect(readFileSync(join(repo, dir, 'marker'), 'utf8')).toBe(dir);
+  }
+  expect(readFileSync(join(worktree, 'web/venv/local'), 'utf8')).toBe('keep');
 });

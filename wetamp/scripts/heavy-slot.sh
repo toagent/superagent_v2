@@ -22,6 +22,14 @@ heavy_holder() {
   return "$found"
 }
 
+heavy_reap_stale_holder() {
+  case "$(uname -s)" in
+    Darwin) /usr/bin/lockf -k -s -t 0 "$1" rm -f "$1.holder" 2>/dev/null ;;
+    Linux) command -v flock >/dev/null 2>&1 && flock -n "$1" rm -f "$1.holder" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
 heavy_queue_register() {
   heavy_queue_dir=$heavy_lock_file.queue
   heavy_queue_file=$heavy_queue_dir/$$.json
@@ -32,13 +40,14 @@ heavy_queue_register() {
   class=
   if [ "${SA_HEAVY_CLASS:-}" = background ]; then
     class=',"class":"background"'
-  else
-    : > "$heavy_queue_file.foreground"
   fi
   printf '{"pid":%s,"command":"%s","cwd":"%s","queued_at":"%s"%s%s}\n' \
     "$$" "$command" "$cwd" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "${run:+,\"run\":\"$run\"}" "$class" > "$heavy_queue_file.tmp"
   mv "$heavy_queue_file.tmp" "$heavy_queue_file"
+  if [ "${SA_HEAVY_CLASS:-}" != background ]; then
+    : > "$heavy_queue_file.foreground"
+  fi
 }
 
 heavy_foreground_waiting() {
@@ -59,7 +68,8 @@ heavy_foreground_eligible() {
   for lock in $(heavy_slot_files); do
     holder=$lock.holder
     [ -f "$holder" ] || continue
-    IFS= read -r holder_pid_line < "$holder" || continue
+    if heavy_reap_stale_holder "$lock"; then continue; fi
+    IFS= read -r holder_pid_line < "$holder" 2>/dev/null || continue
     holder_pid=${holder_pid_line#pid=}
     case "$holder_pid" in *[!0-9]*|'') continue ;; esac
     kill -0 "$holder_pid" 2>/dev/null && holders=$((holders + 1))
@@ -72,7 +82,10 @@ heavy_foreground_eligible() {
     pid=${marker##*/}; pid=${pid%.json.foreground}
     case "$pid" in *[!0-9]*|'') rm -f "$marker"; continue ;; esac
     if ! kill -0 "$pid" 2>/dev/null; then rm -f "$marker" "${marker%.foreground}"; continue; fi
-    queued_at=$(sed -n 's/.*"queued_at":"\([^"]*\)".*/\1/p' "${marker%.foreground}")
+    queued_at=
+    if [ -f "${marker%.foreground}" ]; then
+      queued_at=$(sed -n 's/.*"queued_at":"\([^"]*\)".*/\1/p' "${marker%.foreground}" 2>/dev/null || true)
+    fi
     candidates="$candidates${queued_at:-9999} $pid
 "
   done
@@ -155,7 +168,10 @@ heavy_exec() {
   while :; do
     if [ -n "$timeout" ] && awk -v elapsed="$(( $(date +%s) - wait_started ))" -v limit="$timeout" 'BEGIN { exit !(elapsed >= limit) }'; then status=75; break; fi
     if [ "${SA_HEAVY_CLASS:-}" = background ]; then
-      while heavy_foreground_waiting; do sleep 0.1; done
+      if heavy_foreground_waiting; then
+        sleep 0.1
+        continue
+      fi
     elif ! heavy_foreground_eligible; then
       sleep 0.1
       continue

@@ -82,8 +82,18 @@ export function captureDelivery(checkout: string): DeliveryTarget {
   };
 }
 
-/** Shared Git metadata keeps the main index out of every worktree's clean checks. */
-export function excludeCodegraph(repo: string): void {
+const WORKTREE_SHARED_EXCLUDES = [
+  '.codegraph',
+  '.codegraph/',
+  'node_modules',
+  'node_modules/',
+  '.venv',
+  '.venv/',
+  'venv',
+  'venv/',
+] as const;
+
+function appendCommonExclude(repo: string, entries: readonly string[]): void {
   const result = Bun.spawnSync(
     ['git', '-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'],
     { stdout: 'pipe', stderr: 'pipe', timeout: QUERY_TIMEOUT_MS }
@@ -95,11 +105,21 @@ export function excludeCodegraph(repo: string): void {
     );
   const file = result.stdout.toString().replace(/\n$/, '');
   const patterns = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
-  const missing = ['.codegraph', '.codegraph/'].filter(pattern => !patterns.includes(pattern));
+  const missing = entries.filter(pattern => !patterns.includes(pattern));
   if (missing.length) {
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(file, `\n${missing.join('\n')}\n`);
   }
+}
+
+/** Shared Git metadata keeps the main index out of every worktree's clean checks. */
+export function excludeCodegraph(repo: string): void {
+  appendCommonExclude(repo, ['.codegraph', '.codegraph/']);
+}
+
+/** Shared Git metadata keeps linked index and dependency directories out of worktree clean checks. */
+export function excludeWorktreeSharedPaths(repo: string): void {
+  appendCommonExclude(repo, WORKTREE_SHARED_EXCLUDES);
 }
 
 /** Trigger a non-blocking incremental .codegraph sync after a primary checkout updates. */

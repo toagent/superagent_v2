@@ -1,10 +1,19 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import {
   acceptanceExecutable,
+  envPrecheck,
   invalidScopePath,
   provisionEnvironment,
+  worktreeBinPath,
 } from '../templates/.archon/scripts/env-precheck';
 import { prepareEnvironment } from '../templates/.archon/scripts/sa-check';
 import type { Plan } from '../src/plan';
@@ -96,4 +105,87 @@ test('static acceptance checks the executable without running it and rejects esc
     provisioned: [],
   });
   expect(existsSync(join(root, 'ran'))).toBeFalse();
+});
+
+test('symlinked node_modules trusts matching source digest and unlinks before local reinstall', async () => {
+  const root = tmp(),
+    main = join(root, 'main'),
+    wt = join(root, 'wt'),
+    bin = join(root, 'bin');
+  mkdirSync(bin);
+  for (const dir of [main, wt]) {
+    mkdirSync(join(dir, 'packages/a'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ packageManager: 'bun@1', workspaces: ['packages/*'] })
+    );
+    writeFileSync(join(dir, 'packages/a/package.json'), '{"dependencies":{"a":"1"}}');
+    writeFileSync(join(dir, 'bun.lock'), 'one');
+  }
+  mkdirSync(join(main, 'node_modules'));
+  mkdirSync(join(main, 'packages/a/node_modules'));
+  writeFileSync(join(main, 'node_modules/origin'), 'main');
+  symlinkSync(join(main, 'node_modules'), join(wt, 'node_modules'), 'dir');
+  symlinkSync(join(main, 'packages/a/node_modules'), join(wt, 'packages/a/node_modules'), 'dir');
+  expect(envPrecheck(wt).ok).toBe(true);
+  expect(existsSync(join(main, 'node_modules/.sa-deps.sha256'))).toBe(false);
+  writeFileSync(join(wt, 'bun.lock'), 'two');
+  expect(envPrecheck(wt)).toMatchObject({
+    ok: false,
+    failures: [{ reason: 'dependency_record_stale' }],
+  });
+  writeFileSync(
+    join(bin, 'bun'),
+    '#!/bin/sh\nmkdir -p node_modules && echo local > node_modules/wt-local\n',
+    { mode: 0o755 }
+  );
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}:${prevPath}`;
+  try {
+    expect((await provisionEnvironment(wt)).environment.ok).toBe(true);
+    expect(lstatSync(join(wt, 'node_modules')).isSymbolicLink()).toBe(false);
+    expect(
+      lstatSync(join(wt, 'packages/a/node_modules'), { throwIfNoEntry: false })
+    ).toBeUndefined();
+    expect([
+      existsSync(join(wt, 'node_modules/.sa-deps.sha256')),
+      existsSync(join(main, 'node_modules/.sa-deps.sha256')),
+      existsSync(join(main, 'node_modules/wt-local')),
+    ]).toEqual([true, false, false]);
+    expect(readFileSync(join(main, 'node_modules/origin'), 'utf8')).toBe('main');
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
+test('worktreeBinPath and acceptanceExecutable resolve root and cd subdir virtual-env bins', () => {
+  const root = tmp(),
+    sub = join(root, 'backend'),
+    prevPath = process.env.PATH;
+  for (const p of ['.venv/bin', 'node_modules/.bin', 'backend/venv/bin'])
+    mkdirSync(join(root, p), { recursive: true });
+  for (const [rel, name] of [
+    ['.venv/bin', 'sa-fake-pytest'],
+    ['node_modules/.bin', 'sa-fake-tsc'],
+    ['backend/venv/bin', 'sa-fake-ruff'],
+  ])
+    writeFileSync(join(root, rel, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  expect(worktreeBinPath(sub, '/usr/bin', root).split(':').slice(0, 3)).toEqual([
+    join(sub, 'venv/bin'),
+    join(root, '.venv/bin'),
+    join(root, 'node_modules/.bin'),
+  ]);
+  process.env.PATH = '/usr/bin:/bin';
+  try {
+    for (const cmd of [
+      'sa-fake-pytest tests/',
+      'cd backend && sa-fake-ruff check .',
+      'cd backend && sa-fake-pytest tests/',
+      'cd backend && sa-fake-tsc --noEmit',
+    ])
+      expect(acceptanceExecutable(root, cmd)).toBeUndefined();
+    expect(acceptanceExecutable(root, 'cd backend && sa-fake-missing')).toBe('sa-fake-missing');
+  } finally {
+    process.env.PATH = prevPath;
+  }
 });

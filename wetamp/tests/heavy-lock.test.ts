@@ -391,3 +391,46 @@ test(
   },
   testTimeout(15_000)
 );
+
+test(
+  'reaps PID-reused ghost holders, honors background wait timeout, and avoids register race',
+  async () => {
+    const { root, env } = fixture(),
+      queue = `${env.SA_HEAVY_LOCK_FILE}.queue`,
+      exhausted = join(root, 'bg-exhausted');
+    const slots = [
+      env.SA_HEAVY_LOCK_FILE,
+      `${env.SA_HEAVY_LOCK_FILE}.1`,
+      `${env.SA_HEAVY_LOCK_FILE}.2`,
+    ];
+    for (const s of slots)
+      writeFileSync(
+        `${s}.holder`,
+        `pid=${String(process.pid)}\ncommand=ghost\ncwd=/\nstarted_at=2026-01-01T00:00:00Z\n`
+      );
+    expect(await run({ ...env, SA_HEAVY_WAIT_TIMEOUT_SECONDS: '2' }, 'after-ghost').exited).toBe(0);
+    expect(existsSync(join(root, 'started.after-ghost'))).toBe(true);
+    for (const s of slots) expect(existsSync(`${s}.holder`)).toBe(false);
+    mkdirSync(queue, { recursive: true });
+    writeFileSync(join(queue, `${String(process.pid)}.json.foreground`), '');
+    const bg = run(
+      {
+        ...env,
+        SA_HEAVY_CLASS: 'background',
+        SA_HEAVY_WAIT_TIMEOUT_SECONDS: '1',
+        SA_HEAVY_WAIT_EXHAUSTED_FILE: exhausted,
+      },
+      'bg-timeout'
+    );
+    expect([await bg.exited, existsSync(exhausted)]).toEqual([75, true]);
+    const fg = run({ ...env, SA_HEAVY_WAIT_TIMEOUT_SECONDS: '2' }, 'orphan-fg');
+    const [fgExit, fgErr] = await Promise.all([fg.exited, new Response(fg.stderr).text()]);
+    expect(fgExit).toBe(0);
+    expect(fgErr).not.toContain('No such file or directory');
+    const source = readFileSync(slot, 'utf8');
+    expect(source.indexOf('mv "$heavy_queue_file.tmp" "$heavy_queue_file"')).toBeLessThan(
+      source.indexOf(': > "$heavy_queue_file.foreground"')
+    );
+  },
+  testTimeout(15_000)
+);
