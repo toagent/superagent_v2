@@ -46,7 +46,7 @@ test('configured commander and coder routes follow their role pools', () => {
     for (const [mode, models] of [
       ['auto', tiers.routing.coder.models.filter(model => providerOf(model) === 'codex')],
       ['single:claude', ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8']],
-      ['single:gemini', ['gemini-4-neon-xhigh', 'gemini-4-neon-high']],
+      ['single:gemini', ['gemini-4-neon-high', 'gemini-4-neon-xhigh']],
     ] as const)
       expect(resolveRoute(tiers, console, mode).candidates.map(a => a.model)).toEqual([...models]);
   }
@@ -55,7 +55,7 @@ test('configured commander and coder routes follow their role pools', () => {
 test('single:gemini lists only the ordered agy candidates and leaves review independent', () => {
   const tiers = loadTiers(),
     dir = tmp();
-  const models = ['gemini-4-neon-xhigh', 'gemini-4-neon-high'];
+  const models = ['gemini-4-neon-high', 'gemini-4-neon-xhigh'];
   for (const role of ['code', 'repair'] as const)
     expect(resolveRoute(tiers, 'claude', 'single:gemini', role).candidates).toEqual(
       models.map(model => ({ model, provider: 'agy', effort: expect.any(String) }))
