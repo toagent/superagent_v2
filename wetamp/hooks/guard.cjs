@@ -127,7 +127,7 @@ function derivedBy(payload, client, env = process.env) {
 }
 // Tier whose context advisory threshold applies to this session.
 function sessionRole(payload, client, env = process.env) {
-  if (env.SUPERAGENT_ROLE === 'reviewer') return 'strategist';
+  if (env.SUPERAGENT_ROLE === 'reviewer' || env.SUPERAGENT_ROLE === 'strategist') return 'strategist';
   return derivedBy(payload, client, env) ? 'general' : 'commander';
 }
 
@@ -330,6 +330,83 @@ function commanderGate(payload, client, env, text, root) {
   }
 }
 
+function workerTurnBudget() {
+  const cfg = policy.worker_turn_budget;
+  if (cfg === undefined) return { warn: 60, max: 85 };
+  if (!cfg || typeof cfg !== 'object') return null;
+  const warn = cfg.warn === undefined ? 60 : cfg.warn;
+  const max = cfg.max === undefined ? 85 : cfg.max;
+  if (
+    typeof warn !== 'number' || !Number.isFinite(warn) || warn <= 0 ||
+    typeof max !== 'number' || !Number.isFinite(max) || max <= 0
+  ) return null;
+  return { warn, max };
+}
+function workerTurnStateFile(payload, env) {
+  const scope = String(env.ARCHON_PROVIDER_OUTCOME || env.SA_JOB_ID || '').trim();
+  const session = String(
+    payload.session_id || payload.conversationId || payload.transcript_path || payload.transcriptPath || ''
+  ).trim();
+  return scope || session ? sessionStateFile(saHome(env), `${scope}:${session}`) : null;
+}
+function workerTurnGate(payload, client, env = process.env) {
+  try {
+    if (!derivedBy(payload, client, env) || sessionRole(payload, client, env) !== 'general')
+      return null;
+    const file = workerTurnStateFile(payload, env);
+    if (!file) return null;
+    const event =
+      payload.hook_event_name ||
+      payload.hookEventName ||
+      (client === 'agy'
+        ? isAcpToolUse(payload)
+          ? 'PreToolUse'
+          : Number.isSafeInteger(payload?.invocationNum)
+            ? 'PreInvocation'
+            : ''
+        : '');
+    if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'PreInvocation') {
+      if (fs.existsSync(file))
+        withState(file, state => {
+          state.worker_tool_calls = 0;
+          state.worker_warned = false;
+        });
+      return null;
+    }
+    if (event !== 'PreToolUse') return null;
+    const toolName = String(payload.tool_name || payload.toolCall?.name || '');
+    if (client === 'agy' && toolName === 'finish') return null;
+    const budget = workerTurnBudget();
+    if (!budget) return null;
+    return withState(file, state => {
+      const calls = state.worker_tool_calls === undefined ? 0 : state.worker_tool_calls;
+      if (!Number.isSafeInteger(calls) || calls < 0) return null;
+      const count = calls + 1;
+      if (count > budget.max) {
+        const msg = `G-W 当前节点工具调用已达上限（${budget.max} 次），禁止继续调用工具。请勿重试任何工具，立即基于当前已完成的代码修改输出最终结构化 JSON 结果（若已完成填 status:"done"，未完成填 status:"partial"、error_class:"budget_exhausted" 并如实记录 changed_files 与 notes），保留工作树交由引擎验收或热续接。`;
+        return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
+      }
+      if (count < budget.warn) {
+        state.worker_tool_calls = count;
+        return null;
+      }
+      const warnMsg = `SUPERAGENT 轮次收敛提醒（${count}/${budget.max}）：当前节点工具调用已达预警线，请停止支线探索，完成最小定向验证后立即输出最终结构化结果交回。`;
+      if (client === 'agy') {
+        if (state.worker_warned) {
+          state.worker_tool_calls = count;
+          return null;
+        }
+        state.worker_warned = true;
+        return agyNotice(warnMsg);
+      }
+      state.worker_tool_calls = count;
+      return { systemMessage: warnMsg };
+    });
+  } catch {
+    return null;
+  }
+}
+
 function decide(payload, client, env = process.env) {
   const event = payload.hook_event_name;
   const name = String(payload.tool_name || '');
@@ -340,15 +417,16 @@ function decide(payload, client, env = process.env) {
   const derived = derivedBy(payload, client, env);
   if (event !== 'PreToolUse') {
     if (event === 'UserPromptSubmit') {
-      if (!firewallInstalled(env)) return null;
-      if (safePrompt(String(payload.prompt || ''), env)) return null;
-      return {
-        decision: 'block',
-        reason: PROMPT_SECRET_REASON,
-        ...(client === 'claude'
-          ? { hookSpecificOutput: { hookEventName: event, suppressOriginalPrompt: true } }
-          : {}),
-      };
+      if (firewallInstalled(env) && !safePrompt(String(payload.prompt || ''), env))
+        return {
+          decision: 'block',
+          reason: PROMPT_SECRET_REASON,
+          ...(client === 'claude'
+            ? { hookSpecificOutput: { hookEventName: event, suppressOriginalPrompt: true } }
+            : {}),
+        };
+      if (derived) workerTurnGate(payload, client, env);
+      return null;
     }
     if (!['SessionStart', 'PostToolUse', 'SubagentStop', 'Stop'].includes(event)) return null;
     if (event === 'PostToolUse') {
@@ -359,7 +437,10 @@ function decide(payload, client, env = process.env) {
         ? { hookSpecificOutput: { hookEventName: event, updatedToolOutput: next } }
         : { decision: 'block', reason: JSON.stringify(next) };
     }
-    if (derived) return null;
+    if (derived) {
+      if (event === 'SessionStart') workerTurnGate(payload, client, env);
+      return null;
+    }
     if (event === 'SessionStart') {
       const result = require('./scratch.cjs').sessionScratch(env).start(payload, client, env);
       require('./heartbeat-panel.cjs').ensurePanel(payload, env);
@@ -412,7 +493,12 @@ function decide(payload, client, env = process.env) {
         systemMessage: `SUPERAGENT advisory：本次护栏无法完整确认命令效果，已放行（${[...notices].join(', ')}）。`,
       }
     : null;
-  if (derived) return withRewrite(advisory);
+  if (derived) {
+    const budget = workerTurnGate(payload, client, env);
+    if (budget?.hookSpecificOutput?.permissionDecision === 'deny') return budget;
+    const message = [advisory?.systemMessage, budget?.systemMessage].filter(Boolean).join('\n');
+    return withRewrite(message ? { systemMessage: message } : null);
+  }
   const context = dispatch.contextReason(
     client,
     name,
@@ -505,13 +591,25 @@ function agyEdit(payload, env) {
 }
 async function decideAgy(payload, env, latestInput) {
   const acp = isAcpToolUse(payload);
+  const acpInvocation =
+    !acp && payload?.hookEventName === undefined && Number.isSafeInteger(payload?.invocationNum);
   // ACP PreInvocation has no toolCall and does not supply lastUserInput for secret scanning.
-  if (payload?.hookEventName === 'PreInvocation') {
-    if (!firewallInstalled(env) || safePrompt(String(payload.lastUserInput || ''), env)) return {};
-    return {
-      terminationBehavior: 'terminate',
-      injectSteps: [{ errorMessage: { userMessage: PROMPT_SECRET_REASON } }],
-    };
+  if (payload?.hookEventName === 'PreInvocation' || acpInvocation) {
+    if (
+      payload?.hookEventName === 'PreInvocation' &&
+      firewallInstalled(env) &&
+      !safePrompt(String(payload.lastUserInput || ''), env)
+    )
+      return {
+        terminationBehavior: 'terminate',
+        injectSteps: [{ errorMessage: { userMessage: PROMPT_SECRET_REASON } }],
+      };
+    workerTurnGate(
+      { ...payload, hook_event_name: 'PreInvocation', cwd: agyCwd(payload, acpInvocation) },
+      'agy',
+      env
+    );
+    return {};
   }
   if (!acp && payload?.hookEventName !== 'PreToolUse') return {};
   const { name, args = {} } = payload.toolCall || {};
@@ -556,23 +654,35 @@ async function decideAgy(payload, env, latestInput) {
       };
   }
   // agy 的 PreToolUse 必须返回 decision，空对象会被视为拒绝。
-  if (!firewallActive) return { decision: 'allow' };
-  if (acp && shell !== undefined && !shell.startsWith(REDACT_PREFIX))
-    return {
-      decision: 'deny',
-      reason: redline.message('执行终端命令', 'ACP 无法改写命令以遮蔽输出', `在命令开头加上 ${REDACT_PREFIX} 后重试`),
-    };
-  if (shell && !shell.startsWith(REDACT_PREFIX))
-    return { decision: 'allow', overwrite: { CommandLine: `${REDACT_PREFIX} ${shell}` } };
-  const alternative = '改用终端命令，输出会经过秘密遮蔽';
-  const builtin = AGY_BUILTINS.has(name) || (acp && redline.AGY_ACP_PATH_FIELDS.has(name));
-  if ((name === 'grep_search' || !builtin) && derived)
-    return { decision: 'deny', reason: redline.message('执行工具', '无法预扫或遮蔽工具输出', alternative) };
-  if (name === 'read_file' || name === 'view_file') {
-    const why = agyReadReason(args?.[redline.AGY_PATH_FIELDS.get(name)], cwd, env);
-    if (why) return { decision: 'deny', reason: redline.message('读取文件', why, alternative) };
+  let allow = { decision: 'allow' };
+  if (firewallActive) {
+    if (acp && shell !== undefined && !shell.startsWith(REDACT_PREFIX))
+      return {
+        decision: 'deny',
+        reason: redline.message('执行终端命令', 'ACP 无法改写命令以遮蔽输出', `在命令开头加上 ${REDACT_PREFIX} 后重试`),
+      };
+    if (shell && !shell.startsWith(REDACT_PREFIX))
+      allow = { decision: 'allow', overwrite: { CommandLine: `${REDACT_PREFIX} ${shell}` } };
+    else {
+      const alternative = '改用终端命令，输出会经过秘密遮蔽';
+      const builtin = AGY_BUILTINS.has(name) || (acp && redline.AGY_ACP_PATH_FIELDS.has(name));
+      if ((name === 'grep_search' || !builtin) && derived)
+        return { decision: 'deny', reason: redline.message('执行工具', '无法预扫或遮蔽工具输出', alternative) };
+      if (name === 'read_file' || name === 'view_file') {
+        const why = agyReadReason(args?.[redline.AGY_PATH_FIELDS.get(name)], cwd, env);
+        if (why) return { decision: 'deny', reason: redline.message('读取文件', why, alternative) };
+      }
+    }
   }
-  return { decision: 'allow' };
+  if (derived) {
+    const budget = workerTurnGate(
+      { ...payload, hook_event_name: 'PreToolUse', cwd, tool_name: name },
+      'agy',
+      env
+    );
+    if (budget) return budget;
+  }
+  return allow;
 }
 const agyNotice = text => ({
   decision: 'deny',
@@ -781,4 +891,4 @@ if (require.main === module)
       } else process.stdout.write(JSON.stringify({ systemMessage }) + '\n');
     }
   })();
-module.exports = { decide, derivedBy, sessionRole, isChild };
+module.exports = { decide, derivedBy, sessionRole, isChild, workerTurnGate };

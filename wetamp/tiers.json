@@ -65,6 +65,7 @@
       "allow_new_code_files": false
     },
     "commander_gate": { "mode": "block", "investigate_calls": 100 },
+    "worker_turn_budget": { "warn": 60, "max": 85 },
     "risk_paths": [
       "**/auth/**",
       "**/authentication/**",
