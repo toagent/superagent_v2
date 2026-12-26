@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
+  cpSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -406,3 +407,95 @@ test(
   },
   testTimeout(15000)
 );
+
+// prettier-ignore
+function budgetFixture(budget: Record<string, unknown>) {
+  const root = tmp(), guard = join(root, 'hooks/guard.cjs'), scan = join(root, 'scan.cjs');
+  cpSync(join(WETAMP, 'hooks'), join(root, 'hooks'), { recursive: true });
+  symlinkSync(join(WETAMP, 'node_modules'), join(root, 'node_modules'));
+  const tiers = JSON.parse(readFileSync(join(WETAMP, 'tiers.json'), 'utf8')) as { policy: Record<string, unknown> };
+  writeFileSync(join(root, 'tiers.json'), JSON.stringify({ ...tiers, policy: { ...tiers.policy, worker_turn_budget: budget } }));
+  writeFileSync(scan, 'exports.scanText = s => s;\n');
+  const pre = (client: string, sid: string) =>
+    client === 'agy'
+      ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } } }
+      : { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: client === 'claude' ? 'Bash' : 'exec_command', tool_input: { command: 'echo ok' } };
+  const call = (client: string, payload: object, env: Record<string, string> = {}, unset = false) => {
+    const argv = unset ? ['env', '-u', 'SUPERAGENT_HOME', '-u', 'ARCHON_HOME', 'node', guard, client] : ['node', guard, client];
+    const p = Bun.spawnSync(argv, {
+      stdin: Buffer.from(JSON.stringify(payload)),
+      env: { ...process.env, HOME: root, SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', ...env },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(p.exitCode, p.stderr.toString()).toBe(0);
+    const out = p.stdout.toString().trim();
+    return out ? (JSON.parse(out) as Record<string, any>) : null;
+  };
+  return { root, scan, pre, call };
+}
+
+// prettier-ignore
+test('worker turn budget: claude/codex soft warn keeps redact rewrite, hard stop denies, and hooks reset', () => {
+  const { root, scan, pre, call } = budgetFixture({ warn: 2, max: 3 }), prefix = '. ~/.wetamp/jail/sa-redact.sh;';
+  for (const [client, resetEvent] of [['claude', 'SessionStart'], ['codex', 'UserPromptSubmit']] as const) {
+    const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: `job-${client}`, SA_SECRET_SCAN_MODULE: scan };
+    const p = pre(client, `s-${client}`), c1 = call(client, p, env), c2 = call(client, p, env);
+    expect(c1?.hookSpecificOutput?.updatedInput?.command).toStartWith(prefix);
+    expect(c1?.systemMessage).toBeUndefined();
+    expect(c2?.hookSpecificOutput?.updatedInput?.command).toStartWith(prefix);
+    expect(c2?.systemMessage).toContain('SUPERAGENT 轮次收敛提醒（2/3）');
+    if (client === 'codex') expect(c2?.hookSpecificOutput?.permissionDecision).toBe('allow');
+    expect(call(client, p, env)?.systemMessage).toContain('SUPERAGENT 轮次收敛提醒（3/3）');
+    const c4 = call(client, p, env);
+    expect(c4?.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(c4?.hookSpecificOutput?.permissionDecisionReason).toMatch(/G-W[\s\S]*budget_exhausted/);
+    expect(client === 'claude' ? c4?.superagentPermissionCategory : c4?.systemMessage).toBe(client === 'claude' ? 'budget' : 'superagent.permission.budget');
+    expect(call(client, p, { ...env, ARCHON_PROVIDER_OUTCOME: join(root, `out-${client}.json`) })?.systemMessage).toBeUndefined();
+    expect(call(client, { hook_event_name: resetEvent, session_id: `s-${client}`, cwd: root, prompt: 'resume' }, env)).toBeNull();
+    expect(call(client, p, env)?.systemMessage).toBeUndefined();
+  }
+});
+
+// prettier-ignore
+test('worker turn budget: agy warns once, retry keeps overwrite, finish exempts, and PreInvocation resets', () => {
+  const { root, scan, pre, call } = budgetFixture({ warn: 2, max: 3 });
+  const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'job-agy', SA_SECRET_SCAN_MODULE: scan };
+  const cmd = pre('agy', 'conv-agy'), allow = { decision: 'allow', overwrite: { CommandLine: '. ~/.wetamp/jail/sa-redact.sh; echo ok' } };
+  expect(call('agy', cmd, env)).toEqual(allow);
+  expect(call('agy', cmd, env)).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/SUPERAGENT 通知（非错误）[\s\S]*轮次收敛提醒（2\/3）/) });
+  expect(call('agy', cmd, env)).toEqual(allow);
+  expect(call('agy', cmd, env)).toEqual(allow);
+  expect(call('agy', cmd, env)).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/G-W[\s\S]*budget_exhausted/) });
+  expect(call('agy', { ...cmd, toolCall: { name: 'finish', args: {} } }, env)).toEqual({ decision: 'allow' });
+  expect(call('agy', { hookEventName: 'PreInvocation', conversationId: 'conv-agy', cwd: root }, env)).toEqual({});
+  expect(call('agy', cmd, env)).toEqual(allow);
+  expect(call('agy', cmd, env)?.reason).toContain('SUPERAGENT 轮次收敛提醒（2/3）');
+});
+
+// prettier-ignore
+test('worker turn budget: non-general roles unaffected and unset/empty/unwritable env fails open', () => {
+  const { root, pre, call } = budgetFixture({ warn: 1, max: 1 }), notDir = join(root, 'not-a-dir');
+  writeFileSync(notDir, 'x');
+  for (const role of ['', 'reviewer', 'strategist']) {
+    const env = { SUPERAGENT_ROLE: role, SA_JOB_ID: `r-${role || 'cmd'}` };
+    for (let i = 0; i < 3; i++)
+      for (const client of ['claude', 'codex', 'agy'])
+        expect(call(client, pre(client, `s-${role}`), env)).toEqual(client === 'agy' ? { decision: 'allow' } : null);
+  }
+  const gen = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: '' };
+  for (const [label, extra, unset, failOpen] of [
+    ['unset-ok', { HOME: join(root, 'h1') }, true, false],
+    ['unset-unwritable', { HOME: notDir }, true, true],
+    ['empty-no-id', { SUPERAGENT_HOME: '', ARCHON_HOME: '', HOME: notDir }, false, true],
+  ] as const) {
+    for (let i = 0; i < (failOpen ? 2 : 1); i++)
+      for (const client of ['claude', 'codex', 'agy']) {
+        const res = call(client, pre(client, label === 'empty-no-id' ? '' : `${label}-${client}`), { ...gen, ...extra }, unset);
+        if (failOpen) expect(res).toEqual(client === 'agy' ? { decision: 'allow' } : null);
+        else expect(client === 'agy' ? res?.reason : res?.systemMessage).toContain('SUPERAGENT 轮次收敛提醒（1/1）');
+      }
+  }
+  const off = budgetFixture({ warn: 0, max: 0 });
+  for (let i = 0; i < 3; i++)
+    expect(off.call('claude', off.pre('claude', 'off'), { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'off' })).toBeNull();
+});
