@@ -211,7 +211,10 @@ export function observedUsage(snapshot: Snapshot): Observations {
           for (const a of indexed) {
             if (!remaining) break;
             remaining--;
-            const identity = JSON.stringify([id, a.node, a.attempt_id]);
+            // Adoption aliases point to one Superagent run. Deduplicate at that
+            // boundary so replayed attempts from the old and current Archon IDs
+            // cannot inflate the run or daily totals.
+            const identity = JSON.stringify([row.run_id, a.node, a.attempt_id]);
             if (seen.has(identity)) continue;
             seen.add(identity);
             let t;
