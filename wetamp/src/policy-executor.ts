@@ -27,11 +27,13 @@ import {
   type ClaudeOutcome,
 } from './claude-health';
 import {
+  codingEffortFor,
   executionContract,
   executionForNode,
   executionNode,
   executionRoute,
   readExecutionTable,
+  resolvePackageScaling,
 } from './execution';
 import { type Plan } from './plan';
 import {
@@ -245,6 +247,10 @@ function runtimeExecution(
       gemini
     ),
     { preserveCandidateOrder } = live;
+  const scaling = resolvePackageScaling(plan, route.packages, policy.risk_paths);
+  const scaledEffort = codingEffortFor(route.role, scaling, contract.startsWith('fix-'));
+  const applyEffort = (candidate: Alias): Alias =>
+    scaledEffort ? { ...candidate, effort: scaledEffort } : candidate;
   // 在途节点每次派发实时读 offline：已下线厂商仍列为候选，由 available() 跳过并发 vendor_skipped，
   // 这样原生厂商下线时也能改派；冻结路由只决定顺序，不复活已下线厂商。
   const candidates = [
@@ -260,7 +266,7 @@ function runtimeExecution(
         ).candidates.filter(a => offline.includes(vendorOf(a.provider)))
       : []),
     ...live.candidates,
-  ];
+  ].map(applyEffort);
   // Neon 首发看路由候选而非模式：下线 Codex 后有序将军链也会以 agy 起步。
   if (
     provider === 'agy' &&
@@ -415,14 +421,15 @@ function runtimeExecution(
         ...options,
         model: candidate.model,
         fallbackModel: undefined,
-        ...(candidate.provider === 'agy'
-          ? {
-              env: {
-                ...options.env,
-                SUPERAGENT_ROLE: route.role === 'review' ? 'reviewer' : 'general',
-              },
-            }
-          : {}),
+        env: {
+          ...options.env,
+          SA_PKG_SIZE: scaling.pkgSize,
+          SA_PKG_THOROUGH: scaling.thorough ? '1' : '0',
+          SA_CODEX_EFFORT: candidate.effort,
+          ...(candidate.provider === 'agy'
+            ? { SUPERAGENT_ROLE: route.role === 'review' ? 'reviewer' : 'general' }
+            : {}),
+        },
         ...(gemini
           ? { purpose: 'title-generation' as const, nativeTools: undefined, assistantConfig }
           : {}),

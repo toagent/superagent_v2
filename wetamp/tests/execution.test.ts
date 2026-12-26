@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  codingEffortFor,
   describeExecution,
   executionContract,
   executionLaunch,
@@ -10,6 +11,7 @@ import {
   executionTable,
   nodePackages,
   readExecution,
+  resolvePackageScaling,
 } from '../src/execution';
 import { effortFor, loadTiers } from '../src/config';
 import type { Plan } from '../src/plan';
@@ -177,4 +179,62 @@ test('dynamic loop node ids map with round to execution contracts and package sc
   expect(table['review-resync-m1']).toEqual(table['review-m1-r1']);
   expect(table['fix-m1']).toEqual(table['fix-m1-r2']);
   expect(table['fix-resync-m1']).toEqual(table['fix-m1-r2']);
+});
+
+test('package scaling resolves max size, risk/review/whitelist thoroughness, and coding effort', () => {
+  const b = plan.packages[0];
+  const mk = (id: string, o: Partial<Plan['packages'][number]>) => ({
+    ...b,
+    id,
+    size: 'S' as const,
+    risk: 'G1' as const,
+    review: false,
+    review_reason: undefined,
+    scope: { write: [`src/${id}.ts`] },
+    ...o,
+  });
+  const p: Plan = {
+    ...plan,
+    packages: [
+      mk('s', { scope: { write: ['src/author.ts'] } }),
+      mk('l', { size: 'L' }),
+      mk('g2', { risk: 'G2' }),
+      mk('rev', { review: true }),
+      mk('rr', { review_reason: 'audit' }),
+      mk('wl', { scope: { write: ['src/auth'] } }),
+      mk('df', { scope: { write: ['ops/Dockerfile.prod'] } }),
+    ],
+  };
+  for (const [ids, want] of [
+    [[], ['S', false]],
+    [['missing'], ['S', false]],
+    [['s'], ['S', false]],
+    [
+      ['s', 'l'],
+      ['L', false],
+    ],
+    [
+      ['s', 'g2'],
+      ['S', true],
+    ],
+    [['rev'], ['S', true]],
+    [['rr'], ['S', true]],
+    [['wl'], ['S', true]],
+    [['df'], ['S', true]],
+  ] as const)
+    expect(resolvePackageScaling(p, ids, tiers.policy.risk_paths)).toEqual({
+      pkgSize: want[0],
+      thorough: want[1],
+    });
+  expect(resolvePackageScaling(p, ['wl'], [])).toEqual({ pkgSize: 'S', thorough: false });
+  expect([
+    codingEffortFor('code', { pkgSize: 'S', thorough: false }),
+    codingEffortFor('repair', { pkgSize: 'S', thorough: false }),
+    codingEffortFor('code', { pkgSize: 'M', thorough: false }),
+    codingEffortFor('repair', { pkgSize: 'M', thorough: false }),
+    codingEffortFor('code', { pkgSize: 'L', thorough: false }),
+    codingEffortFor('code', { pkgSize: 'S', thorough: true }),
+    codingEffortFor('repair', { pkgSize: 'S', thorough: false }, true),
+    codingEffortFor('review', { pkgSize: 'L', thorough: true }),
+  ]).toEqual(['medium', 'medium', 'medium', 'high', 'high', 'high', 'high', undefined]);
 });

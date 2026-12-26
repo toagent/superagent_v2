@@ -48,6 +48,7 @@ describe('bin/codex-worker', () => {
         CODEX_HOME: '',
         SA_CODEX_REAL: real,
         SA_CODEX_WORKER_TRACE: '',
+        SA_CODEX_EFFORT: '',
         SA_CODEX_HOOK_TRUST: 'unchecked',
         SA_POLICY_PATH: snapshot(),
       },
@@ -83,6 +84,7 @@ describe('bin/codex-worker', () => {
         CODEX_HOME: '',
         SA_CODEX_REAL: real,
         SA_CODEX_WORKER_TRACE: '',
+        SA_CODEX_EFFORT: '',
         SA_CODEX_HOOK_TRUST: 'unchecked',
         SA_POLICY_PATH: snapshot(),
         ...env,
@@ -248,6 +250,42 @@ describe('bin/codex-worker', () => {
     expect(r.err).not.toContain('abc');
     expect(r.err).not.toContain('sk-1');
   });
+
+  test('SA_CODEX_EFFORT appends -c model_reasoning_effort after exec_profiles unless caller sets effort', () => {
+    const t = loadTiers();
+    t.policy.exec_profiles.coder.codex = t.policy.exec_profiles.reviewer.codex = {
+      approval_policy: 'never',
+    };
+    const med = worker('', { SA_POLICY_PATH: snapshot(t), SA_CODEX_EFFORT: 'medium' }, [
+      'exec',
+      '--',
+      '--effort',
+    ]);
+    expect(med.code).toBe(0);
+    expect(med.argv.slice(0, 4)).toEqual([
+      '-c',
+      'approval_policy="never"',
+      '-c',
+      'model_reasoning_effort="medium"',
+    ]);
+    for (const r of ['low', 'high', 'xhigh'])
+      expect(worker('', { SA_CODEX_EFFORT: r }, ['app-server']).argv).toEqual([
+        '-c',
+        `model_reasoning_effort="${r}"`,
+        'app-server',
+      ]);
+    for (const bad of ['', 'max', 'minimal', 'HIGH', 'medium\nx'])
+      expect(worker('', { SA_CODEX_EFFORT: bad }).argv).toEqual(['exec', 'x']);
+    for (const explicit of [
+      ['exec', '--effort', 'low', 'x'],
+      ['exec', '--effort=low', 'x'],
+      ['exec', '-c', 'model_reasoning_effort="low"', 'x'],
+      ['exec', '-cmodel_reasoning_effort=low', 'x'],
+      ['exec', '--config', 'model_reasoning_effort=low', 'x'],
+      ['exec', '--config=model_reasoning_effort=low', 'x'],
+    ])
+      expect(worker('', { SA_CODEX_EFFORT: 'high' }, explicit).argv).toEqual(explicit);
+  });
 });
 
 describe('app-server via codex-worker', () => {
@@ -279,6 +317,7 @@ process.stdin.on('end', () => {
         CODEX_HOME: '',
         SA_CODEX_REAL: real,
         SA_CODEX_WORKER_TRACE: '',
+        SA_CODEX_EFFORT: '',
         SA_CODEX_HOOK_TRUST: 'unchecked',
         SA_POLICY_PATH: snapshot(),
         ...env,

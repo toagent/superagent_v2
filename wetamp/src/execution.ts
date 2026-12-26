@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   resolveRoute,
   usesCoderWeights,
@@ -259,4 +259,52 @@ export function executionNode(descriptor: ExecutionDescriptor, candidate: Alias)
   return {
     ...workflowLaunchPolicy(executionLaunch(descriptor, candidate), candidate.provider),
   };
+}
+
+const PKG_SIZE_ORDER: readonly Pkg['size'][] = ['S', 'M', 'L'];
+
+function matchesRiskPath(pattern: string, path: string): boolean {
+  const norm = path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+  if (!pattern || !norm) return false;
+  const target = (pattern.includes('/') ? norm : basename(norm)).toLowerCase();
+  const glob = new Bun.Glob(pattern.toLowerCase());
+  return glob.match(target) || (!target.endsWith('/') && glob.match(`${target}/`));
+}
+
+export interface PackageScaling {
+  pkgSize: Pkg['size'];
+  thorough: boolean;
+}
+
+/** 按关联包解析规模（多包取最大）及是否命中 G2、显式 review 或 risk_paths 白名单。 */
+export function resolvePackageScaling(
+  plan: Plan,
+  packageIds: readonly string[],
+  riskPaths: readonly string[] = []
+): PackageScaling {
+  let sizeIdx = 0;
+  let thorough = false;
+  for (const pkg of plan.packages.filter(p => packageIds.includes(p.id))) {
+    const idx = PKG_SIZE_ORDER.indexOf(pkg.size);
+    if (idx > sizeIdx) sizeIdx = idx;
+    if (
+      pkg.risk === 'G2' ||
+      pkg.review === true ||
+      Boolean(pkg.review_reason?.trim()) ||
+      pkg.scope.write.some(p => riskPaths.some(g => matchesRiskPath(g, p)))
+    )
+      thorough = true;
+  }
+  return { pkgSize: PKG_SIZE_ORDER[sizeIdx], thorough };
+}
+
+/** 仅对编码角色（code/repair）按规模与高危标记分级推理档位，军师（review）保持原档位。 */
+export function codingEffortFor(
+  role: ExecutionDescriptor['role'],
+  scaling: PackageScaling,
+  isFix = false
+): 'medium' | 'high' | undefined {
+  if (role !== 'code' && role !== 'repair') return undefined;
+  if (isFix || scaling.thorough || scaling.pkgSize === 'L') return 'high';
+  return scaling.pkgSize === 'S' || role === 'code' ? 'medium' : 'high';
 }

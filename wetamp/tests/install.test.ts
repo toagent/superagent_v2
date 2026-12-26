@@ -623,17 +623,24 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     // codex-worker 的信任闸认这些值（--version 带参数也要过闸）
     const policy = join(home, 'policy.json');
     writeFileSync(policy, JSON.stringify(snapshotPolicy(loadTiers())));
+    const workerEnv = {
+      ...process.env,
+      SA_POLICY_PATH: policy,
+      HOME: home,
+      CODEX_HOME: '',
+      SA_CODEX_HOOK_TRUST: '',
+      SA_CODEX_EFFORT: '',
+      SA_CODEX_REAL: '/bin/echo',
+    };
     const w = Bun.spawnSync([join(WETAMP, 'bin', 'codex-worker'), '--version', 'exec'], {
-      env: {
-        ...process.env,
-        SA_POLICY_PATH: policy,
-        HOME: home,
-        CODEX_HOME: '',
-        SA_CODEX_HOOK_TRUST: '',
-        SA_CODEX_REAL: '/bin/echo',
-      },
+      env: workerEnv,
     });
     expect(w.exitCode).toBe(0);
+    const scaled = Bun.spawnSync([join(WETAMP, 'bin', 'codex-worker'), 'exec', 'x'], {
+      env: { ...workerEnv, SA_CODEX_EFFORT: 'medium' },
+    });
+    expect(scaled.exitCode).toBe(0);
+    expect(scaled.stdout.toString().trim()).toBe('-c model_reasoning_effort="medium" exec x');
     // 定义改了（timeout）→ 重写自己的 trusted_hash，不碰用户的
     writeFileSync(hooks, readFileSync(hooks, 'utf8').replace(/"timeout": ?30/, '"timeout": 31'));
     expect(sh('--hooks').code).toBe(0);
