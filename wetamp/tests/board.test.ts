@@ -16,6 +16,8 @@ import { createElement } from 'react';
 import { render, renderToString } from 'ink';
 import type { RunView } from '../src/archon';
 import { report, summarize, intervention, loadLedger, type Ledger } from '../src/cli';
+import { Database } from 'bun:sqlite';
+import { importState } from '../src/state-import';
 import {
   bar,
   createLoader,
@@ -1473,4 +1475,80 @@ test('workflowRoles, rowOf, cockpit and eta handle loop_group nodes and loopPath
   expect({ role: row.nodes.currentRole, m: row.engine?.currentMilestone, r: row.engine?.round, stage: stages(row) }).toEqual({ role: 'reviewer', m: 'm1', r: 2, stage: '评审 r2' });
   expect([stageKind('review-loop-m1'), stageKind('review-loop-m1.fix-m1'), stageKind('integrate-m1.publish-m1')]).toEqual(['review', 'fix', 'land']);
   expect(estimate([{ nodeId: 'review-loop-m1.review-m1', state: 'running', startedAt: '2026-10-10T00:01:00.000Z' }], [10, 20, 30].map(seconds => ({ id: 'review-m1-r1', seconds })), 60, Date.parse('2026-10-10T00:01:10.000Z')).progress).toMatchObject({ pct: 50, basis: 'history' });
+});
+
+test('createLoader live 快模式跳过历史终态并保留活跃、未决 ask、坏台账与磁盘增量', async () => {
+  const savedBin = process.env.SA_ARCHON_BIN,
+    archonDir = process.env.ARCHON_HOME!;
+  delete process.env.SA_ARCHON_BIN;
+  mkdirSync(archonDir, { recursive: true });
+  const db = new Database(join(archonDir, 'archon.db'));
+  db.exec(
+    `CREATE TABLE remote_agent_workflow_runs (id TEXT PRIMARY KEY, workflow_name TEXT, conversation_id TEXT, codebase_id TEXT, status TEXT, outcome TEXT, user_message TEXT, metadata TEXT, parent_conversation_id TEXT, parent_run_id TEXT, adopted_from_run_id TEXT, started_at TEXT, completed_at TEXT, last_activity_at TEXT, working_path TEXT, user_id TEXT, output_root TEXT, checkout_baseline TEXT, origin TEXT); CREATE TABLE remote_agent_workflow_events (id TEXT PRIMARY KEY, workflow_run_id TEXT, event_type TEXT, step_index INTEGER, step_name TEXT, data TEXT, created_at TEXT, event_order INTEGER);`
+  );
+  const insert = db.query(
+    `INSERT INTO remote_agent_workflow_runs VALUES (?, 'sa', NULL, NULL, ?, NULL, '', '{}', NULL, NULL, NULL, '2026-10-10T00:00:00.000Z', ?, '2026-10-10T00:00:01.000Z', NULL, NULL, NULL, NULL, '{}')`
+  );
+  for (let i = 0; i < 6; i++) {
+    ledger(`old-${String(i)}`, { status: 'completed' });
+    insert.run(`a-old-${String(i)}`, 'completed', '2026-10-10T00:01:00.000Z');
+  }
+  ledger('live-run', { status: 'running' });
+  insert.run('a-live-run', 'running', null);
+  ledger('ask-failed', { status: 'failed' });
+  insert.run('a-ask-failed', 'failed', '2026-10-10T00:01:00.000Z');
+  ledger('missing-run', { status: 'completed' });
+  writeFileSync(ledgerFile('broken'), '{');
+  writeFileSync(
+    join(process.env.SUPERAGENT_HOME!, 'asks.json'),
+    JSON.stringify({ 'ask-failed:coder': { status: 'pending' } })
+  );
+  importState();
+  ledger('disk-fresh', { status: 'paused' });
+  insert.run('a-disk-fresh', 'paused', null);
+  db.close();
+  try {
+    const live = await createLoader(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { mode: 'live' }
+    )(50);
+    expect(live.rows.map(r => r.run_id).sort()).toEqual([
+      'ask-failed',
+      'broken',
+      'disk-fresh',
+      'live-run',
+      'missing-run',
+    ]);
+    expect(live.rows.find(r => r.run_id === 'missing-run')?.missing).toBe(true);
+    expect(live.summary).toMatchObject({
+      runs: 11,
+      unreadable: [expect.stringContaining('broken:')],
+    });
+    expect(live.asks).toEqual({ 'ask-failed:coder': { status: 'pending' } });
+    expect(live.reflection).toBeUndefined();
+    expect(
+      (
+        await createLoader(
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { mode: 'live', target: 'old-0' }
+        )(50)
+      ).rows.some(r => r.run_id === 'old-0')
+    ).toBe(true);
+    expect((await createLoader()(50)).rows.length).toBe(11);
+  } finally {
+    await (await import('@archon/core/db/connection')).closeDatabase();
+    if (savedBin !== undefined) process.env.SA_ARCHON_BIN = savedBin;
+  }
 });

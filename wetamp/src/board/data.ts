@@ -1,8 +1,9 @@
 import { describeDecision, type Decision } from '../decisions';
 import { abandoned, clock, firstPassOf, planOf, cwdOf, interventionCount } from '../ledger-metrics';
 // board 数据层：ledger + `workflow get` → BoardRow 与汇总。不渲染；判定与计数全部复用 cli.ts。
+import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   getRunAsync,
@@ -48,6 +49,19 @@ import {
   type Pair,
 } from '../cli';
 
+export interface PackageProgressItem {
+  id: string;
+  title?: string;
+  milestone?: string;
+  state: 'done' | 'running' | 'failed' | 'pending';
+  stage?: string;
+}
+export interface PackageProgress {
+  done: number;
+  total: number;
+  items: PackageProgressItem[];
+}
+
 export interface BoardRow {
   humanDecision?: Decision;
   askReason?: ReturnType<typeof holdOf>;
@@ -68,6 +82,7 @@ export interface BoardRow {
     milestones: string[];
     currentMilestone: string | null;
     states: { id: string; state: string }[];
+    packages?: PackageProgress;
     firstPass: boolean | 'unknown';
     round?: number;
     reason: string;
@@ -146,16 +161,19 @@ const STRINGS = [
   'started_at',
 ] as const;
 
+function validateLedger(l: unknown): Ledger | string {
+  if (typeof l !== 'object' || l === null || Array.isArray(l))
+    return `ledger is not a JSON object (${l === null ? 'null' : Array.isArray(l) ? 'array' : typeof l})`;
+  const o = l as Partial<Record<string, unknown>>;
+  const missing: string[] = STRINGS.filter(k => typeof o[k] !== 'string');
+  if (o.recoveries !== undefined && !Array.isArray(o.recoveries)) missing.push('recoveries');
+  return missing.length ? `ledger missing ${missing.join(', ')}` : (l as Ledger);
+}
+
 /** 读 ledger；坏 JSON、非对象（null/数组/字符串）或缺字段返回原因而不抛错（一个坏 ledger 不能拖垮整张表）。 */
 export function readLedger(id: string): Ledger | string {
   try {
-    const l = loadLedger(id) as unknown;
-    if (typeof l !== 'object' || l === null || Array.isArray(l))
-      return `ledger is not a JSON object (${l === null ? 'null' : Array.isArray(l) ? 'array' : typeof l})`;
-    const o = l as Partial<Record<string, unknown>>;
-    const missing: string[] = STRINGS.filter(k => typeof o[k] !== 'string');
-    if (o.recoveries !== undefined && !Array.isArray(o.recoveries)) missing.push('recoveries');
-    return missing.length ? `ledger missing ${missing.join(', ')}` : (l as Ledger);
+    return validateLedger(loadLedger(id) as unknown);
   } catch (e) {
     return tail((e as Error).message, 200);
   }
@@ -253,6 +271,45 @@ export function rowOf(
   } catch {
     /* Missing outcome provides no reason. */
   }
+  const nodeStates = new Map<string, string>();
+  const rank = (s?: string): number =>
+    s === 'running' ? 4 : s === 'completed' ? 3 : s === 'failed' ? 2 : s === 'skipped' ? 1 : 0;
+  for (const n of nodes) {
+    const id = authoredNodeId(n.nodeId);
+    if (rank(n.state) >= rank(nodeStates.get(id))) nodeStates.set(id, n.state);
+  }
+  const packages: PackageProgress | undefined = plan?.packages.length
+    ? (() => {
+        const items: PackageProgressItem[] = plan.packages.map(p => {
+          const [code, verify, repair, settle] = ['code', 'verify', 'repair', 'settle'].map(k =>
+            nodeStates.get(`${k}-${p.id}`)
+          );
+          const base = {
+            id: p.id,
+            ...(p.title ? { title: p.title } : {}),
+            ...(p.milestone ? { milestone: p.milestone } : {}),
+          };
+          if (repair === 'running') return { ...base, state: 'running', stage: '修复' };
+          if (verify === 'running' || settle === 'running')
+            return { ...base, state: 'running', stage: '验收' };
+          if (code === 'running') return { ...base, state: 'running', stage: '编码' };
+          if (
+            settle === 'completed' ||
+            (settle === undefined && verify === 'completed') ||
+            (settle === undefined && verify === undefined && code === 'completed')
+          )
+            return { ...base, state: 'done' };
+          if ([settle, repair, verify, code].includes('failed'))
+            return {
+              ...base,
+              state: 'failed',
+              stage: repair === 'failed' ? '修复' : code === 'failed' ? '编码' : '验收',
+            };
+          return { ...base, state: 'pending' };
+        });
+        return { done: items.filter(i => i.state === 'done').length, total: items.length, items };
+      })()
+    : undefined;
   return {
     humanDecision:
       c.state === 'abandoned'
@@ -323,6 +380,7 @@ export function rowOf(
           );
         })
         .map(n => ({ id: n.nodeId, state: n.state })),
+      ...(packages ? { packages } : {}),
       firstPass: firstPassOf({ ledger: l, run }, stats),
       round: Math.max(
         0,
@@ -508,8 +566,34 @@ async function queryRuns(
  * 查询失败沿用上一次的 run 并标 stale，从未查到过则为
  * unreadable 行。signal 中止时杀掉在途查询（board 退出时用）。
  */
+export interface LoaderOptions {
+  mode?: 'full' | 'live';
+  target?: string;
+}
+
+function readStateDbSnapshot(sa: string) {
+  const path = join(sa, 'state.db');
+  if (!existsSync(path)) return null;
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true });
+    // prettier-ignore
+    const runs = db.query<{ run_id: string; archon_run_id: string; ledger_json: string; source_mtime: number }, []>('SELECT run_id, archon_run_id, ledger_json, source_mtime FROM runs').all();
+    // prettier-ignore
+    const unreadable = db.query<{ run_id: string; error: string }, []>("SELECT run_id, error FROM unreadable_ledgers WHERE error != ''").all();
+    return {
+      runs: new Map(runs.map(r => [r.run_id, r])),
+      unreadable: new Map(unreadable.map(r => [r.run_id, r.error])),
+    };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 // prettier-ignore
-export function createLoader(signal?: AbortSignal, ownerOf?: (l: Ledger) => ReturnType<Coordination['owner']>, probe: (who: Identity) => Presence = who => presence(who, home().sa), revisionsOf: (ids: string[]) => Map<string, string> | null = reportRunRevisions, ledgerReader: (id: string) => Ledger | string = readLedger, statusesOf: () => Map<string, RunView['status']> | null = runStatuses, onProfile?: (timings: Record<string, number>) => void): (limit: number) => Promise<Snapshot> {
+export function createLoader(signal?: AbortSignal, ownerOf?: (l: Ledger) => ReturnType<Coordination['owner']>, probe: (who: Identity) => Presence = who => presence(who, home().sa), revisionsOf: (ids: string[]) => Map<string, string> | null = reportRunRevisions, ledgerReader: (id: string) => Ledger | string = readLedger, statusesOf: () => Map<string, RunView['status']> | null = runStatuses, onProfile?: (timings: Record<string, number>) => void, options?: LoaderOptions): (limit: number) => Promise<Snapshot> {
   const env = process.env.SA_BOARD_QUERY_TIMEOUT_MS;
   const timeoutMs = env === undefined ? QUERY_TIMEOUT_MS : Number(env);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
@@ -538,26 +622,56 @@ export function createLoader(signal?: AbortSignal, ownerOf?: (l: Ledger) => Retu
       checkpoint = next;
     };
     const now = Date.now();
-    const names = ledgerIds(), ledgerStamp = statSync(join(home().sa, 'runs'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    // 小目录完整核验；大目录以原子 ledger 写入会更新的目录 mtime 作失效信号。
-    const ids = names.length > 200 && ledgerReader === readLedger && ledgerListCache?.stamp === ledgerStamp ? ledgerListCache.ids : names.map(id => ({ id, mtimeMs: statSync(ledgerPath(id), { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.mtimeMs - a.mtimeMs); ledgerListCache = { stamp: ledgerStamp, ids };
-    // prettier-ignore
-    const initialLedgers = new Map(ids.map(({ id, mtimeMs }) => { const saved = ledgerReadCache.get(id), value = saved?.mtimeMs === mtimeMs ? saved.value : ledgerReader(id); ledgerReadCache.set(id, { mtimeMs, value }); return [id, value] as const; }));
-    mark('ledgers');
-    let terminal = 0;
-    const today = engineDay(now);
+    let asks: Snapshot['asks'];
+    try { asks = JSON.parse(readFileSync(join(home().sa, 'asks.json'), 'utf8')) as Snapshot['asks']; } catch { /* Missing asks is not proof of a decision. */ }
+    const names = ledgerIds();
+    const stateSnap = options?.mode === 'live' && !process.env.SA_ARCHON_BIN && ledgerReader === readLedger ? readStateDbSnapshot(home().sa) : null;
     const statuses = statusesOf();
-    const visibleIds = statuses ? ids.filter(({ id }) => {
-      const ledger = initialLedgers.get(id);
-      if (typeof ledger === 'string' || !ledger) return true;
-      const status = statuses.get(ledger.archon_run_id) ?? cache.get(id)?.run.status;
-      return !status || !FINAL.has(status) || engineDay(clock(ledger.started_at)) >= today || terminal++ < limit;
-    }) : ids;
+    const liveFast = Boolean(stateSnap && statuses);
+    let ids: { id: string; mtimeMs: number }[];
+    let initialLedgers: Map<string, Ledger | string>;
+    let visibleIds: { id: string; mtimeMs: number }[];
+    let terminal = 0;
+    if (liveFast && stateSnap && statuses) {
+      const pendingAskIds = new Set(Object.entries(asks ?? {}).flatMap(([key, ask]) => ['pending', 'unknown'].includes(ask.status) && !key.startsWith('coord:') ? [/^([^:]+):/.exec(key)?.[1]].filter((v): v is string => !!v) : []));
+      const needRow = (id: string, status: RunView['status'] | undefined): boolean => status === undefined || ACTIVITY.has(status) || pendingAskIds.has(id) || options?.target === id;
+      ids = [];
+      initialLedgers = new Map();
+      for (const id of names) {
+        const mtimeMs = statSync(ledgerPath(id), { throwIfNoEntry: false })?.mtimeMs ?? 0, dbRow = stateSnap.runs.get(id);
+        let value: Ledger | string | undefined;
+        if (dbRow && !stateSnap.unreadable.has(id) && dbRow.source_mtime === mtimeMs) {
+          if (!needRow(id, statuses.get(dbRow.archon_run_id))) continue;
+          try { value = validateLedger(JSON.parse(dbRow.ledger_json) as unknown); } catch (e) { value = tail((e as Error).message, 200); }
+        } else {
+          const disk = readLedger(id);
+          if (typeof disk === 'string' || needRow(id, statuses.get(disk.archon_run_id))) value = disk;
+        }
+        if (value !== undefined) { ids.push({ id, mtimeMs }); initialLedgers.set(id, value); }
+      }
+      visibleIds = ids;
+      mark('ledgers');
+      mark('statuses');
+    } else {
+      const ledgerStamp = statSync(join(home().sa, 'runs'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      // 小目录完整核验；大目录以原子 ledger 写入会更新的目录 mtime 作失效信号。
+      ids = names.length > 200 && ledgerReader === readLedger && ledgerListCache?.stamp === ledgerStamp ? ledgerListCache.ids : names.map(id => ({ id, mtimeMs: statSync(ledgerPath(id), { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.mtimeMs - a.mtimeMs); ledgerListCache = { stamp: ledgerStamp, ids };
+      // prettier-ignore
+      initialLedgers = new Map(ids.map(({ id, mtimeMs }) => { const saved = ledgerReadCache.get(id), value = saved?.mtimeMs === mtimeMs ? saved.value : ledgerReader(id); ledgerReadCache.set(id, { mtimeMs, value }); return [id, value] as const; }));
+      mark('ledgers');
+      const today = engineDay(now);
+      visibleIds = statuses ? ids.filter(({ id }) => {
+        const ledger = initialLedgers.get(id);
+        if (typeof ledger === 'string' || !ledger) return true;
+        const status = statuses.get(ledger.archon_run_id) ?? cache.get(id)?.run.status;
+        return !status || !FINAL.has(status) || engineDay(clock(ledger.started_at)) >= today || terminal++ < limit;
+      }) : ids;
+      mark('statuses');
+    }
     const visible = new Set(visibleIds.map(({ id }) => id));
-    mark('statuses');
-    const archonIds = [...initialLedgers.entries()].flatMap(([id, l]) => !visible.has(id) || typeof l === 'string' || FINAL.has(cache.get(id)?.run.status ?? 'pending') ? [] : [l.archon_run_id]);
+    const archonIds = liveFast ? [] : [...initialLedgers.entries()].flatMap(([id, l]) => !visible.has(id) || typeof l === 'string' || FINAL.has(cache.get(id)?.run.status ?? 'pending') ? [] : [l.archon_run_id]);
     let revisions: Map<string, string> | null = null;
-    try { revisions = revisionsOf(archonIds); } catch { /* Revision cache unavailable: keep mutable runs live. */ }
+    if (!liveFast) try { revisions = revisionsOf(archonIds); } catch { /* Revision cache unavailable: keep mutable runs live. */ }
     mark('revisions');
     // prettier-ignore
     const reusable = new Map(ids.flatMap(({ id, mtimeMs }) => { const hit = cache.get(id), archonId = ledgerCache.get(id)?.archon_run_id, revision = archonId ? revisions?.get(archonId) : undefined; return hit?.mtimeMs === mtimeMs && (FINAL.has(hit.run.status) || (!!hit.revision && hit.revision === revision)) ? [[id, hit] as const] : []; }));
@@ -598,7 +712,7 @@ export function createLoader(signal?: AbortSignal, ownerOf?: (l: Ledger) => Retu
     }
     mark('owners_presence');
     let queried = new Map<string, RunView | Error>();
-    const queryEntries = ids.flatMap(({ id }) => { const ledger = visible.has(id) ? ledgers.get(id) : initialLedgers.get(id); return reusable.has(id) || typeof ledger === 'string' || !ledger ? [] : [{ id, ledger }]; });
+    const queryEntries = ids.flatMap(({ id }) => { const ledger = visible.has(id) ? ledgers.get(id) : initialLedgers.get(id); return reusable.has(id) || typeof ledger === 'string' || !ledger || (liveFast && !statuses?.has(ledger.archon_run_id)) ? [] : [{ id, ledger }]; });
     for (const { id } of queryEntries) gateKeyCache.delete(id);
     const firstLedger = [...initialLedgers.values()].find((l): l is Ledger => typeof l !== 'string');
     if (queryEntries.length && firstLedger) {
@@ -738,71 +852,65 @@ export function createLoader(signal?: AbortSignal, ownerOf?: (l: Ledger) => Retu
         rowCache.set(l.run_id, row);
     }
     mark('rows');
-    const fullPairs = ids.flatMap(({ id }) => {
-      const ledger = ledgers.get(id) ?? initialLedgers.get(id);
-      if (typeof ledger === 'string' || !ledger) return [];
-      return [{ ledger, run: cache.get(id)?.run ?? queried.get(id) ?? new RunQueryError('not_found', ledger.archon_run_id) }];
-    });
-    const pairIds = fullPairs.map(pair => pair.ledger.run_id).join('\0');
-    const gateKey = fullPairs.flatMap(({ ledger, run }) => {
-      if (run instanceof Error) return [];
-      try {
-        const art = artifactsOf(run);
-        const dirMtime = statSync(art, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-        const cached = gateKeyCache.get(ledger.run_id);
-        if (cached?.dirMtime === dirMtime) return [cached.value];
-        const value = evidenceGates(ledger, art).map(file => `${ledger.run_id}:${file}:${String(statSync(join(art, file), { throwIfNoEntry: false })?.mtimeMs ?? 0)}`).join(',');
-        gateKeyCache.set(ledger.run_id, { dirMtime, value });
-        return [value];
-      } catch {
-        const value = `${ledger.run_id}:gate_unreadable`;
-        gateKeyCache.set(ledger.run_id, { dirMtime: 0, value });
-        return [value];
-      }
-    });
-    const summaryKey = [...ids.map(({ id, mtimeMs }) => `${id}:${String(mtimeMs)}`), ...gateKey, `closures:${String(statSync(join(home().sa, 'debt', 'closures.jsonl'), { throwIfNoEntry: false })?.mtimeMs ?? 0)}`].join('\0');
-    const activeRuns = results.some(r => 'run' in r && r.run && ACTIVITY.has(r.run.status));
-    const s = summaryCache?.ids === pairIds && summaryCache.key === summaryKey
-      ? summaryCache.value
-      : summarize(fullPairs);
-    mark('summarize');
     // prettier-ignore
     const activity = loadActivity(now, signal, results.flatMap(r => 'l' in r && r.run && ACTIVITY.has(r.run.status) ? [{ run_id: r.l.run_id, cwd: r.l.repo, controller: owners.get(r.l.run_id)?.owner ?? null }] : []));
-    // 读不出的 ledger 不进 summarize（没有可计的 ledger），但计入 runs 与 unreadable，口径与 report 的“单列不吞错”一致
-    s.runs = ids.length;
-    const ledgerBad = ids.flatMap(({ id }) => {
-      const error = initialLedgers.get(id);
-      return typeof error === 'string' ? [`${id}: ${error}`] : [];
-    });
-    s.unreadable = [...new Set([...ledgerBad, ...bad, ...(s.unreadable as string[])])];
-    summaryCache = { ids: pairIds, key: summaryKey, value: s };
-    rows.sort((a, b) => b.started_at.localeCompare(a.started_at));
-    let asks: Snapshot['asks'];
-    try {
-      asks = JSON.parse(readFileSync(join(home().sa, 'asks.json'), 'utf8')) as Snapshot['asks'];
-    } catch {
-      /* Missing asks is not proof of a decision. */
-    }
-    if (slowCache?.ids !== pairIds || (slowCache.key !== summaryKey && !activeRuns)) {
-      let reflection: Snapshot['reflection'];
-      try {
-        reflection = memoryData(now).reflection;
-      } catch {
-        /* Missing memory remains unknown. */
+    const ledgerBad = ids.flatMap(({ id }) => { const error = initialLedgers.get(id); return typeof error === 'string' ? [`${id}: ${error}`] : []; });
+    let s: Record<string, unknown>;
+    let reflection: Snapshot['reflection'];
+    let eta: Record<string, Estimate>;
+    if (liveFast) {
+      s = { runs: names.length, unreadable: [...new Set([...ledgerBad, ...bad])] };
+      mark('summarize');
+      eta = readEta();
+      mark('memory');
+    } else {
+      const fullPairs = ids.flatMap(({ id }) => {
+        const ledger = ledgers.get(id) ?? initialLedgers.get(id);
+        if (typeof ledger === 'string' || !ledger) return [];
+        return [{ ledger, run: cache.get(id)?.run ?? queried.get(id) ?? new RunQueryError('not_found', ledger.archon_run_id) }];
+      });
+      const pairIds = fullPairs.map(pair => pair.ledger.run_id).join('\0');
+      const gateKey = fullPairs.flatMap(({ ledger, run }) => {
+        if (run instanceof Error) return [];
+        try {
+          const art = artifactsOf(run), dirMtime = statSync(art, { throwIfNoEntry: false })?.mtimeMs ?? 0, cached = gateKeyCache.get(ledger.run_id);
+          if (cached?.dirMtime === dirMtime) return [cached.value];
+          const value = evidenceGates(ledger, art).map(file => `${ledger.run_id}:${file}:${String(statSync(join(art, file), { throwIfNoEntry: false })?.mtimeMs ?? 0)}`).join(',');
+          gateKeyCache.set(ledger.run_id, { dirMtime, value });
+          return [value];
+        } catch {
+          const value = `${ledger.run_id}:gate_unreadable`;
+          gateKeyCache.set(ledger.run_id, { dirMtime: 0, value });
+          return [value];
+        }
+      });
+      const summaryKey = [...ids.map(({ id, mtimeMs }) => `${id}:${String(mtimeMs)}`), ...gateKey, `closures:${String(statSync(join(home().sa, 'debt', 'closures.jsonl'), { throwIfNoEntry: false })?.mtimeMs ?? 0)}`].join('\0');
+      const activeRuns = results.some(r => 'run' in r && r.run && ACTIVITY.has(r.run.status));
+      s = summaryCache?.ids === pairIds && summaryCache.key === summaryKey ? summaryCache.value : summarize(fullPairs);
+      mark('summarize');
+      // 读不出的 ledger 不进 summarize（没有可计的 ledger），但计入 runs 与 unreadable，口径与 report 的“单列不吞错”一致
+      s.runs = ids.length;
+      s.unreadable = [...new Set([...ledgerBad, ...bad, ...(s.unreadable as string[])])];
+      summaryCache = { ids: pairIds, key: summaryKey, value: s };
+      if (slowCache?.ids !== pairIds || (slowCache.key !== summaryKey && !activeRuns)) {
+        let nextReflection: Snapshot['reflection'];
+        try { nextReflection = memoryData(now).reflection; } catch { /* Missing memory remains unknown. */ }
+        slowCache = { ids: pairIds, key: summaryKey, reflection: nextReflection, eta: readEta() };
       }
-      slowCache = { ids: pairIds, key: summaryKey, reflection, eta: readEta() };
+      reflection = slowCache.reflection;
+      eta = slowCache.eta;
+      mark('memory');
     }
-    mark('memory');
+    rows.sort((a, b) => b.started_at.localeCompare(a.started_at));
     const activityValue = await activity;
     mark('load_activity');
     const usageMtime = statSync(join(home().sa, 'usage', 'cache.json'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
     const usage = usageCache?.mtimeMs === usageMtime ? usageCache.value : readUsage();
     usageCache = { mtimeMs: usageMtime, value: usage };
     mark('usage');
-    const eta = slowCache.eta;
     mark('eta');
     const value = {
-      reflection: slowCache.reflection,
+      reflection,
       heavy_queue: readHeavyQueue(),
       heartbeat_ms: statSync(join(home().sa, 'supervise-tick.log'), { throwIfNoEntry: false })
         ?.mtimeMs,

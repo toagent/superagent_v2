@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { home } from './config';
 import { coord, repoScope, same, type Identity, type Presence } from './coord';
-import { elapsedAt, type Snapshot } from './board/data';
+import { elapsedAt, type PackageProgress, type Snapshot } from './board/data';
 import { reasonText, roleTag, type Cockpit } from './board/cockpit';
 import { unknownProgress, type Progress } from './board/eta';
 import { HOLD_POLICY, holdAction, reasonOf } from './reasons';
@@ -79,7 +79,7 @@ export function commanderActivity(root: string, now: number): CommanderActivity[
 }
 
 // prettier-ignore
-interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; node?: string; coder?: boolean; role: string; model?: string | null; state: string; elapsed_s: number | null; last_activity_s: number | null; estimate: Progress; attention?: string; general?: GeneralAssessment; progress?: NodeProgress }
+interface Item { id: string; kind: 'run' | 'job'; title: string; stage: string; node?: string; coder?: boolean; role: string; model?: string | null; state: string; elapsed_s: number | null; last_activity_s: number | null; estimate: Progress; attention?: string; general?: GeneralAssessment; progress?: NodeProgress; packages?: PackageProgress }
 // prettier-ignore
 export interface Responsibility { id: string; kind?: 'run' | 'coord' | 'decision' | 'job'; since?: string; what: string; code: string; waiting_for: string; waited_s: number; next?: string; actionable?: boolean }
 export const { filterCleanedLostJobWaiting } = require('../hooks/coord.cjs') as {
@@ -212,11 +212,13 @@ export function heartbeat(snapshot: Snapshot, cockpit: Cockpit, now: number, pre
       marshal.waiting.push({ id: row.run_id, kind: 'run', since, what: row.state, code: 'unowned', waiting_for: '无人负责', waited_s: age(since, now) ?? 0, next: `superagent claim ${row.run_id}`, ...(!owner || repoOnline ? { actionable: false } : {}) });
     }
     const run = projected.get(row.run_id), nodes = row.activeNodes?.length ? row.activeNodes : [{ id: row.nodes.current ?? '', role: row.nodes.currentRole, model: row.model, progress: undefined }];
+    const packages = row.engine?.packages && row.engine.packages.total > 1 ? row.engine.packages : undefined;
     if (running) for (const node of nodes) marshal.running.push({
       id: row.run_id, kind: 'run', title: row.engine?.title ?? '任务标题未知', stage: run?.stage ?? row.state,
       ...(node.id ? { node: node.id } : {}), coder: node.role === 'coder', role: roleTag(node.role, node.model), model: node.model, state: row.state,
       elapsed_s: elapsedAt(row, now), last_activity_s: age(row.lastEvent, now),
       ...(node.progress ? { progress: node.progress } : {}),
+      ...(packages ? { packages } : {}),
       estimate: snapshot.eta?.[row.run_id]?.nodes?.[node.id] ?? snapshot.eta?.[row.run_id]?.progress ?? unknownProgress(),
       ...(run?.reason ? { attention: run.reason } : {}),
       ...(snapshot.general?.[generalKey(row.run_id, node.id)] ? { general: snapshot.general[generalKey(row.run_id, node.id)] } : {}),

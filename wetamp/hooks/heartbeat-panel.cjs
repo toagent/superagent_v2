@@ -6,6 +6,7 @@ const fs = require('node:fs'),
   crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { isOrca } = require('./orca-env.cjs');
+const { repoScope } = require('./coord.cjs');
 
 const WETAMP = path.join(__dirname, '..');
 const LOCK_STALE_MS = 60_000;
@@ -222,7 +223,10 @@ function ensure(root, env = process.env, rescanDelayMs = RESCAN_DELAY_MS) {
     // and refuses production state. The loop keeps the tab useful while the engine lacks the
     // verb (before promotion) or after a crash, instead of leaving a dead terminal.
     const superagent = path.join(WETAMP, 'bin', 'superagent-shim'),
-      scope = root === path.dirname(WETAMP) ? ['--all'] : ['--cwd', root],
+      real = value => { try { return fs.realpathSync(value); } catch { return path.resolve(value); } },
+      engineRoot = (() => { try { const found = repoScope(WETAMP); return found?.id ? path.dirname(found.id) : path.dirname(WETAMP); } catch { return path.dirname(WETAMP); } })(),
+      rootReal = real(root),
+      scope = rootReal === real(engineRoot) || rootReal === real(path.join(home, 'orca-board')) ? ['--all'] : ['--cwd', root],
       watch = [superagent, 'heartbeat', '--watch', ...scope]
         .map(value => `'${value.replace(/'/g, "'\\''")}'`)
         .join(' '),
