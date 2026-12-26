@@ -48,6 +48,7 @@ const resolved = (path: string, home: string, role: string, failure_classes: str
 // prettier-ignore
 test('structured triggers cover code, repair and review', () => {
   expect(mapping.map(cap => cap.id)).toEqual(['qa.visual']);
+  expect(mapping[0].use).toEqual({ claude: 'browse', codex: 'gstack-browse' });
   const home = skillHome();
   expect(resolved(mapPath, home, 'code', [], 'G1', ['packages/web/page.ts'])).toEqual(['qa.visual']);
   expect(resolved(mapPath, home, 'code', [], 'G1', ['packages/server/page.ts'])).toEqual([]);

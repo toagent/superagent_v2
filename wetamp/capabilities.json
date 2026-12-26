@@ -2,7 +2,7 @@
   {
     "id": "qa.visual",
     "when": { "role": ["code", "repair"], "scope": ["packages/web/**", "*.tsx", "*.css"] },
-    "use": { "claude": "qa", "codex": "gstack-qa" },
+    "use": { "claude": "browse", "codex": "gstack-browse" },
     "purpose": "验证并修复界面行为"
   }
 ]
