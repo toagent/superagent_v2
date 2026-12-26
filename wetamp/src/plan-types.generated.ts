@@ -98,6 +98,10 @@ export interface Plan {
      * @maxItems 5
      */
     non_goals?: string[];
+    /**
+     * @maxItems 16
+     */
+    anchors?: string[];
     closes_debt?: string[];
     scope: {
       /**
