@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
   appendFileSync,
+  constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -9,6 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { lock, QUERY_TIMEOUT_MS } from './archon';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
@@ -95,6 +99,34 @@ export function excludeCodegraph(repo: string): void {
   if (missing.length) {
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(file, `\n${missing.join('\n')}\n`);
+  }
+}
+
+/** Trigger a non-blocking incremental .codegraph sync after a primary checkout updates. */
+export function refreshCodegraphIndex(checkout: string): boolean {
+  try {
+    if (!checkout || process.env.SA_CODEGRAPH_BIN === 'off') return false;
+    if (!lstatSync(join(checkout, '.codegraph'), { throwIfNoEntry: false })?.isDirectory())
+      return false;
+    const nonEmpty = (value?: string): string | undefined => (value?.length ? value : undefined);
+    const raw =
+      nonEmpty(process.env.SA_CODEGRAPH_BIN) ??
+      nonEmpty(process.env.CODEGRAPH_BIN) ??
+      Bun.which('codegraph') ??
+      join(homedir(), '.local/bin/codegraph');
+    const bin = raw.includes('/') ? raw : Bun.which(raw);
+    if (!bin) return false;
+    accessSync(bin, constants.X_OK);
+    if (!statSync(bin).isFile()) return false;
+    const child = Bun.spawn([bin, 'sync', checkout], {
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -497,6 +529,7 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
           'target ref does not match the published head'
         );
       renameSync(pending, run.receipt);
+      refreshCodegraphIndex(checkout ?? repo);
     } else writeReceipt(run.receipt, receipt);
     return { status: 'published', receipt };
   } finally {

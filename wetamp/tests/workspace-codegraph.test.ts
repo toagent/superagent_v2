@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -8,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { excludeCodegraph, publish, refreshCodegraphIndex } from '../src/integration';
 import { createSuperagentWorkspaceHook } from '../src/spi/workspace-lifecycle';
 import { gitRepo, sh, tmp } from './helpers';
 
@@ -46,4 +48,42 @@ test('skips a missing index, the primary checkout and an occupied destination', 
   await hook.afterCreate?.(worktree);
   expect(readlinkSync(link)).toBe('missing-target');
   expect(lstatSync(index).isDirectory()).toBe(true);
+});
+
+const withBin = async (bin: string, fn: () => unknown) => {
+  const prev = process.env.SA_CODEGRAPH_BIN;
+  process.env.SA_CODEGRAPH_BIN = bin;
+  try {
+    await fn();
+  } finally {
+    if (prev === undefined) delete process.env.SA_CODEGRAPH_BIN;
+    else process.env.SA_CODEGRAPH_BIN = prev;
+  }
+};
+
+// prettier-ignore
+test('publish triggers non-blocking codegraph sync for a primary repo with .codegraph', async () => {
+  const root = tmp(), repo = gitRepo(root), worktree = join(root, 'run');
+  const log = join(root, 'cg.log'), bin = join(root, 'fake-cg.sh');
+  mkdirSync(join(repo, '.codegraph')); writeFileSync(join(repo, '.codegraph/graph.db'), 'index');
+  excludeCodegraph(repo); sh(`git worktree add -qb sa/cg '${worktree}'`, repo);
+  writeFileSync(join(worktree, 'f.txt'), 'ok\n'); sh('git add f.txt && git commit -qm feat', worktree);
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" > '${log}.tmp' && mv '${log}.tmp' '${log}'\n`, { mode: 0o755 });
+  await withBin(bin, async () => {
+    const tip = sh('git rev-parse main', repo).trim();
+    expect(publish({ worktree, target: { checkout: repo, branch: 'main' }, task: 't1', contract: 'c', evidence: root, receipt: join(root, 'r.json'), review: { required: false }, fence: () => undefined }, { target_tip: tip }).status).toBe('published');
+    for (let i = 0; i < 100 && !existsSync(log); i++) await Bun.sleep(20);
+    expect(readFileSync(log, 'utf8').trim()).toBe(`sync ${repo}`);
+  });
+});
+
+// prettier-ignore
+test('refreshCodegraphIndex skips missing dir, symlink, off mode and missing binary', async () => {
+  const root = tmp(), repo = gitRepo(root), linked = join(root, 'linked'), nonExec = join(root, 'noexec');
+  mkdirSync(linked); writeFileSync(nonExec, '#!/bin/sh\n');
+  expect([refreshCodegraphIndex(''), refreshCodegraphIndex(repo)]).toEqual([false, false]);
+  mkdirSync(join(repo, '.codegraph')); symlinkSync(join(repo, '.codegraph'), join(linked, '.codegraph'), 'dir');
+  for (const bin of ['off', join(root, 'missing-bin'), nonExec])
+    await withBin(bin, () => expect(refreshCodegraphIndex(repo)).toBe(false));
+  await withBin('/bin/sh', () => expect(refreshCodegraphIndex(linked)).toBe(false));
 });
