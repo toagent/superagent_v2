@@ -10,7 +10,7 @@ import * as archon from '../src/archon';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import * as config from '../src/config';
 import * as coord from '../src/coord';
-import { draftPlan } from '../src/gemini-plan';
+import { collectRepoFacts, draftPlan } from '../src/gemini-plan';
 import { milestones, validatePlan, type Plan } from '../src/plan';
 import { installPolicyExecutor, wrapPolicyProvider } from '../src/policy-executor';
 import { GeminiGatewayError, geminiTurn } from '../src/gemini-role';
@@ -29,6 +29,20 @@ const planFor = (repo: string): Plan => ({
   repo, base_ref: 'main', budget: { weighted_tokens: 0, unlimited_tokens: true },
   packages: [{ id: 'core', title: 'core', goal: 'core', scope: { write: ['src/**'] }, size: 'S', accept: [{ cmd: 'true', timeout_s: 10 }], risk: 'G1' }],
 });
+
+test('collectRepoFacts adds bounded repository structure without private files', () => {
+  const repo = gitRepo(tmp());
+  mkdirSync(join(repo, 'wetamp'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'bun test' } }));
+  writeFileSync(join(repo, '.superagent-rules-marker'), 'ignored');
+  const facts = collectRepoFacts(`任务 repo ${repo}`);
+  expect(facts).toContain(`repo: ${repo}`);
+  expect(facts).toContain('base_ref:');
+  expect(facts).toContain('package_scripts: package.json: check');
+  expect(facts).not.toContain('.env');
+  expect(facts.length).toBeLessThanOrEqual(2_500);
+});
+
 const geminiReply = (value: unknown, model = 'gemini-fixture', finishReason = 'STOP') => ({
   modelVersion: model || undefined,
   candidates: [{ finishReason, content: { parts: [{ text: JSON.stringify(value) }] } }],

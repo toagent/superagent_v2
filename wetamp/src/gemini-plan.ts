@@ -1,4 +1,13 @@
-import { existsSync, linkSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { setLogDestination } from '@archon/paths';
 import { ClaudeProvider, CodexProvider } from '@archon/providers/in-process';
@@ -15,6 +24,96 @@ import { loadModelRouting } from './model-routing';
 import { validatePlan, type Plan } from './plan';
 import type { PolicyAttempt } from '../templates/.archon/scripts/policy-attempts';
 
+const FACT_LIMIT = 2_500;
+const truncate = (value: string): string =>
+  value.length > FACT_LIMIT ? `${value.slice(0, FACT_LIMIT - 1)}…` : value;
+
+const gitFact = (repo: string, ...args: string[]): string => {
+  try {
+    const result = Bun.spawnSync(['git', '-C', repo, ...args], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      timeout: 2_000,
+    });
+    return result.exitCode === 0 ? result.stdout.toString().trim() : '';
+  } catch {
+    return '';
+  }
+};
+
+const packageScripts = (path: string): string[] => {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8')) as { scripts?: unknown };
+    return value.scripts && typeof value.scripts === 'object' ? Object.keys(value.scripts) : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Collects bounded, local repository metadata for plan drafting without granting tools to the model. */
+export function collectRepoFacts(briefText: string, cwd = process.cwd()): string {
+  try {
+    const candidates = [
+      ...briefText.matchAll(/(?:^|\s)(\/(?:Users|Volumes|tmp|private|工作|home)\/[^\s`'"),;]+)/g),
+    ].map(match => match[1].replace(/[.)]+$/, ''));
+    const repo =
+      [...candidates, cwd]
+        .map(path => {
+          try {
+            return existsSync(path) && statSync(path).isDirectory()
+              ? gitFact(path, 'rev-parse', '--show-toplevel')
+              : '';
+          } catch {
+            return '';
+          }
+        })
+        .find(Boolean) ?? '';
+    if (!repo) return '';
+    const branch =
+      gitFact(repo, 'symbolic-ref', '--short', '-q', 'HEAD') ||
+      gitFact(repo, 'rev-parse', '--short', 'HEAD');
+    const entries = readdirSync(repo, { withFileTypes: true }).filter(
+      entry => !entry.name.startsWith('.')
+    );
+    const topLevel = entries.map(entry => entry.name).sort();
+    const packageFiles = [
+      join(repo, 'package.json'),
+      ...entries
+        .filter(entry => entry.isDirectory())
+        .map(entry => join(repo, entry.name, 'package.json')),
+    ]
+      .filter(path => existsSync(path))
+      .map(
+        path => `${path.slice(repo.length + 1)}: ${packageScripts(path).join(', ') || '(none)'}`
+      );
+    let rules = '';
+    const rulesPath = join(repo, '.superagent/rules.json');
+    if (existsSync(rulesPath)) {
+      try {
+        const value = JSON.parse(readFileSync(rulesPath, 'utf8')) as Record<string, unknown>;
+        rules = JSON.stringify({
+          required_checks: value.required_checks,
+          required_scope: value.required_scope,
+        });
+      } catch {
+        rules = '';
+      }
+    }
+    return truncate(
+      [
+        '### 只读仓库事实',
+        `repo: ${repo}`,
+        `base_ref: ${branch}`,
+        `top_level: ${topLevel.join(', ')}`,
+        `package_scripts: ${packageFiles.join(' | ') || '(none)'}`,
+        `rules: ${rules || '(none)'}`,
+      ].join('\n')
+    );
+  } catch {
+    return '';
+  }
+}
+
 export async function draftPlan(brief: string, output: string) {
   // Native providers can log while the CLI reserves stdout for the receipt.
   setLogDestination('stderr');
@@ -23,6 +122,7 @@ export async function draftPlan(brief: string, output: string) {
     throw new Error('plan draft: output path unavailable');
   const input = roleFile(brief);
   if (!input.trim()) throw new Error('plan draft: empty brief');
+  const repoFacts = collectRepoFacts(input);
   const { tiers } = loadModelRouting();
   const prompt = roleText(
     [
@@ -33,6 +133,7 @@ export async function draftPlan(brief: string, output: string) {
       roleFile(join(WETAMP, 'templates/.archon/principles.md')),
       roleFile(join(import.meta.dir, '../schemas/plan.schema.json')),
       input,
+      repoFacts,
     ].join('\n\n')
   );
   const state = routeState(tiers);
