@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { lock, QUERY_TIMEOUT_MS } from './archon';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
 import type { PublishReceipt, PublishResult, SyncResult } from './contract';
@@ -81,16 +82,20 @@ export function captureDelivery(checkout: string): DeliveryTarget {
 export function excludeCodegraph(repo: string): void {
   const result = Bun.spawnSync(
     ['git', '-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'],
-    { stdout: 'pipe', stderr: 'pipe' }
+    { stdout: 'pipe', stderr: 'pipe', timeout: QUERY_TIMEOUT_MS }
   );
   if (result.exitCode !== 0)
     throw new LandError(
       'codegraph_exclude_failed',
       'codegraph: cannot resolve common info/exclude'
     );
-  const file = result.stdout.toString().trim();
-  if (!existsSync(file) || !readFileSync(file, 'utf8').split('\n').includes('.codegraph/'))
-    appendFileSync(file, '\n.codegraph/\n');
+  const file = result.stdout.toString().replace(/\n$/, '');
+  const patterns = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
+  const missing = ['.codegraph', '.codegraph/'].filter(pattern => !patterns.includes(pattern));
+  if (missing.length) {
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `\n${missing.join('\n')}\n`);
+  }
 }
 
 // prettier-ignore
