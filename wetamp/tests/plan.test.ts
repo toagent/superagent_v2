@@ -7,6 +7,7 @@ import {
   coalescePlanPackages,
   loadPlan,
   milestones,
+  shardPlanComponents,
   validatePlan,
   type Plan,
 } from '../src/plan';
@@ -470,6 +471,74 @@ describe('coalescePlanPackages', () => {
       expect(coalescePlanPackages(plan(packages)).packages.map(p => p.id)).toEqual(
         packages.map(p => p.id)
       );
+    }
+  });
+});
+
+describe('shardPlanComponents', () => {
+  const w = (path: string) => ({ write: [path] });
+  test('coalesces <=L same-milestone packages and splits independent non-overlapping components in topo order', () => {
+    const root = tmp(),
+      repo = gitRepo(root);
+    const single = { ...plan([pkg('only', { scope: w('src/only.ts') })]), repo };
+    expect(shardPlanComponents(single)).toEqual([single]);
+    const small = {
+      ...plan([
+        pkg('a', { size: 'S', scope: w('src/a.ts') }),
+        pkg('b', { size: 'S', scope: w('src/b.ts') }),
+      ]),
+      repo,
+    };
+    expect(shardPlanComponents(small)).toEqual([small]);
+    const overL = {
+      ...plan([
+        pkg('a', { size: 'M', scope: w('src/a.ts') }),
+        pkg('b', { size: 'M', scope: w('src/b.ts') }),
+        pkg('c', { size: 'S', scope: w('src/c.ts') }),
+      ]),
+      repo,
+    };
+    const shards = shardPlanComponents(overL);
+    expect(shards.map(s => s.packages.map(p => p.id))).toEqual([['a'], ['b'], ['c']]);
+    for (const shard of shards) expect(() => validatePlan(shard, [root])).not.toThrow();
+    const twoMs = {
+      ...plan([
+        pkg('a', { milestone: 'm1', size: 'S', scope: w('src/a.ts') }),
+        pkg('b', { milestone: 'm1', size: 'S', scope: w('src/b.ts') }),
+        pkg('c', { milestone: 'm2', size: 'S', scope: w('src/c.ts') }),
+      ]),
+      repo,
+    };
+    expect(shardPlanComponents(twoMs).map(s => s.packages.map(p => p.id))).toEqual([['a'], ['c']]);
+  });
+
+  test('keeps connected components together on deps, cross-milestone deps, and overlapping globs', () => {
+    const dep = plan([
+      pkg('a', { size: 'L', scope: w('src/a.ts') }),
+      pkg('b', { size: 'L', deps: ['a'], scope: w('src/b.ts') }),
+    ]);
+    expect(shardPlanComponents(dep)).toEqual([dep]);
+    const crossMs = plan([
+      pkg('a1', { milestone: 'm1', size: 'L', scope: w('src/a1.ts') }),
+      pkg('a2', { milestone: 'm1', size: 'L', scope: w('src/a2.ts') }),
+      pkg('b', { milestone: 'm2', size: 'L', deps: ['a1'], scope: w('src/b.ts') }),
+      pkg('c', { milestone: 'm3', size: 'L', scope: w('src/c.ts') }),
+    ]);
+    expect(shardPlanComponents(crossMs).map(s => s.packages.map(p => p.id))).toEqual([
+      ['a1', 'a2', 'b'],
+      ['c'],
+    ]);
+    for (const [w1, w2] of [
+      ['src/shared.ts', 'src/shared.ts'],
+      ['**/*', 'src/b.ts'],
+      ['src/mod/**', 'src/mod/file.ts'],
+      ['src/a*', 'src/ab*'],
+    ] as const) {
+      const p = plan([
+        pkg('a', { size: 'L', scope: w(w1) }),
+        pkg('b', { size: 'L', scope: w(w2) }),
+      ]);
+      expect(shardPlanComponents(p)).toEqual([p]);
     }
   });
 });

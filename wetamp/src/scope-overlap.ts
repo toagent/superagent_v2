@@ -4,7 +4,7 @@ import { home } from './config';
 import { coord, repoScope } from './coord';
 import { loadLedger } from './ledger';
 import { abandoned } from './ledger-metrics';
-import { loadPlan, type Plan } from './plan';
+import { loadPlan, overlappingScopePaths, type Plan } from './plan';
 import { redact } from './redact';
 
 export function scopeOverlaps(plan: Plan): { run_id: string; paths: string[]; error?: string }[] {
@@ -44,22 +44,11 @@ export function scopeOverlaps(plan: Plan): { run_id: string; paths: string[]; er
         const previous = loadPlan(
           existsSync(frozen) ? frozen : resolve(ledger.repo, ledger.plan)
         ).packages.flatMap(pkg => pkg.scope.write);
-        const prefix = (glob: string): string => glob.split(/[*?{[]/, 1)[0];
-        const paths = plan.packages
-          .flatMap(pkg => pkg.scope.write)
-          .filter(path =>
-            previous.some(
-              other =>
-                path === other ||
-                new Bun.Glob(other).match(path) ||
-                new Bun.Glob(path).match(other) ||
-                (prefix(path) !== path &&
-                  prefix(other) !== other &&
-                  (prefix(path).startsWith(prefix(other)) ||
-                    prefix(other).startsWith(prefix(path))))
-            )
-          );
-        return paths.length ? [{ run_id: ledger.run_id, paths: [...new Set(paths)] }] : [];
+        const paths = overlappingScopePaths(
+          plan.packages.flatMap(pkg => pkg.scope.write),
+          previous
+        );
+        return paths.length ? [{ run_id: ledger.run_id, paths }] : [];
       } catch (error) {
         return [{ run_id: run, paths: [], error: redact(String(error)) }];
       }

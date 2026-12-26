@@ -337,6 +337,83 @@ export function coalescePlanPackages(
   return { ...plan, packages };
 }
 
+const globPrefix = (glob: string): string => glob.split(/[*?{[]/, 1)[0];
+
+/** 双向 glob 与静态前缀重叠判定；与 scope-overlap 共用单一事实源。 */
+export function overlappingScopePaths(
+  paths: readonly string[],
+  others: readonly string[]
+): string[] {
+  return [
+    ...new Set(
+      paths.filter(path =>
+        others.some(
+          other =>
+            path === other ||
+            new Bun.Glob(other).match(path) ||
+            new Bun.Glob(path).match(other) ||
+            (globPrefix(path) !== path &&
+              globPrefix(other) !== other &&
+              (globPrefix(path).startsWith(globPrefix(other)) ||
+                globPrefix(other).startsWith(globPrefix(path))))
+        )
+      )
+    ),
+  ];
+}
+
+/** 合包后若仍存在 >=2 个无依赖且 scope.write 不重叠的连通分量，按原拓扑顺序拆为独立子 Plan。 */
+export function shardPlanComponents(
+  plan: Plan,
+  netLinesBudget?: Record<Pkg['size'], number>
+): Plan[] {
+  const coalesced = coalescePlanPackages(plan, netLinesBudget);
+  if (coalesced.packages.length <= 1) return [plan];
+  const ordered = milestones(coalesced).flatMap(m => m.packages);
+  const ms = (p: Pkg): string => p.milestone ?? 'm1';
+  const idxOf = new Map(ordered.map((p, i) => [p.id, i]));
+  const msOf = new Map(ordered.map(p => [p.id, ms(p)]));
+  const msEdges = new Set<string>();
+  const edgeKey = (a: string, b: string): string => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
+  const parent = ordered.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a: number, b: number): void => {
+    const ra = find(a),
+      rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  for (let i = 0; i < ordered.length; i++) {
+    const p = ordered[i];
+    for (const dep of p.deps ?? []) {
+      const j = idxOf.get(dep);
+      if (j !== undefined) union(i, j);
+      const depMs = msOf.get(dep);
+      if (depMs && depMs !== ms(p)) msEdges.add(edgeKey(ms(p), depMs));
+    }
+  }
+  for (let i = 0; i < ordered.length; i++) {
+    for (let j = i + 1; j < ordered.length; j++) {
+      if (find(i) === find(j)) continue;
+      const a = ordered[i],
+        b = ordered[j];
+      if (
+        (ms(a) !== ms(b) && msEdges.has(edgeKey(ms(a), ms(b)))) ||
+        overlappingScopePaths(a.scope.write, b.scope.write).length > 0
+      )
+        union(i, j);
+    }
+  }
+  const components = new Map<number, Pkg[]>();
+  for (let i = 0; i < ordered.length; i++) {
+    const root = find(i);
+    const list = components.get(root);
+    if (list) list.push(ordered[i]);
+    else components.set(root, [ordered[i]]);
+  }
+  if (components.size <= 1) return [plan];
+  return [...components.values()].map(packages => ({ ...coalesced, packages }));
+}
+
 /** 里程碑按依赖排序；里程碑内包按拓扑排序，同一 run 内串行执行。 */
 export function milestones(plan: Plan): Milestone[] {
   const ids = plan.packages.map(p => p.id);

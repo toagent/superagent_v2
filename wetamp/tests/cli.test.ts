@@ -145,6 +145,7 @@ const isolatedEnvKeys = [
   'SA_ENGINE_AUTO_PROMOTE',
   'SA_GITLEAKS_CONFIG',
   'SA_SUPERVISOR',
+  'SA_NO_AUTO_SHARD',
   'SUPERAGENT_WRITE_ROOTS',
   'AGENT_SUPERVISOR_STATE',
   'SUPERAGENT_HOME',
@@ -5191,5 +5192,77 @@ test('reclaim command prints the structured one-shot result', () => {
     skip_reasons: {},
     pending: [],
     historical: [],
+  });
+});
+
+describe('run auto-shard parallel', () => {
+  const setupSharded = (secondAcceptCmd = 'test -f b.txt') => {
+    const s = stub([]),
+      repo = featureRepo(s.root);
+    fixtureSpies.push(spyOn(generatorModule, 'generate').mockImplementation(fastGenerate));
+    process.env.SUPERAGENT_WRITE_ROOTS = s.root;
+    const db = new Database(join(process.env.ARCHON_HOME!, 'archon.db'));
+    db.exec('create table remote_agent_workflow_runs (id text, status text)');
+    db.query('insert into remote_agent_workflow_runs values (?, ?)').run('r', 'running');
+    db.close();
+    const pkg = (id: string, file: string, cmd: string) => ({
+      id,
+      title: id,
+      goal: `Write ${file}`,
+      scope: { write: [file] },
+      accept: [{ cmd, timeout_s: 30 }],
+      risk: 'G0',
+      size: 'L',
+    });
+    const plan = fixturePlan(s.root, repo, p => {
+      p.packages = [pkg('pkg-a', 'a.txt', 'test -f a.txt'), pkg('pkg-b', 'b.txt', secondAcceptCmd)];
+    });
+    return { s, plan };
+  };
+
+  test('shards independent non-overlapping packages into separate worktrees and honors bypass', () => {
+    const { s, plan } = setupSharded();
+    const res = captured(() => main(['run', plan]));
+    expect(res.code, res.out).toBe(0);
+    const body = JSON.parse(res.out);
+    expect(body).toMatchObject({
+      sharded: true,
+      shard_count: 2,
+      mode: 'controller',
+      overlap_warnings: [],
+    });
+    expect(new Set(body.run_ids).size).toBe(2);
+    expect(body.run_id).toBe(body.run_ids[0]);
+    expect(body.shards[0]).toEqual({
+      run_id: body.run_id,
+      archon_run_id: body.archon_run_id,
+      branch: body.branch,
+    });
+    expect(
+      readdirSync(join(s.root, 'home/plans')).filter(f => f.startsWith('shard-'))
+    ).toHaveLength(2);
+    expect(s.calls().filter(c => c.startsWith('workflow run'))).toHaveLength(2);
+    for (const id of body.run_ids as string[]) expect(loadLedger(id).run_id).toBe(id);
+
+    process.env.SA_NO_AUTO_SHARD = '1';
+    const noShard = captured(() => main(['run', plan, '--allow-overlap', 'bypass']));
+    expect(noShard.code, noShard.out).toBe(0);
+    expect(JSON.parse(noShard.out).sharded).toBeUndefined();
+    delete process.env.SA_NO_AUTO_SHARD;
+    const fakeRes = captured(() => main(['run', plan, '--fake', '--allow-overlap', 'bypass']));
+    expect(fakeRes.code, fakeRes.out).toBe(0);
+    expect(JSON.parse(fakeRes.out).sharded).toBeUndefined();
+    expect(s.calls().filter(c => c.startsWith('workflow run'))).toHaveLength(4);
+  });
+
+  test('reports launched_run_ids and non-zero exit when shard k>0 fails', () => {
+    const { s, plan } = setupSharded('if true; then');
+    const res = captured(() => main(['run', plan]));
+    expect(res.code).toBe(1);
+    const body = JSON.parse(res.out);
+    expect(body).toMatchObject({ ok: false, phase: 'preflight' });
+    expect(body.launched_run_ids).toHaveLength(1);
+    expect(loadLedger(body.launched_run_ids[0]).run_id).toBe(body.launched_run_ids[0]);
+    expect(s.calls().filter(c => c.startsWith('workflow run'))).toHaveLength(1);
   });
 });
