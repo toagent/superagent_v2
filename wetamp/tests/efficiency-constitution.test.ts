@@ -52,7 +52,17 @@ const planPath = fixturePlan(root, gitRepo(root), p => {
   delete p.budget;
 });
 const plan = loadPlan(planPath, [root]);
-type Node = { id: string; command?: string; retry?: unknown; when?: string; approval?: unknown };
+type Node = {
+  id: string;
+  command?: string;
+  retry?: unknown;
+  when?: string;
+  approval?: unknown;
+  with?: Record<string, unknown>;
+  loop_group?: { nodes?: Node[] };
+};
+const flattenNodes = (nodes: Node[]): Node[] =>
+  nodes.flatMap(node => (node.loop_group ? flattenNodes(node.loop_group.nodes ?? []) : [node]));
 const workflow = (
   risk: 'G0' | 'G1' | 'G2',
   mode = 'auto',
@@ -64,7 +74,9 @@ const workflow = (
   p.packages[0].review = review;
   p.packages[0].review_reason = reviewReason;
   p.mode = mode as typeof p.mode;
-  return buildWorkflow(p, milestones(p), 'constitution', root, false, 0, tiers).nodes as Node[];
+  return flattenNodes(
+    buildWorkflow(p, milestones(p), 'constitution', root, false, 0, tiers).nodes as Node[]
+  );
 };
 
 describe('EFFICIENCY_CONSTITUTION', () => {
@@ -131,8 +143,9 @@ describe('EFFICIENCY_CONSTITUTION', () => {
       const p = structuredClone(plan);
       if (human) p.packages[0].signoff = 'human';
       else delete p.packages[0].signoff;
-      const nodes = buildWorkflow(p, milestones(p), 'constitution', root, false, 0, tiers)
-        .nodes as Node[];
+      const nodes = flattenNodes(
+        buildWorkflow(p, milestones(p), 'constitution', root, false, 0, tiers).nodes as Node[]
+      );
       const approvals = nodes.filter(n => n.approval);
       expect(approvals.length > 0).toBe(p.packages[0].signoff === 'human');
       expect(nodes.some(n => n.id.startsWith('signoff-'))).toBe(human);
@@ -242,24 +255,37 @@ describe('EFFICIENCY_CONSTITUTION', () => {
 
   for (const risk of ['G0', 'G1', 'G2'] as const) {
     test(`② ${risk} reviews use the deterministic review-required decision`, () => {
-      const reviews = (mode: string, review: boolean, reason?: string) =>
-        workflow(risk, mode, review, reason).filter(n => n.command?.startsWith('sa-review'));
+      const inspect = (mode: string, review: boolean, reason?: string) => {
+        const nodes = workflow(risk, mode, review, reason);
+        return {
+          byId: new Map(nodes.map(n => [n.id, n])),
+          reviews: nodes.filter(n => n.command?.startsWith('sa-review')),
+        };
+      };
       for (const mode of ['auto', 'strict']) {
         for (const review of [false, true]) {
           for (const reason of [undefined, '', '   ']) {
-            const auto = reviews(mode, review, reason);
-            expect(auto.length).toBeGreaterThan(0);
-            for (const node of auto) {
-              const guard = `$diff-${node.id.slice('review-'.length)}.output.review_required == 'true'`;
-              expect(node.when).toContain(guard);
+            const { byId, reviews } = inspect(mode, review, reason);
+            expect(reviews.length).toBeGreaterThan(0);
+            for (const node of reviews) {
+              const suffix = node.id.slice('review-'.length);
+              expect(node.when).toContain(`$diff-${suffix}.output.review_eligible == 'true'`);
+              expect(byId.get(`diff-${suffix}`)?.with?.explicit_review).toBe('0');
+              expect(byId.get(`gate-${suffix}`)?.with?.review).toEqual({
+                from: `$diff-${suffix}.output.review_required`,
+                if_skipped: false,
+              });
             }
           }
         }
       }
-      const explicit = reviews('auto', false, '用户明确要求评审');
-      expect(explicit.length).toBeGreaterThan(0);
-      for (const node of explicit) {
-        expect(node.when).not.toContain('.output.review_required');
+      const { byId, reviews } = inspect('auto', false, '用户明确要求评审');
+      expect(reviews.length).toBeGreaterThan(0);
+      for (const node of reviews) {
+        const suffix = node.id.slice('review-'.length);
+        expect(node.when).toContain(`$diff-${suffix}.output.review_eligible == 'true'`);
+        expect(byId.get(`diff-${suffix}`)?.with?.explicit_review).toBe('1');
+        expect(byId.get(`gate-${suffix}`)?.with?.review).toBe('1');
       }
     });
   }
@@ -273,6 +299,9 @@ describe('EFFICIENCY_CONSTITUTION', () => {
   test('④ every generated AI node retries transient failures and coder failover stays on Codex', () => {
     const nodes = workflow('G2').filter(n => n.command);
     expect(nodes.length).toBeGreaterThan(0);
+    expect(nodes.every(n => !n.loop_group)).toBe(true);
+    expect(nodes.some(n => n.id.startsWith('fix-resync-'))).toBe(true);
+    expect(nodes.some(n => n.id.startsWith('review-resync-'))).toBe(true);
     for (const node of nodes) expect(node.retry).toEqual({ on_error: 'transient' });
     for (const role of ['code', 'repair'] as const) {
       const descriptor = describeExecution(tiers, role, 'G1');
