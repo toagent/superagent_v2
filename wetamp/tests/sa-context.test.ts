@@ -106,3 +106,82 @@ test('settled package keeps the original context when its attempt is unchanged',
   expect(readFileSync(pointer, 'utf8')).toBe('{"attempt":"1","path":"original-context.json"}');
   expect(readFileSync(pack, 'utf8')).toBe('original pack');
 });
+
+const packWith = (patch: Record<string, unknown>, files: Record<string, string>): string => {
+  const gen = tmp(),
+    worktree = tmp(),
+    fixture = join(import.meta.dir, 'fixtures/plan-two-pkgs.json');
+  const plan = JSON.parse(readFileSync(fixture, 'utf8')) as Plan;
+  Object.assign(plan.packages[0], patch);
+  mkdirSync(join(gen, 'briefs'));
+  mkdirSync(join(worktree, 'src'));
+  writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
+  writeFileSync(join(gen, 'briefs/core.md'), 'TASK');
+  for (const [rel, body] of Object.entries(files)) writeFileSync(join(worktree, rel), body);
+  return contextPack(gen, {
+    node: 'code-core',
+    cwd: worktree,
+    codegraph: { projectPath: worktree },
+    refs: {},
+    execution: { packages: ['core'], scope: [] },
+    environment: 'unknown',
+    environment_check: 'unknown',
+    capabilities: { injected: [], unavailable: [] },
+    learning: { packages: {} },
+  } as unknown as RoleContext);
+};
+
+test('anchors inline ahead of scope entries and survive 48KB cap', () => {
+  const pack = packWith(
+    {
+      anchors: ['src/anchor.ts#targetFn'],
+      scope: { write: ['src/huge.ts'], read_hint: ['src/anchor.ts'] },
+    },
+    {
+      'src/huge.ts': 'x'.repeat(49 * 1024),
+      'src/anchor.ts': 'export function targetFn() {\n  return 42;\n}\n',
+    }
+  );
+  expect(pack.indexOf('## 源码 src/anchor.ts#targetFn')).toBeLessThan(
+    pack.indexOf('## 源码 src/huge.ts')
+  );
+  expect(pack).toContain('return 42;');
+  expect(pack).toContain('## 源码 src/huge.ts\n共 1 行；不内联（48KB 上限）');
+});
+
+test('path#symbol extracts [-5, +55] around TS/Python definitions and safely falls back', () => {
+  const ts = Array.from({ length: 420 }, (_, i) =>
+    i === 249 ? 'export async function targetAction(x: number) {' : `// ts ${i + 1}`
+  );
+  const py = Array.from({ length: 100 }, (_, i) =>
+    i === 19 ? 'def run_job(arg):' : `# py ${i + 1}`
+  );
+  const read_hint = [
+    'src/mod.ts#targetAction',
+    'src/worker.py#run_job',
+    'src/mod.ts#missing',
+    'src/empty.ts#x',
+    '.env#SECRET',
+  ];
+  const pack = packWith(
+    { scope: { write: [], read_hint } },
+    {
+      'src/mod.ts': ts.join('\n') + '\n',
+      'src/worker.py': py.join('\n') + '\n',
+      'src/empty.ts': '',
+      '.env': 'SECRET=1\n',
+    }
+  );
+  for (const needle of [
+    '## 源码 src/mod.ts#targetAction\n共 420 行；行 245-305；符号 targetAction',
+    '// ts 245',
+    'export async function targetAction(x: number) {',
+    '// ts 305',
+    '## 源码 src/worker.py#run_job\n共 100 行；行 15-75；符号 run_job',
+    '## 源码 src/mod.ts#missing\n共 420 行；行 1-200；已截断：仅前 200 行；未匹配符号 missing，回退头部预览',
+    '## 源码 src/empty.ts#x\n共 0 行；行 1-0；未匹配符号 x，回退头部预览',
+    '## 源码 .env#SECRET\n不内联（仓库外或隐私路径）',
+  ])
+    expect(pack).toContain(needle);
+  expect(pack).not.toContain('// ts 306');
+});

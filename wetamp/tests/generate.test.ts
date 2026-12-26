@@ -2306,6 +2306,44 @@ describe('renderBrief', () => {
       `${p.goal}\n\n${heading}\n\n- keep $1 and {{hint}} literal\n- Keep API\n\n## 预期改动范围`
     );
   });
+  test('marks Pragmatic by default and Thorough for G2, explicit review, or risk_paths', () => {
+    const routine = { ...fixture.packages[0], risk: 'G1' as const, review: false };
+    const caps = capsOf(fixture, routine, []);
+    const pragmatic =
+      '执行模式：Pragmatic（务实直达——只改点名逻辑、禁止过度防御、accept 绿灯即刻提交结束）';
+    const thorough =
+      '执行模式：Thorough（高危深度核查——须核对真实调用方、生产者、持久化/恢复路径与重入/空值最小反例）';
+    const base = renderBrief(routine, '/H/core.md', caps);
+    expect(base).toContain(pragmatic);
+    expect(base).not.toContain('Thorough');
+    expect(base.indexOf(pragmatic)).toBeLessThan(base.indexOf('## 目标'));
+    expect(renderBrief({ ...routine, risk: 'G2' }, '/H/core.md', caps)).toContain(thorough);
+    expect(renderBrief({ ...routine, review: true }, '/H/core.md', caps)).toContain(thorough);
+    for (const write of [['src/auth/login.ts'], ['db/migrations'], ['app/Dockerfile']]) {
+      expect(
+        renderBrief({ ...routine, scope: { ...routine.scope, write } }, '/H/core.md', caps)
+      ).toContain(thorough);
+    }
+  });
+});
+
+test('coder command templates route Pragmatic and Thorough behavior cleanly', () => {
+  const code = readFileSync(join(WETAMP, 'templates/.archon/commands/sa-code.md'), 'utf8');
+  expect(code).not.toContain('交付前逐项列出需求的实现位置与对应测试');
+  for (const needle of [
+    'Pragmatic（默认）',
+    '早停探索',
+    '反过度防御',
+    '绿灯即停',
+    'Thorough（仅任务书显式标注 Thorough 时）',
+  ])
+    expect(code).toContain(needle);
+  for (const name of ['sa-fix.md', 'sa-repair.md']) {
+    const prompt = readFileSync(join(WETAMP, 'templates/.archon/commands', name), 'utf8');
+    expect(prompt).toContain('Pragmatic（默认）');
+    expect(prompt).toContain('仅任务书显式标注 Thorough 时');
+    expect(prompt).not.toContain('调用方、影响范围及「不存在」类结论必须在本 worktree 用 rg 核实');
+  }
 });
 
 test('newRunId uses engine time and retains the existing identifier format', () => {
