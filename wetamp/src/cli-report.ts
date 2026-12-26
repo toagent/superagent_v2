@@ -12,6 +12,7 @@ import {
   print,
 } from './cli-classify';
 import { WETAMP } from './config';
+import { parseDateOrTimestamp } from './date-arg';
 import type { Controller } from './coord';
 import { canonicalRepo, debtMetrics, debtSnapshot } from './debt';
 import type { DecisionInbox } from './decisions';
@@ -132,16 +133,11 @@ export interface Pair {
 /** 计数（token 用量后置）：state:*、各里程碑末轮 rounds:*、first_pass（首轮即 pass 的里程碑）、failed:<节点 id 前缀>、
  *  escalate:<原因>、node_s:<前缀>（累计秒）、debt（末轮评审债条数）、recoveries。读不到的 run 单列，不吞错。report 与 board 共用。 */
 export function reportSince(argv: readonly string[] = process.argv): string {
-  const flag =
-    argv.find(a => a.startsWith('--since='))?.slice(8) ?? argv[argv.indexOf('--since') + 1];
-  const since = argv.some(a => a === '--since' || a.startsWith('--since='))
-    ? /^\d{8}$/.test(flag)
-      ? `${flag.slice(0, 4)}-${flag.slice(4, 6)}-${flag.slice(6, 8)}T00:00:00.000Z`
-      : flag
-    : '';
-  if (since && !Number.isFinite(Date.parse(since)))
-    throw new Error('--since must be YYYYMMDD or an ISO timestamp');
-  return since;
+  const idx = argv.findIndex(a => a === '--since' || a.startsWith('--since='));
+  if (idx < 0) return '';
+  const arg = argv[idx];
+  const raw = arg.startsWith('--since=') ? arg.slice(8) : argv[idx + 1];
+  return parseDateOrTimestamp(raw, '--since');
 }
 
 export function summarize(pairs: Pair[], includeConsolidation = true): Record<string, unknown> {
@@ -210,7 +206,10 @@ export function summarize(pairs: Pair[], includeConsolidation = true): Record<st
 }
 
 /** 全部登记 run 的计数摘要与用量台账（F-22，见 report.ts）。 */
-export function report(engine?: { commit: string; baselineDays: number }): Record<string, unknown> {
+export function report(
+  engine?: { commit: string; baselineDays: number },
+  since = reportSince()
+): Record<string, unknown> {
   // F-02：坏 ledger 不进报表计算，单列在 unreadable，其余照常。
   const { importState, stateAsks } = load('./state-import') as typeof import('./state-import');
   const { openStateDb } = load('./state-db') as typeof import('./state-db');
@@ -231,7 +230,7 @@ export function report(engine?: { commit: string; baselineDays: number }): Recor
         decisions: stateAsks(db),
         snapshot: process.env.SA_ARCHON_BIN
           ? undefined
-          : reportRuns(reportSince(), '9999-12-31T23:59:59.999Z', { history: !engine, state: db }),
+          : reportRuns(since, '9999-12-31T23:59:59.999Z', { history: !engine, state: db }),
       }))();
     } finally {
       db.close();
@@ -241,7 +240,7 @@ export function report(engine?: { commit: string; baselineDays: number }): Recor
   const r = buildReport(
     all.flatMap(l => ('error' in l ? [] : [l])),
     engine,
-    { humanDecisions: !engine, snapshot }
+    { humanDecisions: !engine, snapshot, since }
   );
   if (engine) return { ...r, unreadable_ledgers: all.filter(l => 'error' in l).length };
   const bad = all.flatMap(l => ('error' in l ? [`${l.run_id}: ${l.error}`] : []));

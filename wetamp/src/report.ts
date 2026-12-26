@@ -31,6 +31,7 @@ import { isAbsolute, join } from 'node:path';
 import { archonJson, archonRunIds, getRun, tail, reportRuns } from './archon';
 import { buildNodeSummaries } from '@archon/cli/commands/workflow';
 import { home, loadTiers, WETAMP } from './config';
+import { parseDateOrTimestamp, parseTimestampMs } from './date-arg';
 import {
   type Ledger,
   type Pair,
@@ -731,21 +732,23 @@ export function reviewWhitelistStats(rules: string[], packages: ReviewWhitelistE
 
 // prettier-ignore
 export function reviewWhitelistReport(ls: Ledger[], since = '') {
+  const sinceMs = since ? parseTimestampMs(parseDateOrTimestamp(since, '--since')) : NaN;
+  const inWindow = (at?: string): boolean => !since || parseTimestampMs(at) >= sinceMs;
   const failed = new Set((() => { try { const dir = join(home().sa, 'engine', 'promotions');
     const promotions = readdirSync(dir).filter(f => f.endsWith('.verify.json')).flatMap(f => { try {
       const r = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { at?: string; status?: string; failed_files?: string[] };
-      return r.status === 'failed' && (!since || (r.at ?? '') >= since) ? r.failed_files ?? [] : [];
+      return r.status === 'failed' && inWindow(r.at) ? r.failed_files ?? [] : [];
     } catch { return []; } });
     let inbox: string[] = [];
     try { inbox = readdirSync(join(home().sa, 'coord', 'inbox')).flatMap(f => { try {
       const m = JSON.parse(readFileSync(join(home().sa, 'coord', 'inbox', f), 'utf8')) as { at?: string; dedupe_key?: string };
       const key = m.dedupe_key ? JSON.parse(m.dedupe_key) as unknown : undefined;
-      return (!since || (m.at ?? '') >= since) && Array.isArray(key) && key[0] === 'post-promotion-verify' && Array.isArray(key[2])
+      return inWindow(m.at) && Array.isArray(key) && key[0] === 'post-promotion-verify' && Array.isArray(key[2])
         ? key[2].filter((x): x is string => typeof x === 'string') : [];
     } catch { return []; } }); } catch { /* No coordination inbox yet. */ }
     return [...promotions, ...inbox]; } catch { return []; } })());
   const packages: ReviewWhitelistEvidence[] = [];
-  for (const l of ls.filter(l => !since || l.started_at >= since)) try {
+  for (const l of ls.filter(l => inWindow(l.started_at))) try {
     const run = getRun(l.archon_run_id, cwdOf(l)), plan = planOf(l), art = artifactsOf(run);
     if (!plan) continue;
     for (const p of plan.packages) {
@@ -781,7 +784,7 @@ export function reviewWhitelistReport(ls: Ledger[], since = '') {
     }
   } catch { /* Unreadable runs are omitted, never treated as clean evidence. */ }
   for (const p of packages.filter(p => !p.reviews && p.request_ref))
-    p.defects += packages.some(q => q.request_ref === p.request_ref && (q.started_at ?? '') > (p.started_at ?? '') &&
+    p.defects += packages.some(q => q.request_ref === p.request_ref && parseTimestampMs(q.started_at) > parseTimestampMs(p.started_at) &&
       q.paths.some(path => p.paths.some(old => path === old || path.startsWith(old.split('/').slice(0, 2).join('/') + '/')))) ? 1 : 0;
   return reviewWhitelistStats(loadTiers().policy.risk_paths, packages);
 }
@@ -794,12 +797,13 @@ export function reviewWhitelistReport(ls: Ledger[], since = '') {
 export function buildReport(
   ls: Ledger[],
   engine?: { commit: string; baselineDays: number },
-  options: { humanDecisions?: boolean; snapshot?:ReturnType<typeof reportRuns> } = {}
+  options: { humanDecisions?: boolean; snapshot?:ReturnType<typeof reportRuns>; since?: string } = {}
 ): Record<string, unknown> {
-  const since = reportSince();
+  const since = options.since !== undefined ? (options.since ? parseDateOrTimestamp(options.since, '--since') : '') : reportSince();
+  const sinceMs = since ? parseTimestampMs(since) : NaN;
   const decisionLedgers = ls;
   const decisionBatch = process.env.SA_ARCHON_BIN ? null : options.snapshot ?? reportRuns(since, '9999-12-31T23:59:59.999Z',{history:options.humanDecisions});
-  const batch = decisionBatch && since && options.humanDecisions ? new Map([...decisionBatch].filter(([,run])=>(run.started_at ?? '') >= since)) : decisionBatch;
+  const batch = decisionBatch && since && options.humanDecisions ? new Map([...decisionBatch].filter(([,run])=>parseTimestampMs(run.started_at) >= sinceMs)) : decisionBatch;
   if (batch && since) ls = ls.filter(l => archonRunIds(l).some(id => batch.has(id)));
   const views = new Map<string, RunView & { events: Event[] }>();
   const view = (id: string, source = batch) => {

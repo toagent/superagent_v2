@@ -57,8 +57,10 @@ import {
   loadLedger,
   mutateLedger,
   readJson,
+  saveLedger,
 } from './ledger';
 export { artifactsOf, evidenceJson, ledgerPath, loadLedger, readJson } from './ledger';
+import { parseCalendarDate, parseTimestampMs } from './date-arg';
 import type { Land } from '../templates/.archon/scripts/sa-check';
 import { confined, workflowRoles } from './board/workflow';
 import { saveIncident } from './incidents';
@@ -569,11 +571,6 @@ export interface AutoRetry {
   at: string;
   reason: string;
 }
-
-const serializeLedger = (l: Ledger): string => JSON.stringify(l, null, 2) + '\n';
-const saveLedger = (l: Ledger, content = serializeLedger(l)): void => {
-  writeAtomic(ledgerPath(l.run_id), content);
-};
 
 /** Ledger/GC mutations share Archon's recovery admission lock; reload under the lock. */
 export function updateLedger(l: Ledger, f: (cur: Ledger) => void): void {
@@ -1918,15 +1915,15 @@ function abandon(a: Args): number {
     if (a._.length !== 1 || !a.flags.status)
       throw new Error('usage: superagent abandon --mine --status failed,cancelled [--before YYYY-MM-DD] --reason <text>');
     const statuses = new Set(a.flags.status.split(',').filter(Boolean));
-    const before = a.flags.before ? Date.parse(`${a.flags.before}T00:00:00Z`) : Infinity;
-    if (!statuses.size || (a.flags.before && !/^\d{4}-\d{2}-\d{2}$/.test(a.flags.before)) || Number.isNaN(before))
-      throw new Error('abandon: invalid --status or --before');
+    if (!statuses.size) throw new Error('abandon: invalid --status');
+    const before =
+      a.flags.before !== undefined ? parseCalendarDate(a.flags.before, '--before').utcMs : Infinity;
     entries = ledgers().flatMap((l): (Ledger | ReturnType<typeof abandonError>)[] => {
       if ('error' in l) return [];
       try {
         if (!same(coord().owner(runScope(l)).owner, who)) return [];
         const run = getRun(l.archon_run_id, l.repo);
-        return statuses.has(run.status) && Date.parse(l.started_at) < before ? [l] : [];
+        return statuses.has(run.status) && parseTimestampMs(l.started_at) < before ? [l] : [];
       } catch (e) {
         return [abandonError(l.run_id, 'run_unavailable', e)];
       }
@@ -4799,10 +4796,11 @@ export function main(argv: string[]): number {
       return a._[1] === 'probe' && !(result as { ok?: boolean }).ok ? 1 : 0;
     }
     case 'report': {
+      const since =
+        a.flags.since !== undefined ? reportSince(['--since', a.flags.since]) : undefined;
       if (a.flags['review-whitelist']) {
-        const since = a.flags.since ? reportSince(['--since', a.flags.since]) : '';
         const all = ledgers().flatMap(l => ('error' in l ? [] : [l]));
-        print(reviewWhitelistReport(all, since));
+        print(reviewWhitelistReport(all, since ?? ''));
         return 0;
       }
       if (a.flags['by-engine'] !== undefined) {
@@ -4823,10 +4821,10 @@ export function main(argv: string[]): number {
         });
         if (check.exitCode !== 0)
           throw new Error('--by-engine commit is unavailable in engine repository');
-        print(report({ commit, baselineDays }));
+        print(report({ commit, baselineDays }, since));
         return 0;
       }
-      const r = report();
+      const r = report(undefined, since);
       const full = readUsage();
       const output = { ...r, full_usage: { label: '全量（ccusage）', ...usageSummary(full) } };
       print({

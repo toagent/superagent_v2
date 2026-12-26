@@ -186,3 +186,20 @@ test('Neon usage joins engine receipts with ACP transcript snapshots', () => {
     { id: 'chat', client: 'agy', model, input: 5, total: 6 },
   ]);
 });
+
+// prettier-ignore
+test('usageCli normalizes YYYY-MM-DD and YYYYMMDD to shared cache and rejects invalid dates', async () => {
+  const root = tmp();
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: root });
+  mkdirSync(join(root, 'usage'), { recursive: true });
+  writeFileSync(join(root, 'usage/cache.json'), JSON.stringify({ at: '2026-12-26T00:00:00Z', since: '20261226', status: 'ok', sources: {}, sessions: [], daily: [] }));
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await usageCli(['usage', '--since', '2026-12-26', '--json'])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls.at(-1)![0])).since).toBe('20261226');
+    expect(await usageCli(['usage', '--since', '20261226', '--json'])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls.at(-1)![0])).since).toBe('20261226');
+  } finally { log.mockRestore(); }
+  for (const bad of ['2026-02-31', '20261301', ''])
+    await expect(usageCli(['usage', '--since', bad, '--json'])).rejects.toThrow();
+});

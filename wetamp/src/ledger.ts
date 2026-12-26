@@ -5,7 +5,16 @@ import { executionAdmissionLock } from '@archon/workflows/execution-lifecycle';
 import { confined } from './board/workflow';
 import { home, writeAtomic } from './config';
 import type { Ledger } from './cli';
-import { getStateRun, stateDbPath, withStateTransaction, upsertRun } from './state-db';
+import {
+  deriveLedgerDisposition,
+  deriveRunStatus,
+  getStateRun,
+  readEngineRunStatuses,
+  sourceHash,
+  stateDbPath,
+  withStateTransaction,
+  upsertRun,
+} from './state-db';
 export type { Ledger } from './cli';
 
 export const ledgerPath = (run: string): string => join(home().sa, 'runs', `${run}.json`);
@@ -45,6 +54,59 @@ export function parseLedger(run: string, content: string): Ledger {
 
 const serializeLedger = (ledger: Ledger): string => JSON.stringify(ledger, null, 2) + '\n';
 
+const deriveLedgerStatus = (l: Ledger): string => {
+  const rec = l as unknown as Record<string, unknown>;
+  return (
+    deriveLedgerDisposition(rec) ??
+    deriveRunStatus(
+      rec,
+      readEngineRunStatuses([l.archon_run_id], home().archon)?.get(l.archon_run_id)
+    )
+  );
+};
+
+const toStateRun = (l: Ledger, ledger_json: string, status: string, source_mtime: number) => ({
+  run_id: l.run_id,
+  archon_run_id: l.archon_run_id,
+  repo: l.repo,
+  branch: l.branch,
+  workflow: l.workflow,
+  started_at: typeof l.started_at === 'string' ? l.started_at : null,
+  status,
+  ledger_json,
+  source_mtime,
+  source_hash: sourceHash(ledger_json),
+  updated_at: new Date().toISOString(),
+});
+
+/** 原子写入 ledger JSON，并在 state.db 所在目录可写时同步 runs 投影与 state_sources。 */
+export function saveLedger(ledger: Ledger, content = serializeLedger(ledger)): void {
+  const path = ledgerPath(ledger.run_id);
+  writeAtomic(path, content);
+  const run = toStateRun(ledger, content, deriveLedgerStatus(ledger), statSync(path).mtimeMs);
+  try {
+    withStateTransaction(db => {
+      upsertRun(db, run);
+      db.run('INSERT OR REPLACE INTO state_sources VALUES (?,?,?,?)', [
+        path,
+        run.source_mtime,
+        run.source_hash,
+        run.updated_at,
+      ]);
+    }, stateDbPath(home().sa));
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      code !== 'EACCES' &&
+      code !== 'EPERM' &&
+      code !== 'EROFS' &&
+      !/SQLITE_(?:READONLY|CANTOPEN)|readonly database|unable to open database/i.test(msg)
+    )
+      throw error;
+  }
+}
+
 /** Mutate a ledger under the same admission lock used by recovery and GC. */
 export function mutateLedger(
   ledger: Ledger,
@@ -61,30 +123,18 @@ export function mutateLedger(
         mutate(current);
         const after = serializeLedger(current);
         if (after !== before) {
-          const candidate = current as unknown as Record<string, unknown>;
+          const path = ledgerPath(current.run_id);
+          const run = toStateRun(current, after, deriveLedgerStatus(current), Date.now());
           withStateTransaction(db => {
-            upsertRun(db, {
-              run_id: current.run_id,
-              archon_run_id: current.archon_run_id,
-              repo: current.repo,
-              branch: current.branch,
-              workflow: current.workflow,
-              started_at: typeof candidate.started_at === 'string' ? candidate.started_at : null,
-              status: typeof candidate.status === 'string' ? candidate.status : 'unknown',
-              ledger_json: after,
-              source_mtime: Date.now(),
-              source_hash: new Bun.CryptoHasher('sha256').update(after).digest('hex'),
-              updated_at: new Date().toISOString(),
-            });
-            const path = ledgerPath(current.run_id);
+            upsertRun(db, run);
             writeAtomic(path, after);
             const stamp = statSync(path).mtimeMs;
             db.run('UPDATE runs SET source_mtime=? WHERE run_id=?', [stamp, current.run_id]);
             db.run('INSERT OR REPLACE INTO state_sources VALUES (?,?,?,?)', [
               path,
               stamp,
-              new Bun.CryptoHasher('sha256').update(after).digest('hex'),
-              new Date().toISOString(),
+              run.source_hash,
+              run.updated_at,
             ]);
           });
         }

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { archonJson, archonRunIds, lock } from './archon';
 import { engineDay, engineTimeZone, formatEngineTime, home, WETAMP, writeAtomic } from './config';
+import { parseCalendarDate } from './date-arg';
 import { ledgerIds, ledgerPath, loadLedger, parseArgs } from './cli';
 import type { Job } from './jobs';
 import { isTier, type Tier } from './roles';
@@ -415,6 +416,7 @@ export async function capture(client: CcusageClient, mode: 'session' | 'daily', 
 }
 // prettier-ignore
 export async function refreshUsage(since?: string, collect = capture): Promise<UsageCache> {
+  if (since !== undefined) since = parseCalendarDate(since, '--since').compact;
   mkdirSync(root(), { recursive: true });
   const held = lock(join(root(), 'refresh.lock'));
   if (!held.ok) return readUsage();
@@ -502,9 +504,7 @@ export function usageText(c: UsageCache): string {
 export const fmtTokens = (n: number): string => n >= 1e9 ? `${(n / 1e9).toFixed(1)}G` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n);
 // prettier-ignore
 export async function usageCli(argv: string[]): Promise<number> {
-  const a = parseArgs(argv), since = a.flags.since;
-  const date = since ? new Date(`${since.slice(0, 4)}-${since.slice(4, 6)}-${since.slice(6, 8)}`) : null;
-  if (since && (!/^\d{8}$/.test(since) || !date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10).replaceAll('-', '') !== since)) throw new Error('--since must be YYYYMMDD');
+  const a = parseArgs(argv), since = a.flags.since !== undefined ? parseCalendarDate(a.flags.since, '--since').compact : undefined;
   const cached = readUsage(), all = a.flags.refresh || (since && cached.since !== since) ? await refreshUsage(since) : cached, c = a.flags.repo ? usageForRepo(all, a.flags.repo) : all;
   console.log(a.flags.json ? JSON.stringify(usageSummary(c), null, 2) : usageText(c));
   return c.status === 'ok' ? 0 : 1;

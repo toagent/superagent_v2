@@ -9,6 +9,7 @@ import { closeSync, existsSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { archonMutation, coord } from './coord';
 import { WETAMP, home } from './config';
+import { toSqlUtcTimestamp } from './date-arg';
 import type { Ledger } from './cli';
 import { executionOwnership, recoveryAdmissionAction, unknownEffects } from './recovery';
 import type { RunWaitResult } from '@archon/core/services/run-attention-watch';
@@ -239,6 +240,9 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
   }
 }
 
+const startedSql = (col: string): string =>
+  `COALESCE(strftime('%Y-%m-%d %H:%M:%f', ${col}), replace(substr(${col}, 1, 19), 'T', ' '))`;
+
 /** Report snapshot: read-only SQLite, complete histories of runs selected by started_at.
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
@@ -251,21 +255,22 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
     if(!existsSync(path)) throw new Error('archon.db missing');
     db.run("ATTACH DATABASE ? AS engine",[path]);
   }
-  const start = since || '0001-01-01';
+  const start = toSqlUtcTimestamp(since || '0001-01-01', '--since');
+  const end = toSqlUtcTimestamp(until, '--until');
   try {
     return db.transaction(() => {
       const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
-        `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE started_at < ? AND (started_at >= ? ${opts?.history ? "OR status='paused'" : ''})`
-      ).all(until, start);
+        `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE ${startedSql('started_at')} < ? AND (${startedSql('started_at')} >= ? ${opts?.history ? "OR status='paused'" : ''})`
+      ).all(end, start);
       const archive = db.query(`SELECT 1 FROM ${prefix}sqlite_master WHERE type='table' AND name='workflow_events_archive'`).get();
       const windowEvents = (table:string) => `SELECT e.*,e.rowid AS source_order FROM ${prefix}remote_agent_workflow_runs r CROSS JOIN ${prefix}${table} e
-         ON r.id = e.workflow_run_id WHERE r.started_at >= $since AND r.started_at < $until
+         ON r.id = e.workflow_run_id WHERE ${startedSql('r.started_at')} >= $since AND ${startedSql('r.started_at')} < $until
          AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
       const rows = db.query<Omit<import('@archon/workflows/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string;source_order:number }, [{$since:string;$until:string}]>(
         `${windowEvents('remote_agent_workflow_events')}
          ${archive ? 'UNION ALL '+windowEvents('workflow_events_archive') : ''}
          ORDER BY workflow_run_id, event_order, created_at, source_order`
-      ).all({$since:start,$until:until});
+      ).all({$since:start,$until:end});
       const by = new Map<string, import('@archon/workflows/schemas/workflow-event').WorkflowEventRow[]>();
       for (const row of rows) {
         const events = by.get(row.workflow_run_id) ?? [];

@@ -1,9 +1,101 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
 
 type SqliteDatabase = import('bun:sqlite').Database;
+
+const ENGINE_STATUSES = new Set([
+  'pending',
+  'running',
+  'paused',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+const VALID_STATUSES = new Set([...ENGINE_STATUSES, 'abandoned', 'rejected']);
+export const MUTABLE_RUN_STATUSES = ['unknown', 'pending', 'running', 'paused'] as const;
+const ENGINE_STATUS_BATCH = 500;
+
+const isRec = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const hasOk = (l: Record<string, unknown>, action: string, after = -Infinity): boolean =>
+  Array.isArray(l.intervention_events) &&
+  l.intervention_events.some(e => {
+    if (!isRec(e) || e.action !== action || e.ok !== true) return false;
+    if (after === -Infinity) return true;
+    const at = typeof e.at === 'string' ? Date.parse(e.at) : NaN;
+    return Number.isFinite(at) && at > after;
+  });
+
+const lastAdoptionMs = (l: Record<string, unknown>): number => {
+  if (!Array.isArray(l.adoptions)) return -Infinity;
+  let max = -Infinity;
+  for (const item of l.adoptions) {
+    const at = isRec(item) && typeof item.at === 'string' ? Date.parse(item.at) : NaN;
+    if (Number.isFinite(at) && at > max) max = at;
+  }
+  return max;
+};
+
+/** 仅依据台账对当前 archon_run_id 的明确处置派生终态；未命中时返回 null。 */
+export function deriveLedgerDisposition(ledger: Record<string, unknown>): string | null {
+  const aid = typeof ledger.archon_run_id === 'string' ? ledger.archon_run_id : '';
+  const rejected = ledger.rejected === true || (Boolean(aid) && ledger.rejected === aid);
+  if (
+    ledger.state === 'abandoned' ||
+    ledger.abandoned === true ||
+    (rejected && hasOk(ledger, 'abandon'))
+  )
+    return 'abandoned';
+  if (ledger.state === 'rejected' || rejected) return 'rejected';
+  if (ledger.state === 'cancelled' || ledger.cancelled === true) return 'cancelled';
+  return ledger.state === 'failed' ? 'failed' : null;
+}
+
+/** 统一状态派生优先级：台账明确处置 > 引擎当前 archon_run_id 状态 > 台账取消/历史合法 status > unknown。 */
+export function deriveRunStatus(
+  ledger: Record<string, unknown>,
+  engineStatus?: string | null
+): string {
+  const disposition = deriveLedgerDisposition(ledger);
+  if (disposition) return disposition;
+  if (typeof engineStatus === 'string' && ENGINE_STATUSES.has(engineStatus)) return engineStatus;
+  if (hasOk(ledger, 'cancel', lastAdoptionMs(ledger))) return 'cancelled';
+  return typeof ledger.status === 'string' && VALID_STATUSES.has(ledger.status)
+    ? ledger.status
+    : 'unknown';
+}
+
+/** 分批只读查询 archon.db 中当前 archon_run_id 的状态；库缺失或不可用时返回 null，不抛错。 */
+export function readEngineRunStatuses(
+  ids: readonly string[],
+  archonHome = process.env.ARCHON_HOME
+): Map<string, string> | null {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map();
+  if (process.env.DATABASE_URL || !archonHome) return null;
+  const archive = join(archonHome, 'archon.db');
+  if (!existsSync(archive)) return null;
+  const out = new Map<string, string>();
+  let db: SqliteDatabase | undefined;
+  try {
+    db = new Database(archive, { readonly: true });
+    db.run('PRAGMA busy_timeout = 5000');
+    for (let i = 0; i < unique.length; i += ENGINE_STATUS_BATCH) {
+      const chunk = unique.slice(i, i + ENGINE_STATUS_BATCH);
+      const sql = `SELECT id, status FROM remote_agent_workflow_runs WHERE id IN (${chunk.map(() => '?').join(',')})`;
+      for (const r of db.query<{ id: string; status: string }, string[]>(sql).all(...chunk))
+        if (typeof r.id === 'string' && typeof r.status === 'string') out.set(r.id, r.status);
+    }
+    return out;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
 
 export interface StateRun {
   run_id: string;

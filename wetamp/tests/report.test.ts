@@ -21,12 +21,13 @@ import {
   planOf,
   cancellationStats,
   consolidationMetrics,
+  reviewWhitelistReport,
   reviewWhitelistStats,
 } from '../src/report';
 import type { Job } from '../src/jobs';
 import type { UsageSession } from '../src/usage';
-import { archonRunIds } from '../src/archon';
-import { main, report as cliReport, summarize, type Ledger } from '../src/cli';
+import { archonRunIds, reportRuns } from '../src/archon';
+import { main, report as cliReport, reportSince, summarize, type Ledger } from '../src/cli';
 import { recoveryOutputHashes, summary } from '../src/cli-classify';
 import { gitRepo, tmp } from './helpers';
 import { WETAMP } from '../src/config';
@@ -1846,4 +1847,36 @@ test('callsOf, firstPassOf, measurementOf, summarize and recoveryOutputHashes su
     { event_type: 'node_completed', step_name: 'review-loop-m1.gate-m1', data: { invocation: lp(2), structured_output: { artifact_sha256: sha } } },
     { event_type: 'node_completed', step_name: 'review-loop-m1', data: { structured_output: { artifact_sha256: sha, round: 2 } } },
   ] }))).toMatchObject({ 'diff-m1-r2': dsha, 'gate-m1-r2': sha, 'review-loop-m1': sha });
+});
+
+// prettier-ignore
+test('reportSince, reportRuns, buildReport and reviewWhitelistReport normalize YYYY-MM-DD/YYYYMMDD across space and ISO timestamps', () => {
+  expect(reportSince(['--since', '2026-12-26'])).toBe('2026-12-26T00:00:00.000Z');
+  expect(reportSince(['--since', '20261226'])).toBe('2026-12-26T00:00:00.000Z');
+  expect(reportSince(['--since=2026-12-26'])).toBe('2026-12-26T00:00:00.000Z');
+  for (const argv of [['--since', '2026-02-31'], ['--since', '20261301'], ['--since', ''], ['--since='], ['--since']])
+    expect(() => reportSince(argv)).toThrow();
+  const root = gitRepo(tmp()), keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const, saved = keys.map(k => process.env[k]);
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: root, SA_ARCHON_BIN: '' });
+  writeFileSync(join(root, 'plan.json'), JSON.stringify({ packages: [] }));
+  const mk = (id: string, started_at: string) => ({ run_id: id, archon_run_id: id, repo: root, gen_dir: root, plan: join(root, 'plan.json'), branch: 'task', workflow: 'fixture', console: 'the workspace agent', started_at, transcript: '', log: '', recoveries: [] }) as unknown as Ledger;
+  const db = new Database(join(root, 'archon.db'));
+  db.run('CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, started_at TEXT, completed_at TEXT, metadata TEXT)');
+  db.run('CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, created_at TEXT, event_order INTEGER, data TEXT)');
+  db.run(`INSERT INTO remote_agent_workflow_runs VALUES
+    ('old', 'fixture', 'completed', '2026-12-25 23:59:59', '2026-12-25 23:59:59', '{}'),
+    ('sp', 'fixture', 'completed', '2026-12-26 01:54:04', '2026-12-26 01:55:04', '{}'),
+    ('iso', 'fixture', 'completed', '2026-12-26T02:00:00Z', '2026-12-26T02:01:00Z', '{}')`);
+  db.close();
+  const ls = [mk('old', '2026-12-25 23:59:59'), mk('sp', '2026-12-26 01:54:04'), mk('iso', '2026-12-26T02:00:00Z')];
+  try {
+    expect([...reportRuns('20261226', '2026-12-27').keys()].sort()).toEqual(['iso', 'sp']);
+    expect([...reportRuns('2026-12-26', '20261227').keys()].sort()).toEqual(['iso', 'sp']);
+    for (const since of ['20261226', '2026-12-26'])
+      expect(buildReport(ls, undefined, { humanDecisions: true, since })).toMatchObject({ runs: 2, 'state:completed': 2 });
+    expect(() => reviewWhitelistReport(ls, '2026-02-31')).toThrow();
+    expect(reviewWhitelistReport(ls, '20261226').rules.length).toBeGreaterThan(0);
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+  }
 });

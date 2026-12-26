@@ -2117,11 +2117,14 @@ describe('verbs (archon stub)', () => {
     const started_at = '2026-01-01T00:00:00Z';
     writeFileSync(ledgerPath('sa1'), JSON.stringify({ ...own.ledger, started_at }));
     writeFileSync(ledgerPath('sa2'), JSON.stringify({ ...own.ledger, run_id: 'sa2', controller: other, started_at }));
-    const selected = captured(() => main(['abandon', '--mine', '--status', 'failed,cancelled', '--reason', 'obsolete']));
+    const selected = captured(() => main(['abandon', '--mine', '--status', 'failed,cancelled', '--before', '20260102', '--reason', 'obsolete']));
     expect(selected.out).toContain('"runs": [\n    "sa1"');
     expect(selected.out).not.toContain('"sa2"');
     expect(loadLedger('sa1').rejected).toBe('r');
     expect(loadLedger('sa2').rejected).toBeUndefined();
+    expect(captured(() => main(['abandon', '--mine', '--status', 'failed', '--before', '2026-01-02', '--reason', 'obsolete'])).out).toContain('"type": "already_abandoned"');
+    for (const bad of ['2026-02-31', '20261301', ''])
+      expect(() => main(['abandon', '--mine', '--status', 'failed', '--before', bad, '--reason', 'obsolete'])).toThrow();
     stub([humanWait()]);
     captured(() => main(['decide', 'sa1', 'reject']));
     expect(captured(() => main(['recover', 'sa1'])).out).not.toContain('run was abandoned');
