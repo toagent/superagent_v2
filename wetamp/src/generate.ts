@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { RECOVERY_TIMEOUT_MS } from '../templates/.archon/scripts/env-precheck';
 import { selectPrinciples } from '../templates/.archon/scripts/principles';
 import { REASONS } from './reasons';
@@ -1645,6 +1645,18 @@ const fakeReview = (r: number): string => {
 
 const quote = (s: string): string => "'" + s.replaceAll("'", "'\\''") + "'";
 
+const matchesRiskPath = (entry: string, riskPaths: readonly string[]): boolean => {
+  const path = entry.replace(/(?::\d+-\d+|#[^#/\\]+)$/, '').replace(/^\.\//, '');
+  return riskPaths.some(pattern => {
+    const glob = new Bun.Glob(pattern.toLowerCase());
+    const target = (pattern.includes('/') ? path : basename(path)).toLowerCase();
+    return (
+      glob.match(target) ||
+      (pattern.endsWith('/**') && glob.match(`${target.replace(/\/+$/, '')}/`))
+    );
+  });
+};
+
 /** 单趟替换：计划文本里出现的 `{{x}}` 不会被再次展开。 */
 export function renderBrief(
   p: Pkg,
@@ -1653,12 +1665,21 @@ export function renderBrief(
   {
     test_budget,
     net_lines_budget,
-  }: Pick<Tiers['policy'], 'test_budget' | 'net_lines_budget'> = loadTiers().policy
+    risk_paths = [],
+  }: Pick<Tiers['policy'], 'test_budget' | 'net_lines_budget'> &
+    Partial<Pick<Tiers['policy'], 'risk_paths'>> = loadTiers().policy
 ): string {
   const list = (xs: string[] | undefined): string =>
     xs?.length ? xs.map(x => `- \`${x}\``).join('\n') : '- （无）';
   const coderAccept = p.accept.filter(check => !check.resource);
   const engineAccept = p.accept.filter(check => check.resource);
+  const thorough =
+    p.risk === 'G2' ||
+    p.review === true ||
+    p.scope.write.some(entry => matchesRiskPath(entry, risk_paths));
+  const executionMode = thorough
+    ? '执行模式：Thorough（高危深度核查——须核对真实调用方、生产者、持久化/恢复路径与重入/空值最小反例）'
+    : '执行模式：Pragmatic（务实直达——只改点名逻辑、禁止过度防御、accept 绿灯即刻提交结束）';
   const gen = dirname(dirname(hint));
   const netLines =
     p.max_net_lines === undefined
@@ -1669,7 +1690,7 @@ export function renderBrief(
     id: p.id,
     title: p.title,
     risk: p.risk,
-    size: p.size,
+    size: `${p.size}\n\n${executionMode}`,
     test_cases: String(test_budget[p.size].cases),
     test_lines: String(test_budget[p.size].lines),
     net_lines: netLines,

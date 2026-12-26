@@ -13,6 +13,32 @@ const REPEAT_FAILURE_REASONS = new Set([
   'vacuous_test',
 ]);
 const FAILURE_STATUSES = new Set(['failed', 'cancelled', 'lost']);
+const DIVERGENT_PHRASES = [
+  '全面排查所有',
+  '彻底检查全仓',
+  '排查全仓所有',
+  '补充完备边界测试',
+  '覆盖所有极端情况',
+  '顺手重构',
+] as const;
+const DIVERGENT_NEGATION = /(?:严禁|禁止|不要|不得|不可|切勿|避免|无需|不必|勿|不)[ \t]*$/;
+
+const anchorFilePath = (anchor: string): string =>
+  anchor
+    .trim()
+    .replace(/(?::\d+-\d+|#[^#]*)$/, '')
+    .trim();
+const hasUnnegatedPhrase = (text: string, phrase: string): boolean => {
+  for (let at = text.indexOf(phrase); at !== -1; at = text.indexOf(phrase, at + phrase.length)) {
+    if (!DIVERGENT_NEGATION.test(text.slice(0, at))) return true;
+  }
+  return false;
+};
+const divergentPhrasesIn = (pkg: Plan['packages'][number]): string[] => {
+  if (pkg.risk === 'G2' || pkg.review === true || (pkg.size !== 'S' && pkg.size !== 'M')) return [];
+  const texts = [pkg.goal, pkg.notes].filter((text): text is string => Boolean(text));
+  return DIVERGENT_PHRASES.filter(phrase => texts.some(text => hasUnnegatedPhrase(text, phrase)));
+};
 
 const slash = (path: string): string => path.replaceAll('\\', '/');
 export const covered = (path: string, write: string[]): boolean =>
@@ -216,6 +242,12 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
     }
     for (const path of [...write, ...(pkg.scope.read_hint ?? [])].filter(path => invalidScopePath(path, repo)))
       blocking.push(`${prefix}scope 路径不合法：${path}`);
+    for (const anchor of pkg.anchors ?? [])
+      if (invalidScopePath(anchorFilePath(anchor), repo))
+        blocking.push(`${prefix}invalid anchor path: ${anchor}`);
+    const divergent = divergentPhrasesIn(pkg);
+    if (divergent.length)
+      info.push(`${prefix}检测到发散诱导措辞（${divergent.join('、')}）；常规 S/M 包请用 anchors 精确锚定符号并用 non_goals 锁死边界，避免诱导将军过度探索加戏`);
     if (!pkg.non_goals?.length) missingNonGoals.push(pkg.id);
     if (pkg.max_net_lines === undefined) missingNetLines.push(pkg.id);
     if (write.includes('**/*')) info.push(`${prefix}scope.write 含 **/*，请收窄范围`);

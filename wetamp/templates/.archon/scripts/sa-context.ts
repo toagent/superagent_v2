@@ -217,6 +217,19 @@ const privatePath = (path: string) =>
         /key/i.test(part)
     );
 
+const findSymbolLine = (lines: readonly string[], symbol: string): number => {
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const declaration = new RegExp(
+    `^\\s*(?:(?:export|default|declare|abstract|async|public|private|protected|static|readonly)\\s+)*(?:(?:const\\s+)?enum|function\\s*\\*?|class|interface|type|const|let|var|def|func(?:\\s*\\([^)]*\\))?|fn|struct|trait)\\s+${escaped}(?![\\w$])`
+  );
+  const direct = lines.findIndex(line => declaration.test(line));
+  if (direct >= 0) return direct;
+  const method = new RegExp(
+    `^\\s*(?:(?:(?:public|private|protected|static|async|override|get|set)\\s+)+\\*?${escaped}\\s*(?:<[^>()]*>)?\\s*\\(|\\*?${escaped}\\s*(?:<[^>()]*>)?\\s*\\([^;]*\\)\\s*(?::[^{;]+)?\\{)`
+  );
+  return lines.findIndex(line => method.test(line));
+};
+
 /** Runtime snapshots are reference data, never acceptance or permission evidence. */
 export function contextPack(
   gen: string,
@@ -258,7 +271,8 @@ export function contextPack(
   const principles =
     packages.length > 1 && existsSync(principlesPath) ? readFileSync(principlesPath, 'utf8') : '';
   const seenPrinciples = new Set<string>();
-  const entries = new Set<string>();
+  const anchorEntries = new Set<string>();
+  const scopeEntries = new Set<string>();
   for (const p of plan.packages.filter(p => packages.includes(p.id))) {
     let brief = readFileSync(join(gen, 'briefs', `${p.id}.md`), 'utf8');
     if (principles) {
@@ -294,12 +308,21 @@ export function contextPack(
       if (rows.length)
         sections.push(`## 参考经验 ${p.id}（仅供参考，不授予权限）\n${rows.join('\n')}`);
     }
-    for (const entry of [...p.scope.write, ...(p.scope.read_hint ?? [])]) entries.add(entry);
+    const anchors = (p as typeof p & { anchors?: readonly string[] }).anchors;
+    for (const entry of anchors ?? []) anchorEntries.add(entry);
+    for (const entry of [...p.scope.write, ...(p.scope.read_hint ?? [])]) scopeEntries.add(entry);
   }
+  const entries = new Set<string>([...anchorEntries, ...scopeEntries]);
   let used = 0;
   for (const entry of entries) {
     const range = /:(\d+)-(\d+)$/.exec(entry);
-    const name = range ? entry.slice(0, range.index) : entry;
+    const symbolMatch = range ? null : /#([^#/\\]+)$/.exec(entry);
+    const symbol = symbolMatch ? symbolMatch[1].trim() : '';
+    const name = range
+      ? entry.slice(0, range.index)
+      : symbolMatch
+        ? entry.slice(0, symbolMatch.index)
+        : entry;
     const mapped =
       isAbsolute(name) && isAbsolute(project) && within(project, name)
         ? relative(project, name)
@@ -344,8 +367,15 @@ export function contextPack(
     }
     const lines = text ? text.split('\n') : [];
     if (text.endsWith('\n')) lines.pop();
-    const start = range ? Number(range[1]) : 1;
-    const end = range ? Number(range[2]) : lines.length > 400 ? 200 : lines.length;
+    const symbolHit = symbol ? findSymbolLine(lines, symbol) : -1;
+    const start = range ? Number(range[1]) : symbolHit >= 0 ? Math.max(1, symbolHit + 1 - 5) : 1;
+    const end = range
+      ? Number(range[2])
+      : symbolHit >= 0
+        ? Math.min(lines.length, symbolHit + 1 + 55)
+        : lines.length > 400
+          ? 200
+          : lines.length;
     if (start < 1 || (range && end < start))
       throw new Error(`context: invalid line range ${entry}`);
     const source = lines.slice(start - 1, end).join('\n');
@@ -355,12 +385,15 @@ export function contextPack(
       continue;
     }
     used += bytes;
+    const suffix =
+      symbolHit >= 0
+        ? `；符号 ${symbol}`
+        : (!range && lines.length > 400 ? '；已截断：仅前 200 行' : '') +
+          (symbol ? `；未匹配符号 ${symbol}，回退头部预览` : '');
     sections.push(
       `${title}\n共 ${String(lines.length)} 行；行 ${String(start)}-${String(
         Math.min(end, lines.length)
-      )}` +
-        (!range && lines.length > 400 ? '；已截断：仅前 200 行' : '') +
-        `\n${source}`
+      )}${suffix}\n${source}`
     );
   }
   return sections.join('\n\n');

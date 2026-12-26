@@ -247,3 +247,67 @@ test('duration overruns only block for failed runs; completed runs stay informat
     expect(planPrecheck(subject, root).blocking.join('\n')).toMatch(/duration_overrun 3 次.*failed-/);
   } finally { if (saved === undefined) delete process.env.SUPERAGENT_HOME; else process.env.SUPERAGENT_HOME = saved; }
 });
+
+test('anchors allow safe file, range, and symbol paths while blocking unsafe paths', () => {
+  const root = fixture();
+  const valid = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  valid.packages[0].anchors = ['wetamp/src/foo.ts', 'file.ts:10-25', 'file.ts#myFn'];
+  expect(planPrecheck(valid, root).blocking).toEqual([]);
+
+  const unsafe = [
+    '/etc/passwd:1-10',
+    '../outside.ts#fn',
+    '_private/keys.ts#secret',
+    '.git/config:1-2',
+    'Library/CloudStorage/iCloudDrive/doc.ts#h1',
+    ':10-25',
+    '#myFn',
+    '   ',
+  ];
+  const blocked = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  blocked.packages[0].anchors = unsafe;
+  expect(planPrecheck(blocked, root).blocking).toEqual(
+    unsafe.map(anchor => `[core] invalid anchor path: ${anchor}`)
+  );
+});
+
+test('divergent phrasing emits info for regular S/M packages without blocking or flagging G2/review/L', () => {
+  const root = fixture();
+  const hitGoal = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  hitGoal.packages[0].goal = '修改 precheck 并全面排查所有调用方';
+  const resGoal = planPrecheck(hitGoal, root);
+  expect(resGoal.blocking).toEqual([]);
+  expect(resGoal.info).toContain(
+    '[core] 检测到发散诱导措辞（全面排查所有）；常规 S/M 包请用 anchors 精确锚定符号并用 non_goals 锁死边界，避免诱导将军过度探索加戏'
+  );
+
+  const hitNotes = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  hitNotes.packages[0].risk = 'G1';
+  hitNotes.packages[0].size = 'M';
+  hitNotes.packages[0].notes = '实现后顺手重构并补充完备边界测试';
+  const resNotes = planPrecheck(hitNotes, root);
+  expect(resNotes.blocking).toEqual([]);
+  expect(resNotes.info.join('\n')).toContain('检测到发散诱导措辞（补充完备边界测试、顺手重构）');
+
+  const negated = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  negated.packages[0].notes = '严禁顺手重构，避免全面排查所有文件';
+  expect(planPrecheck(negated, root).info.join('\n')).not.toContain('检测到发散诱导措辞');
+
+  for (const patch of [
+    (pkg: Plan['packages'][number]) => {
+      pkg.risk = 'G2';
+    },
+    (pkg: Plan['packages'][number]) => {
+      pkg.review = true;
+    },
+    (pkg: Plan['packages'][number]) => {
+      pkg.size = 'L';
+    },
+  ]) {
+    const exempt = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+    exempt.packages[0].goal = '彻底检查全仓并覆盖所有极端情况';
+    patch(exempt.packages[0]);
+    const res = planPrecheck(exempt, root);
+    expect(res.info.join('\n')).not.toContain('检测到发散诱导措辞');
+  }
+});
