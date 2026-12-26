@@ -8,6 +8,9 @@
 - 多包、依赖或不同门禁：先写 plan，再运行 `superagent run <plan.json>`。
 - plan 外的一次性调研或评审：`superagent job exec --role general --title <title> -- <cmd>`。
 
+已知目标文件或不超过四项常规修复无需派单前置 `job exec` 侦察。单树微修直接使用
+`superagent quick`，多模块需求使用 `plan draft` 与 `superagent run`，由引擎自动合包或并行分片。
+
 `quick` 仍会生成并冻结 plan，后续生命周期与 `run` 相同。不要用 `job exec` 代替有
 交付验收的工作包。
 

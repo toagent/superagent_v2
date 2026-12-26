@@ -206,6 +206,7 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
   const missingNonGoals: string[] = [], missingNetLines: string[] = [];
   for (const pkg of plan.packages) {
     const write = pkg.scope.write, commands = pkg.accept.map(check => check.cmd);
+    const readHint = pkg.scope.read_hint ?? [];
     const prefix = `[${pkg.id}] `;
     if (!commands[0]?.trim()) blocking.push(`${prefix}accept[0] 缺少命令`);
     else {
@@ -240,19 +241,28 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
       if (missing.length) {
         const message = `${prefix}${source} 的直接单元测试调用方：${missing.join(', ')}；加入 scope.write，或写入 scope.read_hint 说明无需修改`;
         info.push(callers.length > 15 ? `${message}（枢纽模块，共 ${String(callers.length)} 个测试，仅提示）` : message);
-        for (const test of missing) reportedTests.add(test);
+        for (const test of missing) {
+          pkg.scope.read_hint ??= readHint;
+          if (!readHint.includes(test)) readHint.push(test);
+          reportedTests.add(test);
+        }
       }
       for (const test of sameNameTests(source)) {
-        if (tree.has(test) && !covered(test, write) && !covered(test, pkg.scope.read_hint ?? []) && !reportedTests.has(test))
+        if (tree.has(test) && !covered(test, write) && !covered(test, readHint) && !reportedTests.has(test)) {
           info.push(`${prefix}${source} 对应测试文件 ${test} 未加入 scope.write`);
+          pkg.scope.read_hint ??= readHint;
+          readHint.push(test);
+        }
       }
     }
     for (const generator of generators) {
       const touched = generator.inputs.some(input => covered(input, write) ||
         (input.endsWith('/') && write.some(path => path.startsWith(input))));
       const missing = generator.outputs.filter(output => !covered(output, write));
-      if (touched && missing.length)
-        blocking.push(`${prefix}${generator.script} 输入在 scope，缺产出：${missing.join(', ')}；把产出加入 scope.write`);
+      if (touched && missing.length) {
+        for (const output of missing) if (!write.includes(output)) write.push(output);
+        info.push(`${prefix}${generator.script} 输入在 scope，已自动补齐生成产出：${missing.join(', ')}`);
+      }
     }
   }
   if (missingNonGoals.length) info.push(`建议补齐 non_goals：${missingNonGoals.join(', ')}`);
