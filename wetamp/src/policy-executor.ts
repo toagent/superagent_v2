@@ -9,6 +9,7 @@ import {
   type MessageChunk,
   type ResultChunk,
   type SendQueryOptions,
+  mergeTokenUsage,
 } from '@archon/provider-contract';
 import {
   getRegistration,
@@ -106,6 +107,158 @@ export async function* executePolicy(
 }
 
 type RunRow = Omit<Parameters<typeof readAuthorEvidence>[0], 'events'> & { output_root: string };
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value as Record<string, unknown>)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+}
+
+function validAgainstSchema(value: unknown, schema: Record<string, unknown>): boolean {
+  const compile = { failed: false };
+  const result = validateStructuredOutput(value, schema, () => {
+    compile.failed = true;
+  });
+  return !Object.is(value, undefined) && !compile.failed && result.valid;
+}
+
+function structuredCandidates(text: string, schema: Record<string, unknown>): unknown[] {
+  const snippets = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map(match => match[1]);
+  for (let start = 0; start < text.length; start++) {
+    if (text[start] !== '{') continue;
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const char = text[i];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') quoted = true;
+      else if (char === '{') depth++;
+      else if (char === '}' && --depth === 0) {
+        snippets.push(text.slice(start, i + 1));
+        break;
+      }
+    }
+  }
+  const unique = new Map<string, unknown>();
+  for (const snippet of snippets) {
+    try {
+      const value: unknown = JSON.parse(snippet);
+      if (validAgainstSchema(value, schema)) unique.set(stableJson(value), value);
+    } catch {
+      // Text outside a valid JSON object is intentionally ignored.
+    }
+  }
+  return [...unique.values()];
+}
+
+function withCodingOutputRepair(
+  send: IAgentProvider['sendQuery'],
+  candidateProvider: Alias['provider'] | 'gemini',
+  assistantConfig?: SendQueryOptions['assistantConfig']
+): IAgentProvider['sendQuery'] {
+  return async function* (prompt, cwd, resume, opts) {
+    const contract = opts?.nodeConfig?.nodeId ? executionContract(opts.nodeConfig.nodeId) : '';
+    if (!/^(?:code|repair|fix)-/.test(contract) || opts?.outputFormat?.type !== 'json_schema') {
+      yield* send(prompt, cwd, resume, opts);
+      return;
+    }
+    let result: ResultChunk | undefined;
+    let lastCodexMessage = '';
+    let sawCodexFinalNotJson = false;
+    for await (const chunk of send(prompt, cwd, resume, opts)) {
+      if (chunk.type === 'agent_message_chunk' && candidateProvider === 'codex')
+        lastCodexMessage = chunk.text;
+      if (
+        candidateProvider === 'codex' &&
+        (chunk.type === 'tool_call' ||
+          chunk.type === 'tool_call_update' ||
+          (chunk.type === 'warning' &&
+            (chunk.code === 'codex.stall_interrupt' ||
+              chunk.code === 'codex.structured_output_runaway')))
+      )
+        lastCodexMessage = '';
+      if (chunk.type === 'warning' && chunk.code === 'codex.structured_output_not_json')
+        sawCodexFinalNotJson = true;
+      if (chunk.type === 'result') result = chunk;
+      else if (chunk.type !== 'settled') yield chunk;
+      if (chunk.type === 'settled') {
+        if (!result) {
+          yield chunk;
+          continue;
+        }
+        const schema = opts.outputFormat.schema;
+        const finalText =
+          candidateProvider === 'codex'
+            ? (result.text ??
+              (sawCodexFinalNotJson || result.structuredOutput !== undefined
+                ? lastCodexMessage
+                : ''))
+            : (result.text ?? '');
+        if (
+          result.isError ||
+          result.failure ||
+          validAgainstSchema(result.structuredOutput, schema)
+        ) {
+          yield result;
+          yield chunk;
+          continue;
+        }
+        const valid = structuredCandidates(finalText, schema);
+        if (valid.length === 1) {
+          yield { ...result, structuredOutput: valid[0] };
+          yield chunk;
+          continue;
+        }
+        if (valid.length > 1 || candidateProvider !== 'claude' || !finalText.trim()) {
+          yield result;
+          yield chunk;
+          continue;
+        }
+        try {
+          const repaired = await settledRoleResult(
+            send(
+              `Extract the single JSON object matching the schema from this conclusion. If there is no single clear conclusion, output {}.\n\n${finalText.slice(0, 8192)}`,
+              cwd,
+              undefined,
+              {
+                purpose: 'title-generation',
+                model: opts.model,
+                execContext: opts.execContext,
+                abortSignal: AbortSignal.any([
+                  AbortSignal.timeout(60_000),
+                  ...(opts.abortSignal ? [opts.abortSignal] : []),
+                ]),
+                nativeTools: undefined,
+                assistantConfig: opts.assistantConfig ?? assistantConfig,
+                outputFormat: opts.outputFormat,
+                nodeConfig: { allowed_tools: [], effort: 'low' },
+              }
+            )
+          );
+          if (repaired && validAgainstSchema(repaired.structuredOutput, schema)) {
+            const tokens =
+              result.tokens && repaired.tokens
+                ? mergeTokenUsage([result.tokens, repaired.tokens])
+                : (repaired.tokens ?? result.tokens);
+            yield { ...result, structuredOutput: repaired.structuredOutput, tokens };
+          } else yield result;
+        } catch {
+          yield result;
+        }
+        yield chunk;
+      }
+    }
+  };
+}
 /** Match the current engine owner exactly; never infer ownership from age or newest run. */
 function runtimeExecution(
   path: string,
@@ -333,7 +486,8 @@ function runtimeExecution(
   const nativeSend: typeof sendQueryFor = candidate => {
     if (gemini) return validatedReview((...args) => sendQueryFor(candidate)(...args));
     const send = sendQueryFor(candidate);
-    return candidate.provider === 'agy' ? agyContext(send) : send;
+    const contextual = candidate.provider === 'agy' ? agyContext(send) : send;
+    return withCodingOutputRepair(contextual, candidate.provider, options.assistantConfig);
   };
   // prettier-ignore
   const review = gemini ? {
@@ -364,8 +518,8 @@ function runtimeExecution(
       gemini && candidates[0]
         ? nativeSend(candidates[0])
         : provider === 'agy'
-          ? agyContext(sendQuery)
-          : sendQuery,
+          ? withCodingOutputRepair(agyContext(sendQuery), provider, options.assistantConfig)
+          : withCodingOutputRepair(sendQuery, provider, options.assistantConfig),
     sendQueryFor: nativeSend,
     gemini: review,
     ...(live.distribution ||
