@@ -509,6 +509,35 @@ const shellCall = (root: string, client: string, sid: string, command: string, c
     ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: command } } }
     : { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: client === 'claude' ? 'Bash' : codexTool, tool_input: { command } };
 
+test('worker turn budget: only wrap-up shells get twelve extra calls, delivery stays open', () => {
+  const { root, call } = budgetFixture({ warn: 1, max: 1 });
+  const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'landing' };
+  const shell = (command: string) => call('codex', shellCall(root, 'codex', 'land', command), env);
+  const deliver = (tool_name: string) =>
+    call(
+      'codex',
+      { hook_event_name: 'PreToolUse', session_id: 'land', cwd: root, tool_name, tool_input: {} },
+      env
+    );
+  expect(shell('echo ok')?.systemMessage).toContain('1/1');
+  expect(deliver('StructuredOutput')).toBeNull();
+  for (const cmd of [
+    'bun test',
+    'git status; echo no',
+    'git diff | cat',
+    'git status &',
+    'git add $(pwd)',
+  ])
+    expect(deniedReason('codex', shell(cmd))).toContain('budget_exhausted');
+  expect(shell('cd wetamp; git add guard.cjs; git commit -m "wrap"')?.systemMessage).toContain(
+    '2/13'
+  );
+  expect(shell("INPUTS_KIND=warmAccept bun '/tmp/sa-check.ts'")?.systemMessage).toContain('3/13');
+  for (let i = 4; i <= 13; i++) expect(shell('git status')?.systemMessage).toContain(`${i}/13`);
+  expect(deniedReason('codex', shell('git status'))).toContain('budget_exhausted');
+  expect(deliver('structured_output')).toBeNull();
+});
+
 // prettier-ignore
 test('worker turn budget: by_size S/M/L tiers, SA_PKG_THOROUGH=1 fallback, and unset SUPERAGENT_HOME', () => {
   const { root, call } = budgetFixture({

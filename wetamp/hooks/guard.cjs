@@ -335,7 +335,7 @@ const STUCK_CMD_MSG =
   'G-S 检测到连续重复执行相同命令打转无新进展。禁止原样盲试：请立即换最小定位手段、回退死胡同改动，或将非阻断边缘项记入 deviations 直接收口提交。';
 function workerTurnBudget(env = process.env) {
   const cfg = policy.worker_turn_budget;
-  if (cfg === undefined) return { warn: 60, max: 85 };
+  if (cfg === undefined) return { warn: 85, max: 120 };
   if (!cfg || typeof cfg !== 'object') return null;
   const size = env.SA_PKG_THOROUGH !== '1' && typeof env.SA_PKG_SIZE === 'string'
     ? env.SA_PKG_SIZE.trim().toUpperCase()
@@ -345,8 +345,8 @@ function workerTurnBudget(env = process.env) {
     cfg.by_size[size] && typeof cfg.by_size[size] === 'object'
       ? cfg.by_size[size]
       : cfg;
-  const warn = tier.warn === undefined ? (cfg.warn === undefined ? 60 : cfg.warn) : tier.warn;
-  const max = tier.max === undefined ? (cfg.max === undefined ? 85 : cfg.max) : tier.max;
+  const warn = tier.warn === undefined ? (cfg.warn === undefined ? 85 : cfg.warn) : tier.warn;
+  const max = tier.max === undefined ? (cfg.max === undefined ? 120 : cfg.max) : tier.max;
   if (
     typeof warn !== 'number' || !Number.isFinite(warn) || warn <= 0 ||
     typeof max !== 'number' || !Number.isFinite(max) || max <= 0
@@ -381,7 +381,7 @@ function workerAction(payload, client, env) {
         ? input.CommandLine
         : undefined
       : shellText(name, input);
-  if (shell !== undefined) return { kind: 'shell', action: normalizeShellAction(shell) };
+  if (shell !== undefined) return { kind: 'shell', action: normalizeShellAction(shell), shell };
   let target = null;
   try {
     if (client === 'agy' && (AGY_WRITES.has(name) || AGY_EDITS.has(name))) {
@@ -429,6 +429,17 @@ function detectStuck(recent, edit, isEdit) {
     };
   return null;
 }
+function isWrapUpShell(act) {
+  if (act.kind !== 'shell' || /[\\\r\n]/.test(act.shell.trim())) return false;
+  const command = act.action.replace(/^cmd:/, '');
+  if (/[|`&<>]|\$\(/.test(command)) return false;
+  const clauses = command.split(';').map(part => part.trim()).filter(Boolean);
+  return clauses.length > 0 && clauses.every(part =>
+    /^cd \S+$/.test(part) ||
+    /^git (status|diff|add|commit|rev-parse|log)( |$)/.test(part) ||
+    (/^(?:\w+=\S+ )*(?:\S+\/)?bun /.test(part) && /(?:^|[ /'"])sa-check\.ts['"]?(?: |$)/.test(part) && /warmAccept|warm-accept/.test(part))
+  );
+}
 function workerTurnGate(payload, client, env = process.env) {
   try {
     if (!derivedBy(payload, client, env) || sessionRole(payload, client, env) !== 'general')
@@ -458,7 +469,7 @@ function workerTurnGate(payload, client, env = process.env) {
     }
     if (event !== 'PreToolUse') return null;
     const toolName = String(payload.tool_name || payload.toolCall?.name || '');
-    if (client === 'agy' && toolName === 'finish') return null;
+    if (['StructuredOutput', 'structured_output'].includes(toolName) || (client === 'agy' && toolName === 'finish')) return null;
     const budget = workerTurnBudget(env);
     if (!budget) return null;
     const act = workerAction(payload, client, env);
@@ -467,7 +478,12 @@ function workerTurnGate(payload, client, env = process.env) {
       if (!Number.isSafeInteger(calls) || calls < 0) return null;
       const count = calls + 1;
       if (count > budget.max) {
-        const msg = `G-W 当前节点工具调用已达上限（${budget.max} 次），禁止继续调用工具。请勿重试任何工具，立即基于当前已完成的代码修改输出最终结构化 JSON 结果（若已完成填 status:"done"，未完成填 status:"partial"、error_class:"budget_exhausted" 并如实记录 changed_files 与 notes），保留工作树交由引擎验收或热续接。`;
+        const limit = budget.max + 12;
+        if (count <= limit && isWrapUpShell(act)) {
+          state.worker_tool_calls = count;
+          return client === 'agy' ? null : { systemMessage: `G-W 收口宽限期（${count}/${limit}），请完成提交和 warmAccept 后立即交回。` };
+        }
+        const msg = `G-W budget_exhausted 已达上限（${budget.max} 次）。${count <= limit ? '仅可在第 ' + limit + ' 次以内执行 git status/add/commit 与 warmAccept。' : '收口宽限期已结束。'}请立即用 StructuredOutput/finish 交回，未完成填 status:"partial"、error_class:"budget_exhausted"。`;
         return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
       }
       const recent = Array.isArray(state.recent_actions) ? state.recent_actions : [];
