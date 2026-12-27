@@ -497,11 +497,15 @@ test('codegraph context points to the remote index without probing local files',
   };
   expect(roleContext(input).codegraph).toEqual({
     projectPath: repo,
-    repo,
+    repo: null,
     index_sha: base,
     base_sha: base,
     provider: 'cgm-code',
-    status: 'remote',
+    status: 'local_only',
+    remote_branch: null,
+    unpushed_files: [],
+    unpushed_files_total: 0,
+    related_repos: [],
   });
   expect(existsSync(join(worker, '.codegraph'))).toBe(false);
 });

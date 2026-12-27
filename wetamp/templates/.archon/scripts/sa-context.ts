@@ -41,6 +41,147 @@ export function freezeContext(dir: string, value: unknown): string {
 const read = (path: string): unknown =>
   existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as unknown) : 'unknown';
 
+const gitOutput = (cwd: string, ...args: string[]): string => {
+  const result = Bun.spawnSync(['git', '-C', cwd, ...args], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  return result.exitCode === 0 ? result.stdout.toString() : '';
+};
+
+const remoteSlug = (value: string): string | null => {
+  const url = value.trim();
+  let path = '';
+  try {
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(url)) path = new URL(url).pathname;
+    else {
+      const match = /^[^@\s]+@[^:\s]+:(.+)$/.exec(url);
+      if (match) path = `/${match[1]}`;
+    }
+  } catch {
+    return null;
+  }
+  const parts = path
+    .replace(/\.git\/?$/, '')
+    .split('/')
+    .filter(Boolean);
+  const namespace = parts.at(-2),
+    repo = parts.at(-1);
+  return namespace && repo ? `${namespace}/${repo}` : null;
+};
+
+const pathList = (value: string): string[] => value.split('\0').filter(Boolean);
+const statusPathList = (value: string): string[] =>
+  value
+    .split('\0')
+    .filter(Boolean)
+    .map(item => (item.length > 3 ? item.slice(3) : item));
+
+const remoteBranchInfo = (
+  cwd: string,
+  base: string
+): { branch: string | null; files: string[] } => {
+  const refs = gitOutput(cwd, 'for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin')
+    .trim()
+    .split('\n')
+    .filter(ref => ref.startsWith('origin/') && ref !== 'origin/HEAD')
+    .map(ref => ref.slice('origin/'.length));
+  if (!refs.length)
+    return {
+      branch: null,
+      files: statusPathList(gitOutput(cwd, 'status', '--porcelain=v1', '-z')),
+    };
+  const upstream = gitOutput(
+    cwd,
+    'rev-parse',
+    '--abbrev-ref',
+    '--symbolic-full-name',
+    '@{upstream}'
+  ).trim();
+  let branch = upstream.startsWith('origin/') ? upstream.slice('origin/'.length) : '';
+  if (!refs.includes(branch)) {
+    branch =
+      refs
+        .map(candidate => {
+          const merge = gitOutput(cwd, 'merge-base', `origin/${candidate}`, base).trim();
+          const distance = merge
+            ? Number(gitOutput(cwd, 'rev-list', '--count', `${merge}..${base}`).trim())
+            : Number.MAX_SAFE_INTEGER;
+          return { candidate, distance };
+        })
+        .sort((a, b) => a.distance - b.distance || a.candidate.localeCompare(b.candidate))[0]
+        ?.candidate ?? '';
+  }
+  const committed = branch
+    ? pathList(gitOutput(cwd, 'diff', '--name-only', '-z', `origin/${branch}...HEAD`))
+    : [];
+  return {
+    branch: branch.length ? branch : null,
+    files: [...committed, ...statusPathList(gitOutput(cwd, 'status', '--porcelain=v1', '-z'))],
+  };
+};
+
+export interface CodegraphContext {
+  projectPath: string;
+  repo: string | null;
+  index_sha: string;
+  base_sha: string;
+  provider: 'cgm-code';
+  status: 'remote' | 'local_only';
+  remote_branch?: string | null;
+  unpushed_files?: string[];
+  unpushed_files_total?: number;
+  related_repos?: string[];
+}
+
+export function prefetchCodegraphBlastRadius(
+  codegraph: Pick<CodegraphContext, 'status' | 'repo' | 'remote_branch'>,
+  diff: string | undefined
+): string | undefined {
+  if (
+    codegraph.status !== 'remote' ||
+    !codegraph.repo ||
+    process.env.SA_MCP_CODE_BIN === 'off' ||
+    !diff
+  )
+    return undefined;
+  const words = new Set<string>();
+  for (const match of diff.matchAll(
+    /(?:^|\s)(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|let|var)\s+([A-Za-z_$][\w$]*)/gm
+  ))
+    words.add(match[1]);
+  for (const match of diff.matchAll(/^@@[^@]*@@\s*(.*)$/gm))
+    for (const word of match[1].matchAll(/[A-Za-z_$][\w$]*/g)) words.add(word[0]);
+  const symbols = [...words].slice(0, 5);
+  if (symbols.length < 2) return undefined;
+  const binary = process.env.SA_MCP_CODE_BIN ?? 'mcp-code';
+  const repo = codegraph.repo;
+  const run = () =>
+    Bun.spawnSync(
+      [
+        binary,
+        'search',
+        symbols.join(' '),
+        '--repo',
+        repo,
+        ...(codegraph.remote_branch ? ['--branch', codegraph.remote_branch] : []),
+      ],
+      { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 }
+    );
+  try {
+    let result = run();
+    let output = result.stdout.toString() || result.stderr.toString();
+    if (/索引正在创建中|index(?: is)? being created/i.test(output)) {
+      Bun.sleepSync(10_000);
+      result = run();
+      output = result.stdout.toString() || result.stderr.toString();
+    }
+    return result.exitCode === 0 && output.trim() ? output.trim().slice(0, 6000) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function roleContext(input: {
   gen: string;
   artifacts: string;
@@ -55,6 +196,7 @@ export function roleContext(input: {
   patch?: string;
   delta?: string;
   environment: string;
+  codegraphBlastRadius?: string;
 }) {
   const { gen, artifacts, node } = input;
   const plan = read(join(gen, 'plan.json')) as Plan | 'unknown';
@@ -95,24 +237,30 @@ export function roleContext(input: {
         scope: execution.scope,
       })
     : { evidence: { injected: [], unavailable: [] }, guidance: [] };
-  const git = (...args: string[]) => {
-    const p = Bun.spawnSync(['git', '-C', input.cwd, ...args], { stdout: 'pipe', stderr: 'pipe' });
-    return p.exitCode === 0 ? p.stdout.toString().trim() : 'unknown';
-  };
-  const projectPath = git('worktree', 'list', '--porcelain')
-    .split('\n')[0]
-    .replace(/^worktree /, '');
-  const head = Bun.spawnSync(['git', '-C', projectPath, 'rev-parse', 'HEAD'], {
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const codegraph = {
+  const worktrees = gitOutput(input.cwd, 'worktree', 'list', '--porcelain').trim();
+  const projectPath = worktrees.split('\n')[0].replace(/^worktree /, '') || input.cwd;
+  const indexedHead = gitOutput(projectPath, 'rev-parse', 'HEAD').trim();
+  const origin = gitOutput(projectPath, 'remote', 'get-url', 'origin').trim();
+  const repo = remoteSlug(origin);
+  const branchInfo = remoteBranchInfo(projectPath, input.base);
+  const unpushedFiles = [...new Set(branchInfo.files)].sort();
+  const relatedRepos = [
+    ...(plan.related_repos ?? []),
+    ...packages.flatMap(p => p.related_repos ?? []),
+  ]
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .slice(0, 12);
+  const codegraph: CodegraphContext = {
     projectPath,
-    repo: projectPath,
-    index_sha: head.exitCode === 0 ? head.stdout.toString().trim() : 'unknown',
+    repo,
+    index_sha: indexedHead || 'unknown',
     base_sha: input.base,
     provider: 'cgm-code',
-    status: 'remote',
+    status: repo ? 'remote' : 'local_only',
+    remote_branch: repo ? branchInfo.branch : null,
+    unpushed_files: unpushedFiles.slice(0, 50),
+    unpushed_files_total: unpushedFiles.length,
+    related_repos: relatedRepos,
   };
   const context = {
     version: 1,
@@ -131,6 +279,7 @@ export function roleContext(input: {
     capabilities: capability.evidence,
     ...(capability.guidance.length ? { capability_guidance: capability.guidance.join('\n') } : {}),
     acceptance: input.acceptance ?? 'unknown',
+    ...(input.codegraphBlastRadius ? { codegraph_blast_radius: input.codegraphBlastRadius } : {}),
     diff: incremental ? input.delta : input.patch,
     full_diff: input.patch,
     carry_over: carry,
@@ -188,6 +337,7 @@ export function roleContext(input: {
           )
         : undefined,
     metrics: { ref_materializations: 0, model_calls: 0, elapsed_ms: 'unknown' },
+    related_repos: codegraph.related_repos ?? [],
   };
   return context;
 }
@@ -260,6 +410,7 @@ export function contextPack(
           node: context.node,
           cwd: context.cwd,
           codegraph: context.codegraph,
+          related_repos: context.codegraph.related_repos,
           refs: context.refs,
           scope: context.execution.scope,
           environment: context.environment,

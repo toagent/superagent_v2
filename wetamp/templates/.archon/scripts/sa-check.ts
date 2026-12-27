@@ -1,7 +1,7 @@
 // superagent 确定性节点（bun）：INPUTS_KIND 选择环境/验收/交付判定/合入命令；永不 push。
 import reasons from './reasons.json';
 import { checkoutFingerprint } from './checkout-integrity';
-import { freezeContext, roleContext } from './sa-context';
+import { freezeContext, prefetchCodegraphBlastRadius, roleContext } from './sa-context';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   appendFileSync,
@@ -1945,7 +1945,7 @@ function finish(
           ? `repair-${env('PKGS')}`
           : '');
     if (node) {
-      const contextValue = roleContext({
+      const baseContextValue = roleContext({
         gen,
         artifacts,
         node,
@@ -1960,6 +1960,13 @@ function finish(
         delta: out.delta ?? '',
         environment: environmentIdentity(projectEnvironment(process.env)),
       });
+      const blastRadius =
+        baseContextValue.execution.role === 'review'
+          ? prefetchCodegraphBlastRadius(baseContextValue.codegraph, baseContextValue.diff)
+          : undefined;
+      const contextValue = blastRadius
+        ? { ...baseContextValue, codegraph_blast_radius: blastRadius }
+        : baseContextValue;
       const contextLedgerInput = env('CONTEXT_LEDGER') || env('CONTEXT_LEDGER_FALLBACK');
       const contextLedger = artifactJsonPath(contextLedgerInput);
       if (contextLedgerInput && !contextLedger)

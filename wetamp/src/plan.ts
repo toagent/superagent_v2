@@ -211,6 +211,11 @@ const dedupChecks = (groups: Check[][]): { checks: Check[]; indexMaps: number[][
   return { checks, indexMaps };
 };
 
+const relatedRepos = (plan: Plan, packages: readonly Pkg[] = plan.packages): string[] =>
+  [
+    ...new Set([...(plan.related_repos ?? []), ...packages.flatMap(p => p.related_repos ?? [])]),
+  ].slice(0, 12);
+
 /** 同里程碑内满足条件的 <=L 小包内联合并为 1 包；不满足条件或单包里程碑保持原样。 */
 export function coalescePlanPackages(
   plan: Plan,
@@ -233,7 +238,9 @@ export function coalescePlanPackages(
     for (const p of group) idMap.set(p.id, merge ? group[0].id : p.id);
     return { group, merge, totalBudget };
   });
-  if (decisions.every(d => !d.merge)) return plan;
+  const allRelatedRepos = relatedRepos(plan);
+  if (decisions.every(d => !d.merge))
+    return allRelatedRepos.length ? { ...plan, related_repos: allRelatedRepos } : plan;
   const packages: Pkg[] = [];
   for (const { group, merge, totalBudget } of decisions) {
     if (!merge) {
@@ -305,6 +312,7 @@ export function coalescePlanPackages(
         }
       : undefined;
     const milestone = group.find(p => p.milestone !== undefined)?.milestone;
+    const packageRelatedRepos = relatedRepos(plan, group);
     packages.push({
       id: first.id,
       title: group.map(p => p.title).join(' + '),
@@ -332,9 +340,14 @@ export function coalescePlanPackages(
       ...(reviewReasons.length ? { review_reason: reviewReasons.join('；') } : {}),
       ...(notes ? { notes } : {}),
       ...(mergedCaps ? { caps: mergedCaps } : {}),
+      ...(packageRelatedRepos.length ? { related_repos: packageRelatedRepos } : {}),
     });
   }
-  return { ...plan, packages };
+  return {
+    ...plan,
+    packages,
+    ...(allRelatedRepos.length ? { related_repos: allRelatedRepos } : {}),
+  };
 }
 
 const globPrefix = (glob: string): string => glob.split(/[*?{[]/, 1)[0];
@@ -410,8 +423,21 @@ export function shardPlanComponents(
     if (list) list.push(ordered[i]);
     else components.set(root, [ordered[i]]);
   }
-  if (components.size <= 1) return [plan];
-  return [...components.values()].map(packages => ({ ...coalesced, packages }));
+  if (components.size <= 1) {
+    const allRelatedRepos = relatedRepos(plan);
+    return [allRelatedRepos.length ? { ...coalesced, related_repos: allRelatedRepos } : coalesced];
+  }
+  return [...components.values()].map(packages => {
+    const shardRelatedRepos = relatedRepos(
+      { ...coalesced, related_repos: plan.related_repos },
+      packages
+    );
+    return {
+      ...coalesced,
+      packages,
+      ...(shardRelatedRepos.length ? { related_repos: shardRelatedRepos } : {}),
+    };
+  });
 }
 
 /** 里程碑按依赖排序；里程碑内包按拓扑排序，同一 run 内串行执行。 */

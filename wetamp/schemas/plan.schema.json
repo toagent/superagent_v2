@@ -9,6 +9,16 @@
       "type": "string",
       "minLength": 1
     },
+    "related_repos": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "pattern": "^[^/\\s]+/[^/\\s]+$"
+      },
+      "description": "Related repositories for cross-repository contract checks"
+    },
     "delivery_checkout": {
       "type": "string",
       "minLength": 1,
@@ -157,6 +167,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "related_repos": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "pattern": "^[^/\\s]+/[^/\\s]+$"
+            },
+            "description": "Related repositories for cross-repository contract checks"
           },
           "requirements": { "$ref": "#/$defs/requirements" },
           "accept": {

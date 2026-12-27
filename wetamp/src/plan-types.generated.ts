@@ -52,6 +52,12 @@ export interface Plan {
   request_ref?: string;
   repo: string;
   /**
+   * Related repositories for cross-repository contract checks
+   *
+   * @maxItems 12
+   */
+  related_repos?: string[];
+  /**
    * Absolute path to a checkout of the same repository. Defaults to the primary worktree.
    */
   delivery_checkout?: string;
@@ -116,6 +122,12 @@ export interface Plan {
       }[];
     };
     deps?: string[];
+    /**
+     * Related repositories for cross-repository contract checks
+     *
+     * @maxItems 12
+     */
+    related_repos?: string[];
     requirements?: Requirements;
     /**
      * @minItems 1

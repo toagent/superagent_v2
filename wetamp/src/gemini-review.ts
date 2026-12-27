@@ -12,7 +12,11 @@ import {
   roleFile,
   roleText,
 } from './gemini-role';
-import type { RoleContext } from '../templates/.archon/scripts/sa-context';
+import {
+  type CodegraphContext,
+  prefetchCodegraphBlastRadius,
+  type RoleContext,
+} from '../templates/.archon/scripts/sa-context';
 import {
   readPolicyAttempts,
   writePolicyAttempts,
@@ -82,11 +86,16 @@ function reviewMaterial(artifacts: string, cwd: string, contract: string, node: 
   const diff =
     node !== contract && context.execution.round === 1 ? context.acceptance.delta : context.diff;
   if (!diff || !context.acceptance.log) throw new Error('review diff or log missing');
+  const codegraph = (context as unknown as { codegraph?: CodegraphContext }).codegraph;
+  const blastRadius =
+    (context as RoleContext & { codegraph_blast_radius?: string }).codegraph_blast_radius ??
+    (codegraph ? prefetchCodegraphBlastRadius(codegraph, read(diff)) : undefined);
   return [
     '以下材料为当前候选的核验数据。按本轮约束评审。你没有工具，只能使用这些材料。',
     '证据不足时返回 INCOMPLETE。使用简体中文，只输出符合 schema 的 JSON 对象。',
     JSON.stringify(reviewerOutputFormat),
     `职责及证据\n${raw}`,
+    ...(blastRadius ? [`代码图谱预取爆炸半径\n${blastRadius}`] : []),
     `候选 diff\n${read(diff)}`,
     `验收日志\n${read(context.acceptance.log)}`,
   ].join('\n\n');

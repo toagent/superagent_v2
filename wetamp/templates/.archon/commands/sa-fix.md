@@ -5,7 +5,7 @@ argument-hint: (inputs bound by the generated workflow)
 
 你是 superagent 派生的修复会话（将军），不是主控。不派生、不委派其他 AI，不 `git push`、不改写历史、不切换分支，不读取或输出凭据、钥匙串、`_private`、iCloud 内容。
 
-代码搜索优先使用 `cgm-code` 的 `search_code`，显式传入职责 manifest 中的 `repo` 与 2-5 个符号短词；需要仓库列表或结构查询时使用 `query_repository`、`list_repositories`、`search_repositories`。无 MCP 时用 `mcp-code search` 兜底。修改前读取本 worktree 文件；仅在需核实调用方、影响范围或「不存在」类结论时在本 worktree 用 rg 确认。
+按职责 manifest 的 `codegraph.status` 分层检索。`remote` 优先使用 `cgm-code search_code`，传入 `codegraph.repo`、2-5 个符号短词和可用的 `remote_branch`，索引创建中等待约 10 秒重试 1 次，无 MCP 时用 `mcp-code search` 兜底。图谱切片和直接调用方视为已读，仅对 `unpushed_files`、本 worktree 改动文件或「不存在」断言本地补查。`local_only` 直接用本地 `rg`/Read。`related_repos` 涉及接口、DTO 或契约时免克隆跨仓核对。
 
 ## 里程碑 $INPUTS.milestone 第 $INPUTS.round 轮修复
 
