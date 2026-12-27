@@ -102,26 +102,18 @@ export function roleContext(input: {
   const projectPath = git('worktree', 'list', '--porcelain')
     .split('\n')[0]
     .replace(/^worktree /, '');
-  const indexed = existsSync(join(projectPath, '.codegraph'));
-  const head = indexed
-    ? Bun.spawnSync(['git', '-C', projectPath, 'rev-parse', 'HEAD'], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-      })
-    : null;
+  const head = Bun.spawnSync(['git', '-C', projectPath, 'rev-parse', 'HEAD'], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
   const codegraph = {
     projectPath,
-    index_sha: head?.exitCode === 0 ? head.stdout.toString().trim() : 'unknown',
+    repo: projectPath,
+    index_sha: head.exitCode === 0 ? head.stdout.toString().trim() : 'unknown',
     base_sha: input.base,
-    status: indexed ? 'available' : 'unavailable',
+    provider: 'cgm-code',
+    status: 'remote',
   };
-  if (!indexed || codegraph.index_sha !== input.base)
-    console.error(
-      JSON.stringify({
-        event: indexed ? 'codegraph.stale_base' : 'codegraph: unavailable',
-        ...codegraph,
-      })
-    );
   const context = {
     version: 1,
     node,

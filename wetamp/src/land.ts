@@ -2,7 +2,6 @@ export {
   captureDelivery,
   captureRunDelivery,
   checkoutChanges,
-  excludeCodegraph,
   integrationLockPath,
   integrationLockTimeout,
   integrationNodeTimeout,

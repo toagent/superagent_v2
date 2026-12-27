@@ -237,7 +237,7 @@ Shell 分类会拆开管道、连接命令和 `bash -lc` 的内容，并处理 `
 `policy.commander_gate.rules` 可覆盖内置命令分类，按去除包装后的 argv 匹配最长前缀。
 例如 `[{"prefix":["sqlite3"],"class":"read"},{"prefix":["git","log"],"class":"exec"}]`。
 可用类别为 `read`、`exec`、`neutral`。
-`read_tools` 替换内置读工具名单，例如 `["Read","Grep","mcp__codegraph__*"]`，尾部 `*` 表示前缀匹配。
+`read_tools` 替换内置读工具名单，例如 `["Read","Grep","mcp__cgm-code__*"]`，尾部 `*` 表示前缀匹配。
 
 在 `block` 模式下，剩余两次或更少时每轮提醒一次。预算用完后，拒绝消息列出最近三次计数的类别，
 只保留命令或工具类别标签。可在后台运行

@@ -194,7 +194,7 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
       const command = providerCommand(e.event);
       return command !== undefined && acceptance.has(command);
     }).length;
-    const reads = new Set(['rg', 'grep', 'cat', 'sed', 'head', 'tail', 'ls', 'find', 'pwd', 'git', 'codegraph']);
+    const reads = new Set(['rg', 'grep', 'cat', 'sed', 'head', 'tail', 'ls', 'find', 'pwd', 'git', 'mcp-code']);
     let explore = actions.filter(e => ['Read', 'Glob', 'Grep'].includes(e.name)).length, unrecognized = 0;
     for (const command of commands) {
       const input = 'rawInput' in command ? object(command.rawInput) : undefined;

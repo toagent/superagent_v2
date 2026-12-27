@@ -30,7 +30,16 @@ const eventKind = (type: string): string | undefined =>
 const TOOLS = {
   edit: new Set(['file_change', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch']),
   exec: new Set(['Bash', 'exec_command', 'shell']),
-  read: new Set(['Read', 'Grep', 'Glob', 'codegraph_explore', 'find_symbol']),
+  read: new Set([
+    'Read',
+    'Grep',
+    'Glob',
+    'search_code',
+    'query_repository',
+    'list_repositories',
+    'search_repositories',
+    'find_symbol',
+  ]),
   structured: new Set(['StructuredOutput']),
   subagent: new Set(['Task', 'spawn_agent']),
 };
@@ -40,6 +49,7 @@ const object = (value: unknown): Record<string, unknown> =>
 const finite = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 export function toolKind(name: string): ToolKind {
+  if (name.startsWith('mcp__cgm-code__')) return 'read';
   if (name.startsWith('mcp__')) return 'mcp';
   for (const kind of Object.keys(TOOLS) as (keyof typeof TOOLS)[])
     if (TOOLS[kind].has(name)) return kind;

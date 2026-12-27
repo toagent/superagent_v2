@@ -475,7 +475,7 @@ console.log(JSON.stringify({prepared: true}));`,
   });
 }, 40_000);
 
-test('codegraph uses the main checkout index and exposes stale worktree base', () => {
+test('codegraph context points to the remote index without probing local files', () => {
   const gen = tmp(),
     repo = gitRepo(tmp()),
     worker = join(tmp(), 'worker');
@@ -495,19 +495,14 @@ test('codegraph uses the main checkout index and exposes stale worktree base', (
     head: base,
     environment: 'unknown',
   };
-  expect(roleContext(input).codegraph.status).toBe('unavailable');
-  mkdirSync(join(repo, '.codegraph'));
   expect(roleContext(input).codegraph).toEqual({
     projectPath: repo,
+    repo,
     index_sha: base,
     base_sha: base,
-    status: 'available',
+    provider: 'cgm-code',
+    status: 'remote',
   });
-  sh('git -c user.name=t -c user.email=t@l commit --allow-empty -qm advance', repo);
-  const context = roleContext(input);
-  expect(context.codegraph.index_sha).toBe(sh('git rev-parse HEAD', repo).trim());
-  expect(context.codegraph.index_sha).not.toBe(context.codegraph.base_sha);
-  expect(context.cwd).toBe(worker);
   expect(existsSync(join(worker, '.codegraph'))).toBe(false);
 });
 

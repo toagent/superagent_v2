@@ -280,8 +280,7 @@ test('agy ACP investigation counts native searches and allowlisted MCP reads', (
   ).entries())
     expect(call(name, args, null, String(i))).toEqual({ decision: 'allow' });
   expect(
-    call('call_mcp_tool', { ServerName: 'codegraph', ToolName: 'codegraph_explore' }, null, 'over')
-      ?.reason
+    call('call_mcp_tool', { ServerName: 'cgm-code', ToolName: 'search_code' }, null, 'over')?.reason
   ).toContain('排查预算已用完');
 });
 

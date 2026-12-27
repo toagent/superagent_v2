@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  accessSync,
   appendFileSync,
-  constants,
   existsSync,
-  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -12,7 +9,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { lock, QUERY_TIMEOUT_MS } from './archon';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
@@ -25,10 +21,7 @@ export type { PublishReceipt, PublishResult, SyncResult } from './contract';
 
 /** Fixed codes are safe for intervention persistence; diagnostics stay in message. */
 export class LandError extends Error {
-  constructor(
-    code: 'codegraph_exclude_failed' | 'delivery_git_failed' | 'git_failed',
-    message: string
-  ) {
+  constructor(code: 'delivery_git_failed' | 'git_failed', message: string) {
     super(message);
     this.name = `land_${code}`;
   }
@@ -83,8 +76,6 @@ export function captureDelivery(checkout: string): DeliveryTarget {
 }
 
 const WORKTREE_SHARED_EXCLUDES = [
-  '.codegraph',
-  '.codegraph/',
   'node_modules',
   'node_modules/',
   '.venv',
@@ -99,10 +90,7 @@ function appendCommonExclude(repo: string, entries: readonly string[]): void {
     { stdout: 'pipe', stderr: 'pipe', timeout: QUERY_TIMEOUT_MS }
   );
   if (result.exitCode !== 0)
-    throw new LandError(
-      'codegraph_exclude_failed',
-      'codegraph: cannot resolve common info/exclude'
-    );
+    throw new LandError('git_failed', 'worktree: cannot resolve common info/exclude');
   const file = result.stdout.toString().replace(/\n$/, '');
   const patterns = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
   const missing = entries.filter(pattern => !patterns.includes(pattern));
@@ -112,42 +100,9 @@ function appendCommonExclude(repo: string, entries: readonly string[]): void {
   }
 }
 
-/** Shared Git metadata keeps the main index out of every worktree's clean checks. */
-export function excludeCodegraph(repo: string): void {
-  appendCommonExclude(repo, ['.codegraph', '.codegraph/']);
-}
-
 /** Shared Git metadata keeps linked index and dependency directories out of worktree clean checks. */
 export function excludeWorktreeSharedPaths(repo: string): void {
   appendCommonExclude(repo, WORKTREE_SHARED_EXCLUDES);
-}
-
-/** Trigger a non-blocking incremental .codegraph sync after a primary checkout updates. */
-export function refreshCodegraphIndex(checkout: string): boolean {
-  try {
-    if (!checkout || process.env.SA_CODEGRAPH_BIN === 'off') return false;
-    if (!lstatSync(join(checkout, '.codegraph'), { throwIfNoEntry: false })?.isDirectory())
-      return false;
-    const nonEmpty = (value?: string): string | undefined => (value?.length ? value : undefined);
-    const raw =
-      nonEmpty(process.env.SA_CODEGRAPH_BIN) ??
-      nonEmpty(process.env.CODEGRAPH_BIN) ??
-      Bun.which('codegraph') ??
-      join(homedir(), '.local/bin/codegraph');
-    const bin = raw.includes('/') ? raw : Bun.which(raw);
-    if (!bin) return false;
-    accessSync(bin, constants.X_OK);
-    if (!statSync(bin).isFile()) return false;
-    const child = Bun.spawn([bin, 'sync', checkout], {
-      stdin: 'ignore',
-      stdout: 'ignore',
-      stderr: 'ignore',
-    });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // prettier-ignore
@@ -549,7 +504,6 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
           'target ref does not match the published head'
         );
       renameSync(pending, run.receipt);
-      refreshCodegraphIndex(checkout ?? repo);
     } else writeReceipt(run.receipt, receipt);
     return { status: 'published', receipt };
   } finally {

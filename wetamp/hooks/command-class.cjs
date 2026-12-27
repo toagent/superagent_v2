@@ -6,7 +6,7 @@ const FILE_READ_TOOLS = ['Read', 'NotebookRead', 'read_file', 'view_file'];
 const READ_TOOLS = [
   ...FILE_READ_TOOLS,
   'Grep', 'Glob', 'LS', 'LSP', 'list_dir', 'find_by_name', 'grep_search',
-  'mcp__codegraph__*', 'mcp__serena__*',
+  'mcp__cgm-code__*', 'mcp__serena__*',
 ];
 const NEUTRAL = new Set(['cd', 'pwd', 'echo', 'true', 'false', 'which', 'date', 'printf', 'test', '[']);
 const RECOVERY = new Set(['run', 'quick', 'wait', 'inbox', 'ask', 'retro', 'land', 'decide', 'handoff', 'broadcast']);
@@ -40,9 +40,7 @@ function networkProbe(name, source) {
 const AGY_READ_TOOLS = new Set(['search_web', 'read_url_content']);
 const AGY_MCP_READS = new Map([
   ['ai-search', new Set(['search', 'read', 'sources'])],
-  ['codegraph', new Set(['codegraph_explore', 'codegraph_search', 'codegraph_context',
-    'codegraph_node', 'codegraph_callers', 'codegraph_callees', 'codegraph_impact',
-    'codegraph_files', 'codegraph_status', 'codegraph_trace'])],
+  ['cgm-code', new Set(['search_code', 'query_repository', 'list_repositories', 'search_repositories'])],
 ]);
 const GIT_READ = new Set(['status', 'show', 'log', 'diff', 'blame', 'grep', 'ls-files']);
 

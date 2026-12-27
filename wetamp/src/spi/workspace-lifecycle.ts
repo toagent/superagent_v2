@@ -13,7 +13,7 @@ import type { WorkspaceLifecycleHook } from '@archon/isolation/spi';
 import { excludeWorktreeSharedPaths } from '../integration';
 
 const SHARED_DEPENDENCY_DIRS = ['node_modules', '.venv', 'venv'] as const;
-const ROOT_SHARED_DIRS = ['.codegraph', ...SHARED_DEPENDENCY_DIRS] as const;
+const ROOT_SHARED_DIRS = SHARED_DEPENDENCY_DIRS;
 const SKIP_SUBDIRS = new Set<string>(['.git', ...ROOT_SHARED_DIRS]);
 
 interface WorkspaceMatcher {
@@ -122,7 +122,7 @@ function linkSharedPaths(workingPath: string): void {
       const target = join(workingPath, rel);
       if (!isRealDir(source)) continue;
       if (lstatSync(target, { throwIfNoEntry: false })) continue;
-      if (rel !== '.codegraph' && !isUntracked(workingPath, rel)) continue;
+      if (!isUntracked(workingPath, rel)) continue;
       if (!excluded) {
         excludeWorktreeSharedPaths(workingPath);
         excluded = true;
