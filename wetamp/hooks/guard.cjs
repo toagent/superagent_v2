@@ -483,7 +483,7 @@ function workerTurnGate(payload, client, env = process.env) {
           state.worker_tool_calls = count;
           return client === 'agy' ? null : { systemMessage: `G-W 收口宽限期（${count}/${limit}），请完成提交和 warmAccept 后立即交回。` };
         }
-        const msg = `G-W budget_exhausted（上限 ${budget.max} 次）。${count <= limit ? '仅可在第 ' + limit + ' 次以内执行 git status/add/commit 与 warmAccept。' : '收口宽限期已结束。'}请立即用 StructuredOutput/finish 交回，未完成填 status:"partial"、error_class:"budget_exhausted"。`;
+        const msg = `G-W budget_exhausted 已达上限（${budget.max} 次）。${count <= limit ? '仅可在第 ' + limit + ' 次以内执行 git status/add/commit 与 warmAccept。' : '收口宽限期已结束。'}请立即用 StructuredOutput/finish 交回，未完成填 status:"partial"、error_class:"budget_exhausted"。`;
         return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
       }
       const recent = Array.isArray(state.recent_actions) ? state.recent_actions : [];
