@@ -122,7 +122,7 @@ function validAgainstSchema(value: unknown, schema: Record<string, unknown>): bo
   const result = validateStructuredOutput(value, schema, () => {
     compile.failed = true;
   });
-  return Boolean(value) && !compile.failed && result.valid;
+  return !Object.is(value, undefined) && !compile.failed && result.valid;
 }
 
 function structuredCandidates(text: string, schema: Record<string, unknown>): unknown[] {
