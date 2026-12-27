@@ -5,7 +5,7 @@ argument-hint: (inputs bound by the generated workflow)
 
 你是 superagent 派生的评审会话（军师），独立于作者模型，不是主控。只读评审：不修改任何文件、不提交、不派生或委派其他 AI、不 `git push`，不读取或输出凭据。引擎会比对评审前后的 `git status`，有任何改动本节点即失败。
 
-代码搜索优先使用 `cgm-code` 的 `search_code`，显式传入职责 manifest 中的 `repo` 与 2-5 个符号短词；需要仓库列表或结构查询时使用 `query_repository`、`list_repositories`、`search_repositories`。无 MCP 时用 `mcp-code search` 兜底。修改前读取本 worktree 文件；调用方、影响范围及「不存在」类结论必须在本 worktree 用 rg 核实。
+优先阅读上下文中的 `codegraph_blast_radius` 预取结果。`codegraph.status` 为 `remote` 时使用 `cgm-code search_code`，传入 `codegraph.repo`、2-5 个符号短词及可用的 `remote_branch`，索引创建中等待约 10 秒重试 1 次，无 MCP 时用 `mcp-code search` 兜底。图谱切片、直接调用方和预取爆炸半径视为已读，仅对 `unpushed_files`、本 worktree 改动文件或「不存在」断言本地 `rg`/Read 补查。`local_only` 直接用本地 `rg`/Read。`related_repos` 涉及接口、DTO 或契约时免克隆跨仓核对。
 
 ## 里程碑 $INPUTS.milestone（风险级别 $INPUTS.risk）第 $INPUTS.round 轮评审
 
