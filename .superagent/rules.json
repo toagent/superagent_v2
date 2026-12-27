@@ -37,16 +37,34 @@
       }
     },
     {
+      "when": ["wetamp/src/generate.ts"],
+      "check": {
+        "cmd": "cd wetamp && bun test --timeout 360000 tests/scenarios/mutations-generate-1.test.ts tests/scenarios/mutations-generate-2.test.ts",
+        "timeout_s": 900
+      }
+    },
+    {
       "when": [
-        "wetamp/src/generate.ts",
         "wetamp/src/land.ts",
         "wetamp/templates/.archon/scripts/env-precheck.ts",
-        "wetamp/templates/.archon/scripts/sa-check.ts",
-        "wetamp/templates/.archon/scripts/sa-context.ts",
-        "wetamp/tests/scenarios/mutations.test.ts"
+        "wetamp/templates/.archon/scripts/sa-context.ts"
       ],
       "check": {
-        "cmd": "cd wetamp && bun test --timeout 600000 tests/scenarios/mutations.test.ts",
+        "cmd": "cd wetamp && bun test --timeout 360000 tests/scenarios/mutations-land-context.test.ts",
+        "timeout_s": 600
+      }
+    },
+    {
+      "when": ["wetamp/templates/.archon/scripts/sa-check.ts"],
+      "check": {
+        "cmd": "cd wetamp && bun test --timeout 360000 tests/scenarios/mutations-sa-check-1.test.ts tests/scenarios/mutations-sa-check-2.test.ts tests/scenarios/mutations-sa-check-3.test.ts",
+        "timeout_s": 900
+      }
+    },
+    {
+      "when": ["wetamp/tests/scenarios/mutations*.ts"],
+      "check": {
+        "cmd": "cd wetamp && bun test --timeout 360000 tests/scenarios/mutations.test.ts tests/scenarios/mutations-generate-1.test.ts tests/scenarios/mutations-generate-2.test.ts tests/scenarios/mutations-land-context.test.ts tests/scenarios/mutations-sa-check-1.test.ts tests/scenarios/mutations-sa-check-2.test.ts tests/scenarios/mutations-sa-check-3.test.ts",
         "timeout_s": 900
       }
     }
