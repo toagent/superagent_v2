@@ -128,6 +128,34 @@ test('size:L packages emit an informational split hint without blocking', () => 
   expect(result.info.join('\n')).toMatch(/\[core\] size:L.*S\/M/);
 });
 
+test('oversized write or accept counts emit an informational split hint without blocking', () => {
+  const root = fixture();
+  const atLimit = plan(
+    root,
+    Array.from({ length: 12 }, (_, i) => `src/f${i}.ts`),
+    Array.from({ length: 6 }, () => 'true')
+  );
+  expect(planPrecheck(atLimit, root).info.join('\n')).not.toContain('无重叠并行 S/M');
+
+  const wideWrite = plan(
+    root,
+    Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`),
+    ['true']
+  );
+  const wideWriteRes = planPrecheck(wideWrite, root);
+  expect(wideWriteRes.blocking).toEqual([]);
+  expect(wideWriteRes.info.join('\n')).toMatch(/\[core\].*scope\.write=13.*无重叠并行 S\/M/);
+
+  const wideAccept = plan(
+    root,
+    ['src/a.ts'],
+    Array.from({ length: 7 }, () => 'true')
+  );
+  const wideAcceptRes = planPrecheck(wideAccept, root);
+  expect(wideAcceptRes.blocking).toEqual([]);
+  expect(wideAcceptRes.info.join('\n')).toMatch(/\[core\].*accept=7.*无重叠并行 S\/M/);
+});
+
 test('missing scope anchors are summarized and a repository-wide glob is flagged without blocking', () => {
   const root = fixture();
   const subject = plan(root, ['**/*'], ['bun test']);
