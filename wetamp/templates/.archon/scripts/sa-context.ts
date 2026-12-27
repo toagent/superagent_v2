@@ -230,13 +230,26 @@ const findSymbolLine = (lines: readonly string[], symbol: string): number => {
   return lines.findIndex(line => method.test(line));
 };
 
+const q = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+export function warmAcceptSection(
+  gen: string,
+  artifacts: string,
+  packages: readonly string[],
+  role: RoleContext['execution']['role']
+): string {
+  if (role === 'review' || !artifacts || !packages.length) return '';
+  const cmd = `ARTIFACTS_DIR=${q(artifacts)} INPUTS_KIND=warmAccept INPUTS_PLAN=${q(join(gen, 'plan.json'))} INPUTS_PKGS=${q(packages.join(','))} bun ${q(join(gen, '.archon/scripts/sa-check.ts'))}`;
+  return `## 提交后验收缓存预热（绿灯即停）\n提交干净后于 worktree 根目录运行以下单行命令预热验收缓存（通过即停，勿额外复跑）：\n\n\`${cmd}\``;
+}
+
 /** Runtime snapshots are reference data, never acceptance or permission evidence. */
 export function contextPack(
   gen: string,
   context: RoleContext,
   packages = context.execution.packages,
   exposure?: LessonExposure,
-  skills = true
+  skills = true,
+  artifacts = ''
 ): string {
   const plan = read(join(gen, 'plan.json')) as Plan | 'unknown';
   if (plan === 'unknown') throw new Error('context: missing plan');
@@ -312,6 +325,8 @@ export function contextPack(
     for (const entry of anchors ?? []) anchorEntries.add(entry);
     for (const entry of [...p.scope.write, ...(p.scope.read_hint ?? [])]) scopeEntries.add(entry);
   }
+  const warm = warmAcceptSection(gen, artifacts, packages, context.execution.role);
+  if (warm) sections.push(warm);
   const entries = new Set<string>([...anchorEntries, ...scopeEntries]);
   let used = 0;
   for (const entry of entries) {
@@ -810,11 +825,12 @@ if (import.meta.main) {
         const packages = process.env.INPUTS_CONTEXT_PACKAGES
           ? (JSON.parse(process.env.INPUTS_CONTEXT_PACKAGES) as string[])
           : undefined;
-        const markdown = contextPack(gen, context, packages, exposure);
+        const effectivePackages = packages ?? context.execution.packages;
+        const markdown = contextPack(gen, context, effectivePackages, exposure, true, artifacts);
         writeFileSync(
           `${packPath}.no-skills.md`,
           context.capabilities.injected.length
-            ? contextPack(gen, context, packages, undefined, false)
+            ? contextPack(gen, context, effectivePackages, undefined, false, artifacts)
             : markdown
         );
         writeFileSync(packPath, markdown);
@@ -851,6 +867,7 @@ if (import.meta.main) {
                 { stdout: 'pipe', stderr: 'pipe' }
               )
             : undefined;
+          const warm = warmAcceptSection(gen, artifacts, effectivePackages, context.execution.role);
           writeFileSync(
             `${packPath}.resume.md`,
             [
@@ -866,6 +883,7 @@ if (import.meta.main) {
                 2
               ),
               '上一轮报告、验收日志和提示见本节点任务输入。',
+              ...(warm ? [warm] : []),
               '## 当前差异',
               changed.exitCode !== 0 || (diff && diff.exitCode !== 0)
                 ? 'unknown'

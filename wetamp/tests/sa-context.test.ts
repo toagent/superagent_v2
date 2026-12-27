@@ -185,3 +185,48 @@ test('path#symbol extracts [-5, +55] around TS/Python definitions and safely fal
     expect(pack).toContain(needle);
   expect(pack).not.toContain('// ts 306');
 });
+
+test('sa-context writes identical single-line warmAccept across standard, no-skills, and resume packs', () => {
+  const gen = tmp(),
+    repo = gitRepo(tmp()),
+    artifacts = tmp(),
+    counter = join(gen, 'counter');
+  const plan = JSON.parse(
+    readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
+  ) as Plan;
+  mkdirSync(join(gen, 'briefs'));
+  writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
+  writeFileSync(join(gen, 'execution.json'), JSON.stringify(executionTable(plan, loadTiers())));
+  writeFileSync(join(gen, 'briefs/core.md'), 'CORE');
+  writeFileSync(join(gen, 'briefs/api.md'), 'API');
+  writeFileSync(counter, '1');
+  const script = join(import.meta.dir, '../templates/.archon/scripts/sa-context.ts');
+  const runCase = (node: string, extraEnv: Record<string, string>, expectedPkgs: string) => {
+    const res = Bun.spawnSync([process.execPath, script, counter, gen, ''], {
+      cwd: repo,
+      env: {
+        ...process.env,
+        ARTIFACTS_DIR: artifacts,
+        INPUTS_CONTEXT_NODE: node,
+        INPUTS_RESUME_CONTEXT: '1',
+        ...extraEnv,
+      },
+    });
+    expect(res.exitCode, res.stderr.toString()).toBe(0);
+    const { context_pack_path } = JSON.parse(res.stdout.toString()) as {
+      context_pack_path: string;
+    };
+    const expectedCmd = `ARTIFACTS_DIR='${artifacts}' INPUTS_KIND=warmAccept INPUTS_PLAN='${join(gen, 'plan.json')}' INPUTS_PKGS='${expectedPkgs}' bun '${join(gen, '.archon/scripts/sa-check.ts')}'`;
+    for (const file of [
+      context_pack_path,
+      `${context_pack_path}.no-skills.md`,
+      `${context_pack_path}.resume.md`,
+    ]) {
+      const body = readFileSync(file, 'utf8');
+      expect(body).toContain('## 提交后验收缓存预热（绿灯即停）');
+      expect(body).toContain(expectedCmd);
+    }
+  };
+  runCase('repair-core', { INPUTS_CONTEXT_PACKAGES: '' }, 'core');
+  runCase('fix-m1', { INPUTS_CONTEXT_PACKAGES: JSON.stringify(['core', 'api']) }, 'core,api');
+});
