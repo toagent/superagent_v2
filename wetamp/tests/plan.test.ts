@@ -412,7 +412,7 @@ test('BYPASS_CAPACITY legacy enforcement is ignored', () => {
 });
 
 describe('coalescePlanPackages', () => {
-  test('merges eligible <=L same-milestone packages and remaps requirements and cross-milestone deps', () => {
+  test('merges eligible <=M same-milestone packages and remaps requirements and cross-milestone deps', () => {
     const shared = { cmd: 'bun run type-check', timeout_s: 30 };
     const p1 = pkg('a', {
       title: 'Part A',
@@ -440,7 +440,7 @@ describe('coalescePlanPackages', () => {
       ],
       non_goals: ['ng3', 'ng4', 'ng5', 'ng6'],
       risk: 'G2',
-      size: 'M',
+      size: 'S',
       review_reason: 'reason B',
     });
     const downstream = pkg('c', { milestone: 'm2', deps: ['b'], size: 'S' });
@@ -453,7 +453,7 @@ describe('coalescePlanPackages', () => {
       id: 'a',
       title: 'Part A + Part B',
       risk: 'G2',
-      size: 'L',
+      size: 'M',
       scope: {
         write: ['src/a.ts', 'src/shared.ts', 'src/b.ts'],
         read_hint: ['docs/x.md', 'docs/y.md'],
@@ -476,16 +476,28 @@ describe('coalescePlanPackages', () => {
     );
     expect(withLimit.packages).toHaveLength(1);
     expect(withLimit.packages[0]).toMatchObject({ id: 'x', size: 'S', max_net_lines: 70 });
+    const atWriteLimit = coalescePlanPackages(
+      plan([
+        pkg('w1', { scope: { write: Array.from({ length: 6 }, (_, i) => `a${i}.ts`) } }),
+        pkg('w2', { scope: { write: Array.from({ length: 6 }, (_, i) => `b${i}.ts`) } }),
+      ])
+    );
+    expect(atWriteLimit.packages).toHaveLength(1);
   });
 
-  test('skips coalescing on single package, mixed kind, human signoff, base_expect_fail, or >L budget', () => {
+  test('skips coalescing on single package, mixed kind, human signoff, base_expect_fail, >M budget, or >12 write paths', () => {
     const cases: Plan['packages'][] = [
       [pkg('only')],
       [pkg('a', { kind: 'frontend' }), pkg('b')],
       [pkg('a'), pkg('b', { signoff: 'human' })],
       [pkg('a'), pkg('b', { accept: [{ cmd: 'true', timeout_s: 1, base_expect_fail: ['s::c'] }] })],
+      [pkg('a', { size: 'S' }), pkg('b', { size: 'M' })],
       [pkg('a', { size: 'M' }), pkg('b', { size: 'M' }), pkg('c', { size: 'S' })],
-      [pkg('a', { size: 'S', max_net_lines: 300 }), pkg('b', { size: 'S', max_net_lines: 200 })],
+      [pkg('a', { size: 'S', max_net_lines: 120 }), pkg('b', { size: 'S', max_net_lines: 100 })],
+      [
+        pkg('a', { scope: { write: Array.from({ length: 7 }, (_, i) => `a${i}.ts`) } }),
+        pkg('b', { scope: { write: Array.from({ length: 6 }, (_, i) => `b${i}.ts`) } }),
+      ],
     ];
     for (const packages of cases) {
       expect(coalescePlanPackages(plan(packages)).packages.map(p => p.id)).toEqual(

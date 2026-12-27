@@ -262,6 +262,10 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
       info.push(`${prefix}review:true 已忽略：评审只由白名单命中或用户原话触发`);
     if (pkg.size === 'L')
       info.push(`${prefix}size:L 包浪费 token 与返工风险高，建议优先拆分为 S/M 包`);
+    if (write.length > 12 || pkg.accept.length > 6)
+      info.push(
+        `${prefix}范围偏大（scope.write=${String(write.length)}，accept=${String(pkg.accept.length)}），建议拆分为无重叠并行 S/M 包`
+      );
     if (pkg.risk !== 'G0' && pkg.accept.every(check => staticAcceptance(check.cmd)))
       (override?.trim() ? info : blocking).push(`${prefix}G1/G2 包至少需要一条非纯静态的冒烟/行为测试；可用 --lint-override 覆盖`);
     for (const cmd of commands) for (const test of commandTests(cmd))

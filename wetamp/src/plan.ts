@@ -216,7 +216,7 @@ const relatedRepos = (plan: Plan, packages: readonly Pkg[] = plan.packages): str
     ...new Set([...(plan.related_repos ?? []), ...packages.flatMap(p => p.related_repos ?? [])]),
   ].slice(0, 12);
 
-/** 同里程碑内满足条件的 <=L 小包内联合并为 1 包；不满足条件或单包里程碑保持原样。 */
+/** 同里程碑内满足条件的 <=M 小包内联合并为 1 包；不满足条件或单包里程碑保持原样。 */
 export function coalescePlanPackages(
   plan: Plan,
   netLinesBudget: Record<Pkg['size'], number> = { S: 80, M: 200, L: 450 }
@@ -234,7 +234,8 @@ export function coalescePlanPackages(
       group.every(p => p.kind === group[0].kind) &&
       group.every(p => p.signoff !== 'human') &&
       group.every(p => p.accept.every(c => !c.base_expect_fail?.length)) &&
-      totalBudget <= netLinesBudget.L;
+      totalBudget <= netLinesBudget.M &&
+      new Set(group.flatMap(p => p.scope.write)).size <= 12;
     for (const p of group) idMap.set(p.id, merge ? group[0].id : p.id);
     return { group, merge, totalBudget };
   });
