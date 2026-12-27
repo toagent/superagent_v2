@@ -52,7 +52,7 @@ import {
 } from './spi/policy-attempts';
 import { geminiCapabilities, reviewWithGemini, type GeminiReview } from './gemini-review';
 import { settledRoleResult } from './gemini-role';
-import { validateStructuredOutput } from '@archon/workflows/structured-output';
+import { compileOutputSchema, validateStructuredOutput } from '@archon/workflows/structured-output';
 import { reviewerOutputFormat } from './contract';
 import { agyCapabilities, agyLaunch, createAgyProvider } from './agy-provider';
 
@@ -107,155 +107,68 @@ export async function* executePolicy(
 }
 
 type RunRow = Omit<Parameters<typeof readAuthorEvidence>[0], 'events'> & { output_root: string };
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object')
-    return `{${Object.keys(value as Record<string, unknown>)
-      .sort()
-      .map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`)
-      .join(',')}}`;
-  return JSON.stringify(value);
-}
-
-function validAgainstSchema(value: unknown, schema: Record<string, unknown>): boolean {
-  const compile = { failed: false };
-  const result = validateStructuredOutput(value, schema, () => {
-    compile.failed = true;
-  });
-  return !Object.is(value, undefined) && !compile.failed && result.valid;
-}
-
+// prettier-ignore
+const stableJson = (val: unknown): string => JSON.stringify(val, (_k, v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, (v as Record<string, unknown>)[k]])) : v);
+const validAgainstSchema = (v: unknown, s: Record<string, unknown>): boolean =>
+  v !== undefined && compileOutputSchema(s) === null && validateStructuredOutput(v, s).valid;
+// prettier-ignore
 function structuredCandidates(text: string, schema: Record<string, unknown>): unknown[] {
-  const snippets = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map(match => match[1]);
-  for (let start = 0; start < text.length; start++) {
-    if (text[start] !== '{') continue;
-    let depth = 0;
-    let quoted = false;
-    let escaped = false;
-    for (let i = start; i < text.length; i++) {
-      const char = text[i];
-      if (quoted) {
-        if (escaped) escaped = false;
-        else if (char === '\\') escaped = true;
-        else if (char === '"') quoted = false;
-        continue;
-      }
-      if (char === '"') quoted = true;
-      else if (char === '{') depth++;
-      else if (char === '}' && --depth === 0) {
-        snippets.push(text.slice(start, i + 1));
-        break;
-      }
+  const seen = new Map<string, unknown>();
+  const add = (raw: string): void => {
+    try { const v: unknown = JSON.parse(raw); if (validAgainstSchema(v, schema)) seen.set(stableJson(v), v); } catch { /* ignore */ }
+  };
+  for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) add(m[1]);
+  for (let s = text.indexOf('{'); s >= 0; s = text.indexOf('{', s + 1))
+    for (let i = s, d = 0, q = false; i < text.length; i++) {
+      const c = text[i];
+      if (q && c === '\\') i++;
+      else if (c === '"') q = !q;
+      else if (!q && (d += c === '{' ? 1 : c === '}' ? -1 : 0) === 0) { add(text.slice(s, i + 1)); break; }
     }
-  }
-  const unique = new Map<string, unknown>();
-  for (const snippet of snippets) {
-    try {
-      const value: unknown = JSON.parse(snippet);
-      if (validAgainstSchema(value, schema)) unique.set(stableJson(value), value);
-    } catch {
-      // Text outside a valid JSON object is intentionally ignored.
-    }
-  }
-  return [...unique.values()];
+  return [...seen.values()];
 }
-
-function withCodingOutputRepair(
-  send: IAgentProvider['sendQuery'],
-  candidateProvider: Alias['provider'] | 'gemini',
-  assistantConfig?: SendQueryOptions['assistantConfig']
-): IAgentProvider['sendQuery'] {
+// prettier-ignore
+function withCodingOutputRepair(send: IAgentProvider['sendQuery'], provider: Alias['provider'] | 'gemini', assistantConfig?: SendQueryOptions['assistantConfig']): IAgentProvider['sendQuery'] {
   return async function* (prompt, cwd, resume, opts) {
-    const contract = opts?.nodeConfig?.nodeId ? executionContract(opts.nodeConfig.nodeId) : '';
-    if (!/^(?:code|repair|fix)-/.test(contract) || opts?.outputFormat?.type !== 'json_schema') {
-      yield* send(prompt, cwd, resume, opts);
-      return;
-    }
-    let result: ResultChunk | undefined;
-    let lastCodexMessage = '';
-    let sawCodexFinalNotJson = false;
-    for await (const chunk of send(prompt, cwd, resume, opts)) {
-      if (chunk.type === 'agent_message_chunk' && candidateProvider === 'codex')
-        lastCodexMessage = chunk.text;
-      if (
-        candidateProvider === 'codex' &&
-        (chunk.type === 'tool_call' ||
-          chunk.type === 'tool_call_update' ||
-          (chunk.type === 'warning' &&
-            (chunk.code === 'codex.stall_interrupt' ||
-              chunk.code === 'codex.structured_output_runaway')))
-      )
-        lastCodexMessage = '';
-      if (chunk.type === 'warning' && chunk.code === 'codex.structured_output_not_json')
-        sawCodexFinalNotJson = true;
-      if (chunk.type === 'result') result = chunk;
-      else if (chunk.type !== 'settled') yield chunk;
-      if (chunk.type === 'settled') {
-        if (!result) {
-          yield chunk;
-          continue;
-        }
-        const schema = opts.outputFormat.schema;
-        const finalText =
-          candidateProvider === 'codex'
-            ? (result.text ??
-              (sawCodexFinalNotJson || result.structuredOutput !== undefined
-                ? lastCodexMessage
-                : ''))
-            : (result.text ?? '');
-        if (
-          result.isError ||
-          result.failure ||
-          validAgainstSchema(result.structuredOutput, schema)
-        ) {
-          yield result;
-          yield chunk;
-          continue;
-        }
-        const valid = structuredCandidates(finalText, schema);
-        if (valid.length === 1) {
-          yield { ...result, structuredOutput: valid[0] };
-          yield chunk;
-          continue;
-        }
-        if (valid.length > 1 || candidateProvider !== 'claude' || !finalText.trim()) {
-          yield result;
-          yield chunk;
-          continue;
-        }
-        try {
-          const repaired = await settledRoleResult(
-            send(
-              `Extract the single JSON object matching the schema from this conclusion. If there is no single clear conclusion, output {}.\n\n${finalText.slice(0, 8192)}`,
-              cwd,
-              undefined,
-              {
-                purpose: 'title-generation',
-                model: opts.model,
-                execContext: opts.execContext,
-                abortSignal: AbortSignal.any([
-                  AbortSignal.timeout(60_000),
-                  ...(opts.abortSignal ? [opts.abortSignal] : []),
-                ]),
-                nativeTools: undefined,
-                assistantConfig: opts.assistantConfig ?? assistantConfig,
-                outputFormat: opts.outputFormat,
-                nodeConfig: { allowed_tools: [], effort: 'low' },
-              }
-            )
-          );
-          if (repaired && validAgainstSchema(repaired.structuredOutput, schema)) {
-            const tokens =
-              result.tokens && repaired.tokens
-                ? mergeTokenUsage([result.tokens, repaired.tokens])
-                : (repaired.tokens ?? result.tokens);
-            yield { ...result, structuredOutput: repaired.structuredOutput, tokens };
-          } else yield result;
-        } catch {
-          yield result;
-        }
-        yield chunk;
+    if (!opts?.nodeConfig?.nodeId || opts.outputFormat?.type !== 'json_schema' || !/^(?:code|repair|fix)-/.test(executionContract(opts.nodeConfig.nodeId)))
+      { yield* send(prompt, cwd, resume, opts); return; }
+    const s = opts.outputFormat.schema;
+    let result: ResultChunk | undefined, last = '', notJson = false;
+    for await (const c of send(prompt, cwd, resume, opts)) {
+      if (provider === 'codex') {
+        const tag = c.type === 'warning' ? c.code : c.type;
+        if (c.type === 'agent_message_chunk') last = c.text;
+        else if (/^(?:tool_call(?:_update)?|codex\.(?:stall_interrupt|structured_output_runaway))$/.test(tag)) { last = ''; notJson = false; }
+        else if (tag === 'codex.structured_output_not_json') notJson = true;
       }
+      if (c.type === 'result') { result = c; continue; }
+      if (c.type !== 'settled') { yield c; continue; }
+      if (result) {
+        const text = result.text ?? (provider === 'codex' && (notJson || result.structuredOutput !== undefined) ? last : '');
+        const valid = result.isError || result.failure || compileOutputSchema(s) !== null || validAgainstSchema(result.structuredOutput, s)
+          ? undefined : structuredCandidates(text, s);
+        if (valid?.length === 1) yield { ...result, structuredOutput: valid[0] };
+        else if (!valid || valid.length > 1 || provider !== 'claude' || !text.trim()) yield result;
+        else try {
+          const rep = await settledRoleResult(send(`Extract the single JSON object matching the schema from this conclusion. If there is no single clear conclusion, output {}.\n\n${text.slice(0, 8192)}`, cwd, undefined, {
+            purpose: 'title-generation', model: opts.model, execContext: opts.execContext,
+            abortSignal: AbortSignal.any([AbortSignal.timeout(60_000), ...(opts.abortSignal ? [opts.abortSignal] : [])]),
+            nativeTools: undefined, assistantConfig: opts.assistantConfig ?? assistantConfig,
+            outputFormat: opts.outputFormat, nodeConfig: { allowed_tools: [], effort: 'low' },
+          }));
+          opts.abortSignal?.throwIfAborted();
+          const tokens = rep?.tokens ? (result.tokens ? mergeTokenUsage([result.tokens, rep.tokens]) : rep.tokens) : result.tokens;
+          const out = rep && !rep.isError && !rep.failure
+            ? (validAgainstSchema(rep.structuredOutput, s) ? [rep.structuredOutput] : structuredCandidates(rep.text ?? '', s)) : [];
+          yield { ...result, ...(out.length === 1 ? { structuredOutput: out[0] } : {}), ...(tokens ? { tokens } : {}) };
+        } catch {
+          opts.abortSignal?.throwIfAborted();
+          yield result;
+        }
+      }
+      yield c;
     }
   };
 }
@@ -483,12 +396,10 @@ function runtimeExecution(
         yield chunk;
       }
     };
-  const nativeSend: typeof sendQueryFor = candidate => {
-    if (gemini) return validatedReview((...args) => sendQueryFor(candidate)(...args));
-    const send = sendQueryFor(candidate);
-    const contextual = candidate.provider === 'agy' ? agyContext(send) : send;
-    return withCodingOutputRepair(contextual, candidate.provider, options.assistantConfig);
-  };
+  const wrap = (send: IAgentProvider['sendQuery'], p: Alias['provider'] | 'gemini') =>
+    withCodingOutputRepair(p === 'agy' ? agyContext(send) : send, p, options.assistantConfig);
+  const nativeSend: typeof sendQueryFor = c =>
+    gemini ? validatedReview((...a) => sendQueryFor(c)(...a)) : wrap(sendQueryFor(c), c.provider);
   // prettier-ignore
   const review = gemini ? {
     models: state.offline?.includes('gemini') ? [] : (policy.routing.gemini?.review ?? []),
@@ -514,12 +425,7 @@ function runtimeExecution(
       },
     }),
     provider: nativeProvider,
-    sendQuery:
-      gemini && candidates[0]
-        ? nativeSend(candidates[0])
-        : provider === 'agy'
-          ? withCodingOutputRepair(agyContext(sendQuery), provider, options.assistantConfig)
-          : withCodingOutputRepair(sendQuery, provider, options.assistantConfig),
+    sendQuery: gemini && candidates[0] ? nativeSend(candidates[0]) : wrap(sendQuery, provider),
     sendQueryFor: nativeSend,
     gemini: review,
     ...(live.distribution ||
