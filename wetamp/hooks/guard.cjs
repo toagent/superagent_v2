@@ -430,8 +430,7 @@ function detectStuck(recent, edit, isEdit) {
   return null;
 }
 function isWrapUpShell(act) {
-  if (act.kind !== 'shell' || /[\
-]/.test(act.shell.trim())) return false;
+  if (act.kind !== 'shell' || /[\\\r\n]/.test(act.shell.trim())) return false;
   const command = act.action.replace(/^cmd:/, '');
   if (/[|`&<>]|\$\(/.test(command)) return false;
   const clauses = command.split(';').map(part => part.trim()).filter(Boolean);
