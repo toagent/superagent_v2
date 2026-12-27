@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import {
   chmodSync,
@@ -51,25 +51,70 @@ afterEach(async () => {
   Object.assign(process.env, original);
 }, testTimeout(120_000));
 
-function sourceFixture(): { root: string; source: string; evidence: string; sha: () => string } {
-  const root = tmp(),
-    source = join(root, 'source');
-  sh(
-    `git clone -q --no-hardlinks --no-tags '${join(import.meta.dir, '..', '..')}' '${source}'`,
-    root
+let sourceSeed: string | undefined;
+afterAll(async () => {
+  if (!sourceSeed) return;
+  const dir = sourceSeed;
+  sourceSeed = undefined;
+  await removeTempTree(dir);
+}, testTimeout(120_000));
+
+function ensureSourceSeed(): string {
+  if (sourceSeed) return sourceSeed;
+  const seed = tmp();
+  const scripts = join(seed, 'wetamp', 'scripts');
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(
+    join(seed, 'package.json'),
+    `${JSON.stringify({ private: true, workspaces: ['wetamp'] })}\n`
   );
-  sh('git config user.name test && git config user.email test@example.com', source);
-  sh(
-    'git checkout -q -B 1.0.0 && for b in $(git for-each-ref --format="%(refname:short)" refs/heads/); do [ "$b" = 1.0.0 ] || git branch -Dq "$b"; done',
-    source
+  writeFileSync(
+    join(seed, 'wetamp', 'package.json'),
+    `${JSON.stringify({ name: 'wetamp', private: true })}\n`
   );
-  const acceptance = join(source, 'wetamp', 'scripts', 'engine-acceptance.sh');
+  writeFileSync(join(seed, '.gitignore'), 'node_modules\n');
+  const heavySlot = join(scripts, 'heavy-slot.sh');
+  writeFileSync(heavySlot, readFileSync(join(import.meta.dir, '../scripts/heavy-slot.sh')));
+  chmodSync(heavySlot, 0o755);
+  const install = Bun.spawnSync([process.execPath, 'install'], {
+    cwd: seed,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (install.exitCode !== 0 || !existsSync(join(seed, 'bun.lock')))
+    throw new Error(`seed bun install failed: ${install.stderr.toString().trim()}`);
+  rmSync(join(seed, 'node_modules'), { recursive: true, force: true });
+  sh(
+    'git init -q -b 1.0.0 && git config user.name test && git config user.email test@example.com && git add -A && git commit -qm init',
+    seed
+  );
+  const acceptance = join(scripts, 'engine-acceptance.sh');
   writeFileSync(
     acceptance,
     '#!/usr/bin/env bash\nprobe=.acceptance-writable\n: > "$probe"\nrm "$probe"\n'
   );
   chmodSync(acceptance, 0o755);
-  sh('git add wetamp/scripts/engine-acceptance.sh && git commit -qm acceptance', source);
+  sh('git add wetamp/scripts/engine-acceptance.sh && git commit -qm acceptance', seed);
+  sourceSeed = seed;
+  return seed;
+}
+
+function cloneSeed(seed: string, destination: string): void {
+  const cow = Bun.spawnSync(['cp', '-cR', seed, destination], { stdout: 'pipe', stderr: 'pipe' });
+  if (cow.exitCode === 0) return;
+  rmSync(destination, { recursive: true, force: true });
+  const fallback = Bun.spawnSync(['cp', '-R', seed, destination], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (fallback.exitCode !== 0)
+    throw new Error(`seed clone failed: ${fallback.stderr.toString().trim()}`);
+}
+
+function sourceFixture(): { root: string; source: string; evidence: string; sha: () => string } {
+  const root = tmp(),
+    source = join(root, 'source');
+  cloneSeed(ensureSourceSeed(), source);
   const evidence = join(root, 'evidence.json');
   writeFileSync(evidence, '{"accepted":true}\n');
   Object.assign(process.env, {
