@@ -11,6 +11,7 @@ import { workflowRoles, type Role } from '../board/workflow';
 import { loadLedger } from '../cli';
 import { engineDay, home } from '../config';
 import { scratch } from '../plan';
+import { classifyMcpCall } from '../provider-timing';
 export class HudEventsUnsupported extends Error {}
 type ToolKind = keyof typeof TOOLS | 'mcp' | 'other';
 type Delivery = [run: string, project: string, roles?: Map<string, Role>];
@@ -28,12 +29,33 @@ const eventKind = (type: string): string | undefined =>
       .indexOf(type)
   ];
 const TOOLS = {
-  edit: new Set(['file_change', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch']),
-  exec: new Set(['Bash', 'exec_command', 'shell']),
+  edit: new Set([
+    'file_change',
+    'fileChange',
+    'Edit',
+    'Write',
+    'MultiEdit',
+    'NotebookEdit',
+    'apply_patch',
+    'edit_file',
+    'write_file',
+    'write_to_file',
+    'replace_file_content',
+    'multi_replace_file_content',
+    'create_file',
+  ]),
+  exec: new Set(['Bash', 'exec_command', 'shell', 'command_execution', 'run_command']),
   read: new Set([
     'Read',
+    'NotebookRead',
     'Grep',
     'Glob',
+    'LS',
+    'read_file',
+    'view_file',
+    'list_dir',
+    'find_by_name',
+    'grep_search',
     'search_code',
     'query_repository',
     'list_repositories',
@@ -41,16 +63,20 @@ const TOOLS = {
     'find_symbol',
   ]),
   structured: new Set(['StructuredOutput']),
-  subagent: new Set(['Task', 'spawn_agent']),
+  subagent: new Set(['Task', 'spawn_agent', 'invoke_subagent']),
 };
 const EVENTS_SQL = `SELECT e.event_order, e.workflow_run_id, r.workflow_name, e.event_type, e.step_name, e.data, e.created_at FROM remote_agent_workflow_events e JOIN remote_agent_workflow_runs r ON r.id = e.workflow_run_id WHERE e.event_order > ? AND e.event_order IS NOT NULL AND r.workflow_name LIKE 'sa-%' AND e.event_type IN ('node_started','node_completed','node_failed','node_retry_scheduled','workflow_completed','workflow_failed','workflow_cancelled','provider_event') AND (e.event_type != 'provider_event' OR (json_valid(e.data) AND json_extract(e.data, '$.event.type') = 'tool_call')) ORDER BY e.event_order LIMIT ?`;
 const object = (value: unknown): Record<string, unknown> =>
   Object(value ?? {}) as Record<string, unknown>;
 const finite = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-export function toolKind(name: string): ToolKind {
-  if (name.startsWith('mcp__cgm-code__')) return 'read';
-  if (name.startsWith('mcp__')) return 'mcp';
+export function toolKind(name: string, meta?: unknown): ToolKind {
+  const info =
+    typeof meta === 'object' && meta !== null && !Array.isArray(meta)
+      ? (meta as { title?: unknown; rawInput?: unknown })
+      : undefined;
+  const mcp = classifyMcpCall({ name, title: info?.title, rawInput: info?.rawInput });
+  if (mcp.isMcp) return mcp.isCodegraph ? 'read' : 'mcp';
   for (const kind of Object.keys(TOOLS) as (keyof typeof TOOLS)[])
     if (TOOLS[kind].has(name)) return kind;
   return /^(find_|get_symbols_|search_for_pattern$|list_dir$)/.test(name) ? 'read' : 'other';
@@ -85,7 +111,7 @@ function project(row: Row, delivery: Delivery): Record<string, unknown> | undefi
   const provider = object(data.event);
   const tool =
     provider.type === 'tool_call' && typeof provider.name === 'string'
-      ? toolKind(provider.name)
+      ? toolKind(provider.name, provider)
       : undefined;
   const kind = tool ? 'tool' : eventKind(row.event_type);
   if (!kind) return;

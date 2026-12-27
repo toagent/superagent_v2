@@ -239,7 +239,7 @@ export async function* runAgy(
       detached: true,
       stdin: new Blob([
         agyInput(
-          '代码检索请用输出经过秘密遮蔽的终端命令（rg、find），禁止调用 grep_search 或 mcp_* 批量搜索工具，其输出在送入模型前无法遮蔽。原生读取仅用于已确认存在的文件。\n\n' +
+          '派生会话因秘密防火墙禁用 grep_search 与原生 mcp_* 工具（输出在送入模型前无法遮蔽）。代码图谱检索请直接通过 run_command 执行 mcp-code search "<2-5 个符号短词>" --repo <repo>（及 mcp-code info/repos），无需先探测 mcp_*；本地文件核验可用经遮蔽的终端命令（rg、find），原生读取仅用于已确认存在的文件。\n\n' +
             prompt
         ),
       ]),

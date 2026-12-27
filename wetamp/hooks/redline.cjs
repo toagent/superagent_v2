@@ -173,6 +173,47 @@ function strings(value) {
   if (typeof value === 'string') return [value];
   return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
 }
+const MCP_CODE_WRITE_SUBCOMMANDS = new Set(['install', 'uninstall', 'rollback']);
+const MCP_CODE_VALUE_OPTIONS = new Set([
+  '--url', '--repo', '--branch', '--max-files', '--status', '--clients', '--auth-mode', '--backup',
+]);
+const MCP_CODE_SECRET_OPTION =
+  /^--(?:(?:api|access|auth|bearer|cgm)[-_]?)?(?:tokens?|keys?|secrets?|passwords?|credentials?)(?:=|$)/i;
+function mcpCodeReason(argv, onCategory) {
+  let subcommand = null;
+  let optionsEnded = false;
+  const args = argv.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (typeof arg !== 'string') continue;
+    if (!optionsEnded && arg === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && MCP_CODE_SECRET_OPTION.test(arg)) {
+      onCategory('privacy');
+      return message(
+        '向 mcp-code 命令行传递凭据参数',
+        '命令行凭据会进入进程列表与会话上下文',
+        '省略凭据参数，让 mcp-code 自动读取本机已配置的环境变量或凭据文件'
+      );
+    }
+    if (!optionsEnded && MCP_CODE_VALUE_OPTIONS.has(arg.toLowerCase())) {
+      if (i + 1 < args.length && !MCP_CODE_SECRET_OPTION.test(String(args[i + 1]))) i++;
+      continue;
+    }
+    if (!subcommand && (optionsEnded || !arg.startsWith('-'))) subcommand = arg;
+  }
+  if (MCP_CODE_WRITE_SUBCOMMANDS.has(subcommand)) {
+    onCategory('authorization');
+    return message(
+      `执行 mcp-code ${subcommand}`,
+      '该子命令会改写客户端 MCP 配置、凭据或技能快照',
+      '由用户在普通终端执行；AI 会话仅允许 mcp-code search/info/repos/status/verify'
+    );
+  }
+  return null;
+}
 function deletionReason(argv, dir, root, env) {
   if (path.basename(argv[0] || '') !== 'rm') return null;
   let recursive = false,
@@ -329,6 +370,12 @@ function reason({
             '自定义 Agent 按 4 倍额度计费',
             '去掉 --agent，角色指令放提示词、GEMINI.md/AGENTS.md 或 skills'
           );
+        }
+        for (const argv of commands) {
+          if (path.basename(argv[0] || '') === 'mcp-code') {
+            const why = mcpCodeReason(argv, onCategory);
+            if (why) return why;
+          }
         }
         for (const argv of parsed.argvs) {
           const command = path.basename(argv[0] || '');

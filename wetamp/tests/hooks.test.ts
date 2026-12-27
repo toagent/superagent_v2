@@ -2170,3 +2170,39 @@ describe('context-advisory.cjs', () => {
     expect(outs.filter(Boolean)).toHaveLength(1);
   });
 });
+
+test('redline 拦截 mcp-code 写配置子命令与命令行凭据参数，放行只读与帮助命令', () => {
+  const redline = createRequire(import.meta.url)('../hooks/redline.cjs') as {
+    reason: (opts: Record<string, unknown>) => string | null;
+  };
+  const repo = gitRepo(tmp());
+  const env = { ...baseEnv, HOME: repo };
+  const check = (shell: string) => redline.reason({ cwd: repo, root: repo, shell, env });
+  for (const cmd of [
+    'mcp-code install',
+    '/usr/local/bin/mcp-code uninstall',
+    'mcp-code --url https://example.test rollback',
+    '. ~/.wetamp/jail/sa-redact.sh; mcp-code install --dry-run',
+  ])
+    expect(check(cmd), cmd).toContain('已拦截：执行 mcp-code');
+  for (const cmd of [
+    'mcp-code search "foo" --repo demo --token placeholder',
+    'mcp-code search "foo" --repo demo --token=placeholder',
+    '/opt/bin/mcp-code --api-key placeholder repos',
+    'mcp-code --cgm-key=placeholder info --repo demo',
+    '. ~/.wetamp/jail/sa-redact.sh; mcp-code verify --auth-token placeholder',
+  ])
+    expect(check(cmd), cmd).toContain('向 mcp-code 命令行传递凭据参数');
+  for (const cmd of [
+    'mcp-code search "foo bar" --repo demo',
+    '/usr/local/bin/mcp-code info --repo demo',
+    'mcp-code repos',
+    'mcp-code status',
+    'mcp-code verify',
+    'mcp-code --help',
+    'mcp-code --version',
+    '. ~/.wetamp/jail/sa-redact.sh; mcp-code search "foo" --repo demo',
+    'mcp-code search --repo demo -- --token',
+  ])
+    expect(check(cmd), cmd).toBeNull();
+});

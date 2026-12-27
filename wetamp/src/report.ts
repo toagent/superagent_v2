@@ -151,6 +151,7 @@ export function reportSummary(report: Record<string, unknown>): Record<string, u
     demands: { denominator: demands.denominator, completed: demands.completed, elapsed: demands.elapsed, unknown_runs: (demands.unknown_runs as unknown[]).length, by_request: demands.by_request, unattributed: demands.unattributed },
     usage: Object.fromEntries(['total', 'investment', 'supplemental', 'learning', 'window'].map(k => [k, usage[k]])),
     jobs: { phase_coverage: jobs.phase_coverage }, repo_missing: (report.repo_missing as unknown[]).length,
+    ...(report.codegraph ? { codegraph: report.codegraph } : {}),
     ...(report.full_usage ? { full_usage: Object.fromEntries(Object.entries(report.full_usage as Record<string, unknown>).filter(([k]) => ['label', 'status', 'at', 'since', 'coverage', 'total'].includes(k))) } : {}),
     unknown_counts,
     unreadable: { runs: (report.unreadable as unknown[]).length, usage: (usage.unreadable as unknown[]).length, jobs: jobs.unreadable.length },
@@ -949,6 +950,28 @@ export function buildReport(
     critical_path: paths,
     measurement,
     provider_timing: timings,
+    codegraph: (() => {
+      const ai = attempts.filter(a => a.codegraph_calls !== 'n/a');
+      const known = ai.filter(
+        (a): a is typeof a & { codegraph_calls: number; rg_glob_calls: number; post_graph_rereads: number } =>
+          typeof a.codegraph_calls === 'number' &&
+          typeof a.rg_glob_calls === 'number' &&
+          typeof a.post_graph_rereads === 'number'
+      );
+      return {
+        codegraph_calls: known.reduce((s, a) => s + a.codegraph_calls, 0),
+        rg_glob_calls: known.reduce((s, a) => s + a.rg_glob_calls, 0),
+        post_graph_rereads: known.reduce((s, a) => s + a.post_graph_rereads, 0),
+        unrecognized_actions: ai.reduce(
+          (s, a) => s + (typeof a.unrecognized_actions === 'number' ? a.unrecognized_actions : 0),
+          0
+        ),
+        attempts_with_codegraph: known.filter(a => a.codegraph_calls > 0).length,
+        measured_attempts: known.length,
+        unknown_attempts: ai.length - known.length,
+        coverage: `${String(known.length)}/${String(ai.length)}`,
+      };
+    })(),
     agent_ran_acceptance: attempts.reduce((sum, attempt) => sum + attempt.agent_ran_acceptance, 0),
     slow_nodes: slowNodes(attempts),
     jobs: {

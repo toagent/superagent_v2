@@ -117,7 +117,7 @@ test('回放事件，校验工作目录、环境、原始模型标识和结构�
     message: {
       role: 'user',
       content: expect.stringMatching(
-        /终端.*rg.*find.*禁止调用.*grep_search.*mcp_.*已确认存在.*文件。\n\n检查$/
+        /禁用 grep_search 与原生 mcp_\*.*run_command.*mcp-code search.*--repo.*mcp-code info\/repos.*rg、find.*已确认存在的文件。\n\n检查$/
       ),
     },
   });

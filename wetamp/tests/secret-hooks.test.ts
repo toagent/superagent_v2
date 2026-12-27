@@ -184,3 +184,54 @@ test.each([undefined, '', 'general'])('agy 防火墙按会话角色限制工具�
     });
   }
 });
+
+test('mcp-code 凭据仅入 hook 层，agy 派生会话拒 cgm-code MCP 时提示改调 CLI', () => {
+  const paths = require('../hooks/secret-paths.json') as { os: string[]; hook: string[] };
+  for (const entry of ['.config/mcp-code', '.config/environment.d/mcp-code.conf']) {
+    expect(paths.hook).toContain(entry);
+    expect(paths.os).not.toContain(entry);
+  }
+  const cwd = tmp(),
+    scan = scanner();
+  const tool = (name: string, args: object = {}) => {
+    const result = Bun.spawnSync(['node', 'hooks/guard.cjs', 'agy'], {
+      stdin: Buffer.from(
+        JSON.stringify({ cwd, hookEventName: 'PreToolUse', toolCall: { name, args } })
+      ),
+      env: {
+        ...process.env,
+        HOME: cwd,
+        SUPERAGENT_HOME: cwd,
+        SUPERAGENT_ROLE: 'general',
+        AI_DISPATCH_ROLE: '',
+        TWIN_AGENT_REMOTE: '',
+        SA_SECRET_SCAN_MODULE: scan,
+      },
+    });
+    expect(result.exitCode).toBe(0);
+    return JSON.parse(result.stdout.toString()) as { decision?: string; reason?: string };
+  };
+  for (const call of [
+    tool('read_file', { Path: '~/.config/mcp-code/credentials.env' }),
+    tool('read_file', { Path: '~/.config/environment.d/mcp-code.conf' }),
+    tool('run_command', { CommandLine: 'cat ~/.config/mcp-code/credentials.env' }),
+    tool('run_command', { CommandLine: 'cat ~/.config/environment.d/mcp-code.conf' }),
+  ])
+    expect(call).toMatchObject({ decision: 'deny', reason: expect.stringContaining('凭据文件') });
+  for (const [name, args] of [
+    ['call_mcp_tool', { ServerName: 'cgm-code', ToolName: 'search_code' }],
+    ['call_mcp_tool', { server_name: 'cgm_code', tool_name: 'query_repository' }],
+    ['mcp__cgm-code__search_code', {}],
+    ['mcp_cgm_code_list_repositories', {}],
+  ] as const) {
+    const res = tool(name, args);
+    expect(res).toMatchObject({ decision: 'deny', reason: expect.stringContaining('run_command') });
+    expect(res.reason).toContain('mcp-code search');
+  }
+  const other = tool('call_mcp_tool', { ServerName: 'github', ToolName: 'list_issues' });
+  expect(other).toMatchObject({
+    decision: 'deny',
+    reason: expect.stringContaining('改用终端命令'),
+  });
+  expect(other.reason).not.toContain('mcp-code search');
+});

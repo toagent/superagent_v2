@@ -241,3 +241,27 @@ test('snapshot stream shares refresh and releases both cancel and abort subscrip
   controller.abort();
   expect((await other.read()).done).toBe(true);
 });
+
+test('toolKind 对齐三端 cgm-code MCP、Codex mcpToolCall 与 agy 原生工具分类', () => {
+  expect(toolKind('mcp__cgm-code__search_code')).toBe('read');
+  expect(toolKind('mcp_cgm-code_query_repository')).toBe('read');
+  expect(toolKind('mcp__github__list_issues')).toBe('mcp');
+  expect(toolKind('mcp_demo_tool')).toBe('mcp');
+  expect(
+    toolKind('call_mcp_tool', { rawInput: { ServerName: 'cgm-code', ToolName: 'search_code' } })
+  ).toBe('read');
+  expect(
+    toolKind('call_mcp_tool', { rawInput: { ServerName: 'github', ToolName: 'list_issues' } })
+  ).toBe('mcp');
+  expect(toolKind('mcpToolCall', { title: 'cgm-code/search_code' })).toBe('read');
+  expect(toolKind('mcpToolCall', { title: 'github/list_issues' })).toBe('mcp');
+  expect(toolKind('search_code', { title: 'cgm-code/search_code' })).toBe('read');
+  expect(toolKind('list_issues', { title: 'github/list_issues' })).toBe('mcp');
+  expect(toolKind('run_command')).toBe('exec');
+  expect(toolKind('command_execution')).toBe('exec');
+  for (const name of ['read_file', 'view_file', 'list_dir', 'find_by_name', 'grep_search'])
+    expect(toolKind(name), name).toBe('read');
+  for (const name of ['edit_file', 'write_file']) expect(toolKind(name), name).toBe('edit');
+  expect(toolKind('Read', { title: 'cgm-code/Read' })).toBe('read');
+  expect(toolKind('Bash', { title: 'cgm-code/build.sh' })).toBe('exec');
+});

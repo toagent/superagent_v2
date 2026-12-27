@@ -1880,3 +1880,127 @@ test('reportSince, reportRuns, buildReport and reviewWhitelistReport normalize Y
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   }
 });
+
+test('measurementOf、buildReport 与 reportSummary 透传并汇总图谱遥测与重读统计', () => {
+  const root = gitRepo(tmp());
+  const keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const;
+  const saved = keys.map(k => process.env[k]);
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: root, SA_ARCHON_BIN: '' });
+  writeFileSync(join(root, 'plan.json'), JSON.stringify({ packages: [] }));
+  const at = (s: number) => `2026-12-26T00:00:${String(s).padStart(2, '0')}.000Z`;
+  const ev = (event_type: string, step_name: string, order: number, data: object) => ({
+    workflow_run_id: 'r1',
+    event_type,
+    step_name,
+    created_at: at(order),
+    event_order: order,
+    data,
+  });
+  const pe = (step: string, order: number, seq: number, event: object, attemptId = 'a1') =>
+    ev('provider_event', step, order, { attemptId, seq, observedAt: at(order), event });
+  const events = [
+    pe('code-p', 1, 0, { type: 'tool_call', toolCallId: 'g1', name: 'mcp__cgm-code__search_code' }),
+    pe('code-p', 2, 1, {
+      type: 'tool_call_update',
+      toolCallId: 'g1',
+      status: 'completed',
+      output: 'wetamp/src/report.ts:10',
+    }),
+    pe('code-p', 3, 2, {
+      type: 'tool_call',
+      toolCallId: 'r1',
+      name: 'Read',
+      rawInput: { file_path: '/repo/wetamp/src/report.ts' },
+    }),
+    pe('code-p', 4, 3, { type: 'tool_call_update', toolCallId: 'r1', status: 'completed' }),
+    pe('code-p', 5, 4, { type: 'tool_call', toolCallId: 'rg1', name: 'Grep' }),
+    pe('code-p', 6, 5, { type: 'tool_call_update', toolCallId: 'rg1', status: 'completed' }),
+    ev('node_completed', 'code-p', 7, {
+      attempt: { id: 'a1' },
+      invocation: { id: 'i1' },
+      durationMs: 6000,
+    }),
+    ev('node_completed', 'review-p', 8, {
+      attempt: { id: 'a2' },
+      invocation: { id: 'i2' },
+      durationMs: 1000,
+    }),
+  ];
+  const run = {
+    id: 'r1',
+    status: 'completed' as const,
+    started_at: at(0),
+    completed_at: at(9),
+    output_root: root,
+    nodes: [],
+  };
+  const measured = measurementOf(run, events, null);
+  expect(measured.nodes[0]).toMatchObject({
+    node: 'code-p',
+    codegraph_calls: 1,
+    rg_glob_calls: 1,
+    post_graph_rereads: 1,
+  });
+  expect(measured.nodes[1]).toMatchObject({
+    node: 'review-p',
+    codegraph_calls: 'unknown',
+    rg_glob_calls: 'unknown',
+    post_graph_rereads: 'unknown',
+  });
+  const db = new Database(join(root, 'archon.db'));
+  db.run(
+    'CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, started_at TEXT, completed_at TEXT, metadata TEXT)'
+  );
+  db.run(
+    'CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, created_at TEXT, event_order INTEGER, data TEXT)'
+  );
+  db.run(
+    `INSERT INTO remote_agent_workflow_runs VALUES ('r1', 'fixture', 'completed', ?, ?, '{}')`,
+    [at(0), at(9)]
+  );
+  const ins = db.prepare('INSERT INTO remote_agent_workflow_events VALUES (?, ?, ?, ?, ?, ?)');
+  for (const row of events)
+    ins.run(
+      row.workflow_run_id,
+      row.event_type,
+      row.step_name,
+      row.created_at,
+      row.event_order,
+      JSON.stringify(row.data)
+    );
+  db.close();
+  const ledger = {
+    run_id: 'r1',
+    archon_run_id: 'r1',
+    repo: root,
+    gen_dir: root,
+    plan: join(root, 'plan.json'),
+    branch: 'task',
+    workflow: 'fixture',
+    console: 'the workspace agent',
+    started_at: at(0),
+    transcript: '',
+    log: '',
+    recoveries: [],
+  } as unknown as Ledger;
+  try {
+    const rep = buildReport([ledger], undefined, { humanDecisions: true });
+    const expected = {
+      codegraph_calls: 1,
+      rg_glob_calls: 1,
+      post_graph_rereads: 1,
+      unrecognized_actions: 0,
+      attempts_with_codegraph: 1,
+      measured_attempts: 1,
+      unknown_attempts: 1,
+      coverage: '1/2',
+    };
+    expect(rep.codegraph).toEqual(expected);
+    expect(reportSummary(rep).codegraph).toEqual(expected);
+  } finally {
+    keys.forEach((k, i) => {
+      if (saved[i] === undefined) delete process.env[k];
+      else process.env[k] = saved[i];
+    });
+  }
+});

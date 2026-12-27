@@ -477,3 +477,204 @@ test('PROVIDER_TIMING long gaps require explicit activity evidence, including hi
   ])[0];
   expect(mixed.unclassified_gap_ratio).toBe(0.5);
 });
+
+test('PROVIDER_TIMING 剥离防火墙前缀、识别三端图谱与 agy 原生工具且不误判未识别动作', () => {
+  const events: ProviderEventEnvelope['event'][] = [
+    {
+      type: 'tool_call',
+      toolCallId: 's1',
+      name: 'run_command',
+      rawInput: {
+        CommandLine: '. ~/.wetamp/jail/sa-redact.sh; /usr/local/bin/mcp-code search "foo" --repo r',
+      },
+    },
+    {
+      type: 'tool_call',
+      toolCallId: 's2',
+      name: 'Bash',
+      rawInput: {
+        command:
+          'source "/u/.wetamp/jail/sa-redact.sh" && mcp-code info --repo r && mcp-code repos',
+      },
+    },
+    {
+      type: 'tool_call',
+      toolCallId: 's3',
+      name: 'shell',
+      rawInput: { cmd: '. ~/.wetamp/jail/sa-redact.sh; mcp-code status' },
+    },
+    {
+      type: 'tool_call',
+      toolCallId: 's4',
+      name: 'exec_command',
+      rawInput: { command: '. ~/.wetamp/jail/sa-redact.sh; mcp-code install' },
+    },
+    {
+      type: 'tool_call',
+      toolCallId: 's5',
+      name: 'run_command',
+      rawInput: { CommandLine: '. ~/.wetamp/jail/sa-redact.sh; /usr/bin/rg foo | head -n 5' },
+    },
+    {
+      type: 'tool_call',
+      toolCallId: 's6',
+      name: 'Bash',
+      rawInput: { command: '. ~/.wetamp/jail/sa-redact.sh; bun test' },
+    },
+    { type: 'tool_call', toolCallId: 'm1', name: 'mcp__cgm-code__search_code' },
+    { type: 'tool_call', toolCallId: 'm2', name: 'mcp__github__list_issues' },
+    { type: 'tool_call', toolCallId: 'm3', name: 'search_code', title: 'cgm-code/search_code' },
+    {
+      type: 'tool_call',
+      toolCallId: 'm4',
+      name: 'mcpToolCall',
+      title: 'cgm-code/query_repository',
+    },
+    { type: 'tool_call', toolCallId: 'm5', name: 'list_issues', title: 'github/list_issues' },
+    { type: 'tool_call', toolCallId: 'a1', name: 'read_file', rawInput: { Path: 'a.ts' } },
+    {
+      type: 'tool_call',
+      toolCallId: 'a2',
+      name: 'view_file',
+      rawInput: { AbsolutePath: '/repo/b.ts' },
+    },
+    { type: 'tool_call', toolCallId: 'a3', name: 'list_dir' },
+    { type: 'tool_call', toolCallId: 'a4', name: 'find_by_name' },
+    { type: 'tool_call', toolCallId: 'a5', name: 'grep_search' },
+    { type: 'tool_call', toolCallId: 'a6', name: 'edit_file' },
+    { type: 'tool_call', toolCallId: 'a7', name: 'write_file' },
+    {
+      type: 'tool_call',
+      toolCallId: 'a8',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'cgm-code', ToolName: 'repos' },
+    },
+    { type: 'tool_call', toolCallId: 'a9', name: 'mcp_demo_lookup' },
+  ];
+  const rows = [...events.map((ev, i) => row(i, i * 10, ev)), terminal()];
+  const timing = providerTiming('r', rows, ['bun test'])[0];
+  expect(timing).toMatchObject({
+    cmds: 6,
+    mcp_calls: 7,
+    codegraph_calls: 7,
+    rg_glob_calls: 3,
+    post_graph_rereads: 0,
+    unrecognized_actions: 0,
+    agent_ran_acceptance: 1,
+    explore_ratio: 13 / 20,
+  });
+});
+
+test('PROVIDER_TIMING 按同 attempt 精准统计 post_graph_rereads 并在无正文或跨 attempt 时记 0', () => {
+  const rows = [
+    row(
+      0,
+      0,
+      {
+        type: 'tool_call',
+        toolCallId: 'pre',
+        name: 'Read',
+        rawInput: { file_path: '/repo/wetamp/src/report.ts' },
+      },
+      'a1'
+    ),
+    row(1, 10, { type: 'tool_call', toolCallId: 'g1', name: 'mcp__cgm-code__search_code' }, 'a1'),
+    row(
+      2,
+      20,
+      {
+        type: 'tool_call_update',
+        toolCallId: 'g1',
+        status: 'completed',
+        output: JSON.stringify([
+          { text: '命中 wetamp/src/report.ts:12 与 wetamp/src/web/events.ts' },
+        ]),
+      },
+      'a1'
+    ),
+    row(
+      3,
+      30,
+      {
+        type: 'tool_call',
+        toolCallId: 'g2',
+        name: 'run_command',
+        rawInput: { CommandLine: '. ~/.wetamp/jail/sa-redact.sh; mcp-code search "foo" --repo r' },
+      },
+      'a1'
+    ),
+    row(
+      4,
+      40,
+      {
+        type: 'tool_call_update',
+        toolCallId: 'g2',
+        status: 'completed',
+        output: 'wetamp/hooks/guard.cjs:768',
+      },
+      'a1'
+    ),
+    row(
+      5,
+      50,
+      {
+        type: 'tool_call',
+        toolCallId: 'r1',
+        name: 'Read',
+        rawInput: { file_path: '/repo/wetamp/src/report.ts' },
+      },
+      'a1'
+    ),
+    row(
+      6,
+      60,
+      {
+        type: 'tool_call',
+        toolCallId: 'r2',
+        name: 'read_file',
+        rawInput: { Path: './wetamp/hooks/guard.cjs' },
+      },
+      'a1'
+    ),
+    row(
+      7,
+      70,
+      {
+        type: 'tool_call',
+        toolCallId: 'r3',
+        name: 'view_file',
+        rawInput: { AbsolutePath: 'file:///repo/wetamp/src/web/events.ts' },
+      },
+      'a1'
+    ),
+    row(
+      8,
+      80,
+      {
+        type: 'tool_call',
+        toolCallId: 'r4',
+        name: 'Read',
+        rawInput: { file_path: '/repo/wetamp/src/other.ts' },
+      },
+      'a1'
+    ),
+    terminal('node_completed', 'a1'),
+    row(0, 0, { type: 'tool_call', toolCallId: 'g3', name: 'mcp__cgm-code__search_code' }, 'a2'),
+    row(1, 10, { type: 'tool_call_update', toolCallId: 'g3', status: 'completed' }, 'a2'),
+    row(
+      2,
+      20,
+      {
+        type: 'tool_call',
+        toolCallId: 'r5',
+        name: 'Read',
+        rawInput: { file_path: '/repo/wetamp/src/report.ts' },
+      },
+      'a2'
+    ),
+    terminal('node_completed', 'a2'),
+  ];
+  const [a1, a2] = providerTiming('r', rows);
+  expect(a1).toMatchObject({ attempt_id: 'a1', codegraph_calls: 2, post_graph_rereads: 3 });
+  expect(a2).toMatchObject({ attempt_id: 'a2', codegraph_calls: 1, post_graph_rereads: 0 });
+});

@@ -764,8 +764,23 @@ async function decideAgy(payload, env, latestInput) {
     else {
       const alternative = '改用终端命令，输出会经过秘密遮蔽';
       const builtin = AGY_BUILTINS.has(name) || (acp && redline.AGY_ACP_PATH_FIELDS.has(name));
-      if ((name === 'grep_search' || !builtin) && derived)
-        return { decision: 'deny', reason: redline.message('执行工具', '无法预扫或遮蔽工具输出', alternative) };
+      if ((name === 'grep_search' || !builtin) && derived) {
+        const rawServer = args?.ServerName ?? args?.server_name ?? args?.server;
+        const server = typeof rawServer === 'string' ? rawServer.trim().toLowerCase() : '';
+        const cgmTool =
+          (name === 'call_mcp_tool' && /^cgm[-_]code$/i.test(server)) ||
+          (typeof name === 'string' && /cgm[-_]code/i.test(name));
+        return {
+          decision: 'deny',
+          reason: redline.message(
+            '执行工具',
+            '无法预扫或遮蔽工具输出',
+            cgmTool
+              ? '改用 run_command 执行 mcp-code search "<2-5 个符号短词>" --repo <repo>（或 mcp-code info/repos），输出会经过秘密遮蔽'
+              : alternative
+          ),
+        };
+      }
       if (name === 'read_file' || name === 'view_file') {
         const why = agyReadReason(args?.[redline.AGY_PATH_FIELDS.get(name)], cwd, env);
         if (why) return { decision: 'deny', reason: redline.message('读取文件', why, alternative) };

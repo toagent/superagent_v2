@@ -43,12 +43,50 @@ const AGY_MCP_READS = new Map([
   ['cgm-code', new Set(['search_code', 'query_repository', 'list_repositories', 'search_repositories'])],
 ]);
 const GIT_READ = new Set(['status', 'show', 'log', 'diff', 'blame', 'grep', 'ls-files']);
+const MCP_CODE_READ = new Set(['search', 'info', 'repos', 'status', 'verify']);
+const MCP_CODE_VALUE_OPTIONS = new Set([
+  '--url', '--repo', '--branch', '--max-files', '--status', '--clients', '--auth-mode', '--backup',
+]);
+const REDACT_SCRIPT = /(?:^|\/)sa-redact\.sh$/;
 
 function gitReadLabel(args) {
   let i = 0;
   while (['-C', '--git-dir', '--work-tree', '--namespace'].includes(args[i])) i += 2;
   const verb = args[i];
   if (GIT_READ.has(verb) && !args.slice(i + 1).includes('--output')) return `git ${verb}`;
+}
+
+function mcpCodeSubcommand(args) {
+  let optionsEnded = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!optionsEnded && arg === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && MCP_CODE_VALUE_OPTIONS.has(arg.toLowerCase())) {
+      i++;
+      continue;
+    }
+    if (optionsEnded || !arg.startsWith('-')) return arg;
+  }
+}
+
+function mcpCodeReadLabel(args) {
+  const verb = mcpCodeSubcommand(args);
+  return MCP_CODE_READ.has(verb) ? `mcp-code ${verb}` : undefined;
+}
+
+function isRedactSource(segment, next) {
+  if (!segment || segment.pipeFrom || next?.pipeFrom === segment) return false;
+  const { argv, lines, writes } = unwrap(segment.argv);
+  return (
+    !lines.length &&
+    !writes.length &&
+    argv.length === 2 &&
+    (argv[0] === '.' || argv[0] === 'source') &&
+    REDACT_SCRIPT.test(argv[1])
+  );
 }
 
 function sedReads(args) {
@@ -133,7 +171,14 @@ function classifySegment(words, ctx) {
     join(ctx.home, '.wetamp/bin/tasks.sh'), join(ctx.home, '.config/wetamp-bot/bot-api.sh'),
   ].includes(expanded))) return { kind: 'exempt' };
 
-  const label = name === 'git' ? gitReadLabel(args) : READ.get(name)?.(args) ? name : undefined;
+  const label =
+    name === 'git'
+      ? gitReadLabel(args)
+      : name === 'mcp-code'
+        ? mcpCodeReadLabel(args)
+        : READ.get(name)?.(args)
+          ? name
+          : undefined;
   // G-1 only budgets known investigations. Unknown commands are executions for accounting.
   return label ? { kind: 'read', label, recovery: name === 'git' } : { kind: 'exec' };
 }
@@ -168,8 +213,13 @@ function classifyShellCall(parsed, ctx = {}) {
   let recovery = !exec && !parsed.reads.length;
   const pipeline = new Map();
   const labels = [];
-  for (const segment of parsed.segments) {
+  let seenAction = false;
+  for (let i = 0; i < parsed.segments.length; i++) {
+    const segment = parsed.segments[i];
+    if (!seenAction && i + 1 < parsed.segments.length && isRedactSource(segment, parsed.segments[i + 1]))
+      continue;
     const classified = classifySegment(segment.argv, ctx);
+    if (classified.kind !== 'neutral') seenAction = true;
     const source = pipeline.get(segment.pipeFrom);
     if (classified.kind === 'read' && source && !parsed.reads.length && stdinFormatter(segment.argv)) {
       pipeline.set(segment, source);
@@ -190,4 +240,14 @@ function classifyShellCall(parsed, ctx = {}) {
 }
 const classifyShell = (parsed, ctx) => classifyShellCall(parsed, ctx).kind;
 
-module.exports = { classifyShell, classifyTool, classifyShellCall, toolReadLabel, fileReadTool, agyReadLabel };
+module.exports = {
+  classifyShell,
+  classifyTool,
+  classifyShellCall,
+  toolReadLabel,
+  fileReadTool,
+  agyReadLabel,
+  MCP_CODE_READ,
+  mcpCodeSubcommand,
+  isRedactSource,
+};

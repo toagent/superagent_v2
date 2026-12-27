@@ -4,9 +4,25 @@ import {
   type ProviderEventEnvelope,
 } from '@archon/workflows/schemas/provider-event';
 import { createRequire } from 'node:module';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const shell = createRequire(import.meta.url)('../hooks/shell.cjs') as {
-  parse(command: string): { writes: string[]; argvs: string[][] };
+interface ShellSegment {
+  argv: string[];
+  pipeFrom?: ShellSegment;
+}
+const requireHook = createRequire(import.meta.url);
+const shell = requireHook('../hooks/shell.cjs') as {
+  parse(command: string): { writes: string[]; argvs: string[][]; segments: ShellSegment[] };
+  unwrap(argv: string[]): { argv: string[]; lines: string[]; writes: string[] };
+  SHELLS: Set<string>;
+};
+const { MCP_CODE_READ, mcpCodeSubcommand, isRedactSource } = requireHook(
+  '../hooks/command-class.cjs'
+) as {
+  MCP_CODE_READ: Set<string>;
+  mcpCodeSubcommand: (args: readonly string[]) => string | undefined;
+  isRedactSource: (seg: ShellSegment, next?: ShellSegment) => boolean;
 };
 // p90 from the preceding three days: 544 attempts (2026-10-14 efficiency-budget brief).
 const baselines = {
@@ -18,27 +34,219 @@ const baselines = {
 const baseline = (node: string) =>
   Object.entries(baselines).find(([role]) => node === role || node.startsWith(`${role}-`))?.[1];
 
+const SHELL_TOOLS = new Set(['Bash', 'shell', 'exec_command', 'command_execution', 'run_command']);
+const EDIT_TOOLS = new Set([
+  'file_change',
+  'fileChange',
+  'apply_patch',
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'NotebookEdit',
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'create_file',
+]);
+const READ_TOOLS = new Set([
+  'Read',
+  'NotebookRead',
+  'Glob',
+  'Grep',
+  'LS',
+  'read_file',
+  'view_file',
+  'list_dir',
+  'find_by_name',
+  'grep_search',
+]);
+const NON_MCP_BUILTIN = new Set(['StructuredOutput', 'Task', 'spawn_agent', 'invoke_subagent']);
+const FILE_READ_TOOLS = new Set(['Read', 'read_file', 'view_file']);
+const RG_GLOB_TOOLS = new Set(['Grep', 'Glob', 'grep_search', 'find_by_name']);
+const CGM_TOOLS = new Set([
+  'search_code',
+  'query_repository',
+  'list_repositories',
+  'search_repositories',
+]);
+const MCP_CODE_GRAPH = new Set(['search', 'info', 'repos']);
+const SHELL_READS = new Set([
+  'rg',
+  'grep',
+  'cat',
+  'sed',
+  'head',
+  'tail',
+  'ls',
+  'find',
+  'fd',
+  'pwd',
+  'git',
+  'mcp-code',
+]);
+const SHELL_NEUTRAL = new Set(['cd', 'true', 'false']);
+const GIT_READ = new Set(['status', 'diff', 'show', 'log', 'blame', 'grep', 'ls-files']);
+const LEADING_REDACT_TEXT =
+  /^\s*(?:\.|source)\s+(?:"[^"]*sa-redact\.sh"|'[^']*sa-redact\.sh'|\S*sa-redact\.sh)\s*(?:;|&&)\s*/;
+const GRAPH_FILE_PATH =
+  /(?<![A-Za-z0-9_.:/-])(?:\.?\/)?(?:[A-Za-z0-9._@-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?=(?::\d+)?(?:[^A-Za-z0-9_./-]|$))/g;
+const isCgmServer = (value: unknown): boolean =>
+  typeof value === 'string' && /^cgm[-_]code$/i.test(value.trim());
+
+function stripLeadingRedact(command: string): string {
+  let text = command;
+  while (LEADING_REDACT_TEXT.test(text)) text = text.replace(LEADING_REDACT_TEXT, '');
+  return text;
+}
+function gitSubcommand(args: readonly string[]): string | undefined {
+  let i = 0;
+  while (['-C', '--git-dir', '--work-tree', '--namespace'].includes(args[i] ?? '')) i += 2;
+  return args[i];
+}
+const isInlineShell = (cmd: string, args: readonly string[]): boolean =>
+  (shell.SHELLS.has(cmd) &&
+    args.some(
+      (arg, i) =>
+        /^-[a-z]*c[a-z]*$/.test(arg) &&
+        i + 1 < args.length &&
+        args.slice(0, i).every(o => /^-[a-z]+$/.test(o))
+    )) ||
+  (cmd === 'eval' && args.length > 0);
+function effectiveSegments(segments: readonly ShellSegment[]) {
+  const out: { cmd: string; args: string[]; pipeFrom?: ShellSegment }[] = [];
+  let seenAction = false;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i],
+      { argv } = shell.unwrap(seg.argv);
+    if (!argv.length) continue;
+    const cmd = basename(argv[0]),
+      args = argv.slice(1);
+    if (isInlineShell(cmd, args)) continue;
+    if (!seenAction && i + 1 < segments.length && isRedactSource(seg, segments[i + 1])) continue;
+    if (!SHELL_NEUTRAL.has(cmd)) seenAction = true;
+    out.push({ cmd, args, pipeFrom: seg.pipeFrom });
+  }
+  return out;
+}
+export function classifyMcpCall(action: { name: string; title?: unknown; rawInput?: unknown }) {
+  const { name } = action,
+    title = typeof action.title === 'string' ? action.title : undefined;
+  if (/^mcp__cgm[-_]code__/i.test(name) || /^mcp_cgm[-_]code_/i.test(name))
+    return { isMcp: true, isCodegraph: true };
+  if (name.startsWith('mcp__') || name.startsWith('mcp_'))
+    return { isMcp: true, isCodegraph: false };
+  if (name === 'call_mcp_tool' || name === 'mcpToolCall') {
+    const input = object(action.rawInput);
+    const server = input?.ServerName ?? input?.server_name ?? input?.server;
+    const tool = input?.ToolName ?? input?.tool_name ?? input?.tool;
+    const hasServer = typeof server === 'string' && server.trim().length > 0;
+    return {
+      isMcp: true,
+      isCodegraph:
+        isCgmServer(server) ||
+        (title !== undefined && /^cgm[-_]code\//i.test(title)) ||
+        (!hasServer && typeof tool === 'string' && CGM_TOOLS.has(tool)),
+    };
+  }
+  if (
+    title !== undefined &&
+    !SHELL_TOOLS.has(name) &&
+    !EDIT_TOOLS.has(name) &&
+    !READ_TOOLS.has(name) &&
+    !NON_MCP_BUILTIN.has(name)
+  ) {
+    if (/^cgm[-_]code\//i.test(title)) return { isMcp: true, isCodegraph: true };
+    const slash = title.indexOf('/');
+    if (
+      slash > 0 &&
+      title.slice(slash + 1) === name &&
+      /^[A-Za-z0-9._-]+$/.test(title.slice(0, slash))
+    )
+      return { isMcp: true, isCodegraph: isCgmServer(title.slice(0, slash)) };
+  }
+  return CGM_TOOLS.has(name)
+    ? { isMcp: true, isCodegraph: true }
+    : { isMcp: false, isCodegraph: false };
+}
+function normalizeFilePath(value: string): string | undefined {
+  let raw = value.trim();
+  if (!raw) return undefined;
+  if (/^file:/i.test(raw)) {
+    try {
+      raw = fileURLToPath(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  return (
+    raw.replaceAll('\\', '/').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/$/, '') ||
+    undefined
+  );
+}
+function collectStrings(value: unknown, out: string[]): void {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out);
+  else if (value && typeof value === 'object')
+    for (const item of Object.values(value)) collectStrings(item, out);
+}
+function extractGraphPaths(output: string): string[] {
+  const texts: string[] = [],
+    trimmed = output.trim();
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      collectStrings(JSON.parse(trimmed), texts);
+    } catch {
+      texts.push(output.replace(/\\n|\\r|\\t/g, ' '));
+    }
+  } else texts.push(output);
+  const paths = new Set<string>();
+  for (const text of texts)
+    for (const match of text.matchAll(GRAPH_FILE_PATH)) {
+      const normalized = normalizeFilePath(match[0]);
+      if (normalized) paths.add(normalized);
+    }
+  return [...paths];
+}
+function readToolPath(
+  event: Extract<ProviderEventEnvelope['event'], { type: 'tool_call' }>
+): string | undefined {
+  if (!FILE_READ_TOOLS.has(event.name)) return undefined;
+  const input = object(event.rawInput);
+  const raw = input?.file_path ?? input?.Path ?? input?.AbsolutePath ?? input?.path;
+  return typeof raw === 'string' ? normalizeFilePath(raw) : undefined;
+}
+function matchesGraphPath(readPath: string, graphFiles: ReadonlySet<string>): boolean {
+  for (const file of graphFiles)
+    if (
+      readPath === file ||
+      readPath.endsWith(`/${file}`) ||
+      (readPath.includes('/') && file.endsWith(`/${readPath}`))
+    )
+      return true;
+  return false;
+}
+
 function providerCommand(event: ProviderEventEnvelope['event']): string | undefined {
   if (event.type !== 'tool_call') return undefined;
-  if (!['command_execution', 'shell', 'exec_command', 'Bash'].includes(event.name))
-    return undefined;
+  if (!SHELL_TOOLS.has(event.name)) return undefined;
   const input = object(event.rawInput),
-    command = input?.command ?? input?.cmd ?? event.title;
+    command = input?.command ?? input?.cmd ?? input?.CommandLine ?? event.title;
   return typeof command === 'string' ? command : undefined;
 }
 
 // prettier-ignore
 function editAction(event: ProviderEventEnvelope['event']): boolean | 'unknown' {
   if (event.type !== 'tool_call') return false;
-  if (['file_change', 'fileChange', 'apply_patch'].includes(event.name)) return true;
-  if (!['command_execution', 'shell', 'exec_command', 'Bash'].includes(event.name)) return false;
+  if (EDIT_TOOLS.has(event.name)) return true;
+  if (!SHELL_TOOLS.has(event.name)) return false;
   const command = providerCommand(event);
   if (command === undefined) return 'unknown';
   try {
     const parsed = shell.parse(command);
-    return parsed.writes.length > 0 || parsed.argvs.some(argv =>
-      argv[0] === 'apply_patch' ||
-      (argv[0] === 'sed' && argv.slice(1).some(arg => /^-[^-]*i|^--in-place/.test(arg))));
+    return parsed.writes.length > 0 || effectiveSegments(parsed.segments).some(({ cmd, args }) =>
+      cmd === 'apply_patch' || (cmd === 'sed' && args.some(arg => /^-[^-]*i|^--in-place/.test(arg))));
   } catch { return 'unknown'; }
 }
 
@@ -186,25 +394,79 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
     const edit = unique.find(e => editAction(e.event) !== false);
     const firstEdit = complete ? (edit ? editAction(edit.event) === true
       ? utcClock(edit.observedAt) - utcClock(first.observedAt) : 'unknown' : null) : 'unknown';
-    const actions = unique.flatMap<{ name: string; title?: string; rawInput?: unknown }>(e => e.event.type === 'tool_call' ? [e.event] :
-      e.event.type === 'subtask' && e.event.taskType === 'command_execution' && e.event.status === 'started'
-        ? [{ name: 'command_execution', title: e.event.description }] : []);
-    const commands = actions.filter(e => ['Bash', 'shell', 'exec_command', 'command_execution'].includes(e.name));
     const agentRanAcceptance = unique.filter(e => {
       const command = providerCommand(e.event);
-      return command !== undefined && acceptance.has(command);
+      return command !== undefined && (acceptance.has(command) || acceptance.has(stripLeadingRedact(command)));
     }).length;
-    const reads = new Set(['rg', 'grep', 'cat', 'sed', 'head', 'tail', 'ls', 'find', 'pwd', 'git', 'mcp-code']);
-    let explore = actions.filter(e => ['Read', 'Glob', 'Grep'].includes(e.name)).length, unrecognized = 0;
-    for (const command of commands) {
-      const input = 'rawInput' in command ? object(command.rawInput) : undefined;
-      const text = input?.command ?? input?.cmd ?? command.title;
-      if (typeof text !== 'string') { unrecognized++; continue; }
-      try { const parsed = shell.parse(text), argvs = parsed.argvs; explore += Number(!parsed.writes.length && argvs.length > 0 && argvs.every(a => reads.has(a[0]) && (a[0] !== 'git' || ['status', 'diff', 'show', 'log'].includes(a[1])) && (a[0] !== 'sed' || !a.slice(1).some(v => /^-[^-]*i|^--in-place/.test(v))))); }
-      catch { unrecognized++; }
+    let actionCount = 0, cmdCount = 0, explore = 0, unrecognized = 0, mcpCalls = 0, codegraphCalls = 0, rgGlobCalls = 0, postGraphRereads = 0;
+    const graphCallIds = new Set<string>();
+    const graphFiles = new Set<string>();
+    for (const envelope of unique) {
+      const ev = envelope.event;
+      if (ev.type === 'tool_call_update') {
+        if (graphCallIds.has(ev.toolCallId) && ev.status === 'completed' && typeof ev.output === 'string' && ev.output.length > 0)
+          for (const file of extractGraphPaths(ev.output)) graphFiles.add(file);
+        continue;
+      }
+      const action = ev.type === 'tool_call'
+        ? ev
+        : ev.type === 'subtask' && ev.taskType === 'command_execution' && ev.status === 'started'
+          ? { name: 'command_execution', title: ev.description }
+          : undefined;
+      if (!action) continue;
+      actionCount++;
+      if (SHELL_TOOLS.has(action.name)) {
+        cmdCount++;
+        const input = 'rawInput' in action ? object(action.rawInput) : undefined;
+        const text = input?.command ?? input?.cmd ?? input?.CommandLine ?? action.title;
+        if (typeof text !== 'string') { unrecognized++; continue; }
+        try {
+          const parsed = shell.parse(text);
+          const active = effectiveSegments(parsed.segments).filter(s => !SHELL_NEUTRAL.has(s.cmd));
+          explore += Number(!parsed.writes.length && active.length > 0 && active.every(s => {
+            if (!SHELL_READS.has(s.cmd)) return false;
+            if (s.cmd === 'git') return GIT_READ.has(gitSubcommand(s.args) ?? '');
+            if (s.cmd === 'sed') return !s.args.some(v => /^-[^-]*i|^--in-place/.test(v));
+            if (s.cmd === 'mcp-code') return MCP_CODE_READ.has(mcpCodeSubcommand(s.args) ?? '');
+            return true;
+          }));
+          let shellGraph = 0;
+          for (const s of active) {
+            if (s.cmd === 'mcp-code' && MCP_CODE_GRAPH.has(mcpCodeSubcommand(s.args) ?? '')) shellGraph++;
+            else if (s.cmd === 'rg' || s.cmd === 'find' || s.cmd === 'fd' ||
+              (s.cmd === 'grep' && !s.pipeFrom) || (s.cmd === 'git' && gitSubcommand(s.args) === 'grep'))
+              rgGlobCalls++;
+          }
+          if (shellGraph > 0) {
+            codegraphCalls += shellGraph;
+            if (ev.type === 'tool_call') graphCallIds.add(ev.toolCallId);
+          }
+        } catch { unrecognized++; }
+        continue;
+      }
+      const mcp = classifyMcpCall(action);
+      if (mcp.isMcp) {
+        mcpCalls++;
+        if (mcp.isCodegraph) {
+          codegraphCalls++;
+          explore++;
+          if (ev.type === 'tool_call') graphCallIds.add(ev.toolCallId);
+        }
+        continue;
+      }
+      if (READ_TOOLS.has(action.name)) {
+        explore++;
+        if (RG_GLOB_TOOLS.has(action.name)) rgGlobCalls++;
+        if (ev.type === 'tool_call' && graphFiles.size > 0) {
+          const target = readToolPath(ev);
+          if (target && matchesGraphPath(target, graphFiles)) postGraphRereads++;
+        }
+        continue;
+      }
+      if (EDIT_TOOLS.has(action.name)) continue;
+      unrecognized++;
     }
-    const recognized = complete && actions.length > 0;
-    unrecognized += actions.filter(e => !['Bash', 'shell', 'exec_command', 'command_execution', 'Read', 'Glob', 'Grep', 'file_change', 'fileChange', 'apply_patch'].includes(e.name) && !e.name.startsWith('mcp__')).length;
+    const recognized = complete && actionCount > 0;
     const invocation = object(object(terminal?.data)?.invocation)?.id;
     const limits = baseline(group.node), reasons: string[] = [];
     if (limits && typeof window === 'object' && window.duration_ms > limits[0])
@@ -216,9 +478,12 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
       run: group.run, node: group.node, attempt_id: group.attempt,
       agent_ran_acceptance: agentRanAcceptance,
       invocation_id: typeof invocation === 'string' ? invocation : 'unknown',
-      cmds: recognized ? commands.length : missing,
-      explore_ratio: recognized ? explore / actions.length : missing, unrecognized_actions: complete ? unrecognized : missing,
-      mcp_calls: recognized ? actions.filter(e => e.name.startsWith('mcp__')).length : missing,
+      cmds: recognized ? cmdCount : missing,
+      explore_ratio: recognized ? explore / actionCount : missing, unrecognized_actions: complete ? unrecognized : missing,
+      mcp_calls: recognized ? mcpCalls : missing,
+      codegraph_calls: recognized ? codegraphCalls : missing,
+      rg_glob_calls: recognized ? rgGlobCalls : missing,
+      post_graph_rereads: recognized ? postGraphRereads : missing,
       // Arrival gaps include transport; they are not native server reasoning clocks.
       think_gap_ms: recognized ? (typeof window === 'object' && closed ? window.duration_ms - knownMs : 'unknown') : missing,
       window: missing === 'n/a' ? missing : window, request_at: missing, first_token_ms: missing,

@@ -129,3 +129,37 @@ test('G-1 custom rules choose the longest prefix and custom tools replace defaul
       'Invalid commander_gate policy'
     );
 });
+
+test('command-class 跳过前置 sa-redact.sh source 并按子命令拆分 mcp-code 读写', () => {
+  const { classifyShellCall } = requireHook('../hooks/command-class.cjs') as {
+    classifyShellCall: (
+      parsed: unknown,
+      ctx?: object
+    ) => { kind: Classification; labels: string[] };
+  };
+  const run = (line: string) => classifyShellCall(parse(line), { home: '/Users/u' });
+  expect(run('. ~/.wetamp/jail/sa-redact.sh; rg foo | head -n 5')).toMatchObject({
+    kind: 'read',
+    labels: ['rg'],
+  });
+  expect(run('source "/Users/u/.wetamp/jail/sa-redact.sh" && git status')).toMatchObject({
+    kind: 'read',
+    labels: ['git status'],
+  });
+  expect(run('. ~/.wetamp/jail/sa-redact.sh; bun test')).toMatchObject({ kind: 'exec' });
+  expect(run('. ~/.wetamp/jail/sa-redact.sh')).toMatchObject({ kind: 'exec' });
+  for (const [cmd, verb] of [
+    ['mcp-code search "foo" --repo demo', 'search'],
+    ['/usr/local/bin/mcp-code --url https://x info --repo demo', 'info'],
+    ['. ~/.wetamp/jail/sa-redact.sh; mcp-code repos', 'repos'],
+    ['mcp-code status', 'status'],
+    ['mcp-code verify', 'verify'],
+  ] as const)
+    expect(run(cmd), cmd).toMatchObject({ kind: 'read', labels: [`mcp-code ${verb}`] });
+  for (const cmd of [
+    'mcp-code install',
+    '/usr/local/bin/mcp-code uninstall',
+    '. ~/.wetamp/jail/sa-redact.sh; mcp-code rollback',
+  ])
+    expect(run(cmd), cmd).toMatchObject({ kind: 'exec' });
+});

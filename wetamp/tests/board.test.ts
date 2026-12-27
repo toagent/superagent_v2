@@ -1225,6 +1225,7 @@ test('summarize, report and the board share one summary', async () => {
     critical_path,
     measurement,
     provider_timing,
+    codegraph,
     agent_ran_acceptance,
     slow_nodes,
     jobs,
@@ -1240,6 +1241,7 @@ test('summarize, report and the board share one summary', async () => {
   expect(requirements).toEqual({ g: {}, f: {} });
   expect(measurement).toMatchObject({ 'g/a-g': expect.anything(), 'f/a-f': expect.anything() });
   expect(provider_timing).toMatchObject({ 'g/a-g': expect.anything(), 'f/a-f': expect.anything() });
+  expect(codegraph).toMatchObject({ codegraph_calls: 0, rg_glob_calls: 0, post_graph_rereads: 0 });
   expect(agent_ran_acceptance).toBe(0);
   expect(slow_nodes).toEqual([]);
   expect(recorded_blockers).toEqual([]);

@@ -202,7 +202,9 @@ export function measurementOf(run: RunView, events: Event[], plan: Plan | null, 
       ...(packages?.some(p => p.review) ? ['review:true'] : []),
       ...(check?.structured_output?.risk === 'G2' && packages && !packages.some(p => p.risk === 'G2') ? ['runtime:other'] : [])] : [];
     return [{ node, type: authored.split('-')[0], invocation: (d?.invocation?.id ?? '').length ? d?.invocation?.id : 'unknown', attempt: (d?.attempt?.id ?? '').length ? d?.attempt?.id : 'unknown', terminal: e.event_type,
-      cumulative_ms: measured ? duration : 'unknown', cmds: timing?.cmds ?? missing, explore_ratio: timing?.explore_ratio ?? missing, mcp_calls: timing?.mcp_calls ?? missing, model_turns: timing?.model_turns ?? missing, think_gap_ms: timing?.think_gap_ms ?? missing,
+      cumulative_ms: measured ? duration : 'unknown', cmds: timing?.cmds ?? missing, explore_ratio: timing?.explore_ratio ?? missing, mcp_calls: timing?.mcp_calls ?? missing,
+      codegraph_calls: timing?.codegraph_calls ?? missing, rg_glob_calls: timing?.rg_glob_calls ?? missing, post_graph_rereads: timing?.post_graph_rereads ?? missing,
+      model_turns: timing?.model_turns ?? missing, think_gap_ms: timing?.think_gap_ms ?? missing,
       review_trigger: isReview ? { reasons: triggers.length ? triggers : ['unknown'], glob: 'unknown', symlink: 'unknown', gitlink: 'unknown' } : undefined }];
   });
   const counts = new Map<string, number>();
