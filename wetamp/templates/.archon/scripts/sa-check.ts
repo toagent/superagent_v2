@@ -649,6 +649,12 @@ const runtimeEnvironment = (key: string): boolean =>
   RUNTIME_ENVIRONMENT.some(pattern => pattern.test(key)) ||
   key === 'CLAUDECODE' ||
   (key.startsWith('CLAUDE_CODE_') && !CLAUDE_CODE_AUTH_ENV.has(key));
+const CODING_SESSION_ENV = new Set([
+  'SA_POLICY_PATH',
+  'SA_PKG_SIZE',
+  'SA_PKG_THOROUGH',
+  'SA_CODEX_EFFORT',
+]);
 export const projectEnvironment = (values: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
     Object.entries(values).filter(
@@ -656,6 +662,7 @@ export const projectEnvironment = (values: NodeJS.ProcessEnv): NodeJS.ProcessEnv
         !k.startsWith('INPUTS_') &&
         !NODE_CONTRACT_ENV.includes(k) &&
         !runtimeEnvironment(k) &&
+        !CODING_SESSION_ENV.has(k) &&
         !['SA_COORD_ADMISSION', 'SUPERAGENT_ROLE'].includes(k)
     )
   ),
@@ -738,15 +745,37 @@ const completeCachedResult = (saved: CachedCommandResult, report: boolean): bool
 
 // prettier-ignore
 const cacheJson = (value: unknown): string => JSON.stringify(value, (key: string, item: unknown): unknown => key === 'resource' ? undefined : item);
+// prettier-ignore
+const packageRequirementContract = (pkgs: readonly Pkg[]) =>
+  pkgs.map(({ id, accept, requirements }) => ({ id, accept, ...(requirements ? { requirements } : {}) }));
+// prettier-ignore
+const acceptanceEnvKey = (p: Plan, pkgs: readonly Pkg[]): string =>
+  sha(cacheJson(pkgs.some(pkg => pkg.requirements) ? [environmentChecks(p), packageRequirementContract(pkgs)] : environmentChecks(p)));
+const conflictingResourceCachePaths = (
+  checks: readonly Check[],
+  head: string,
+  tree: string,
+  envKey: string,
+  environment: string
+): Set<string> => {
+  const seen = new Map<string, boolean>(),
+    conflicts = new Set<string>();
+  if (!tree || !environment) return conflicts;
+  for (const c of checks) {
+    const path = acceptanceCachePath(head, tree, c, envKey, environment),
+      hasResource = Boolean(c.resource),
+      prev = seen.get(path);
+    if (prev === undefined) seen.set(path, hasResource);
+    else if (prev !== hasResource) conflicts.add(path);
+  }
+  return conflicts;
+};
 export function acceptanceCacheReady(cwd = process.cwd()): boolean {
   const p = plan(),
     ids = env('PKGS').split(',').filter(Boolean);
   const packages = p.packages.filter(pkg => ids.includes(pkg.id));
   const checks = packages.flatMap(pkg => pkg.accept);
-  // prettier-ignore
-  const requirements = packages.map(({ id, accept, requirements }) => ({ id, accept, ...(requirements ? { requirements } : {}) }));
-  // prettier-ignore
-  const envKey = sha(cacheJson(packages.some(pkg => pkg.requirements) ? [environmentChecks(p), requirements] : environmentChecks(p)));
+  const envKey = acceptanceEnvKey(p, packages);
   const revision = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', 'HEAD', 'HEAD^{tree}'], {
     stdout: 'pipe',
     stderr: 'pipe',
@@ -755,10 +784,11 @@ export function acceptanceCacheReady(cwd = process.cwd()): boolean {
   if (revision.exitCode !== 0) return false;
   const [head, tree] = revision.stdout.toString().trim().split('\n');
   const environment = environmentIdentity(projectEnvironment(process.env));
+  const conflicts = conflictingResourceCachePaths(checks, head, tree, envKey, environment);
   return checks.every(check => {
     if (check.cache === false) return false;
     const path = acceptanceCachePath(head, tree, check, envKey, environment);
-    if (!existsSync(path)) return false;
+    if (conflicts.has(path) || !existsSync(path)) return false;
     try {
       return completeCachedResult(
         JSON.parse(readFileSync(path, 'utf8')) as CachedCommandResult,
@@ -854,7 +884,8 @@ async function run(
   results: CommandResult[] = [],
   retryFailure = true,
   artifactTag = env('TAG'),
-  rerun: readonly string[] = []
+  rerun: readonly string[] = [],
+  beforeCacheWrite?: () => void
 ): Promise<string[]> {
   const failed: string[] = [];
   const commandEnv =
@@ -867,6 +898,13 @@ async function run(
   const [head = '', tree = ''] = revision?.exitCode === 0 ? revision.stdout.toString().trim().split('\n') : [];
   const environment =
     tree && checks.some(c => c.cache !== false) ? environmentIdentity(commandEnv) : '';
+  const conflictingResourcePaths = conflictingResourceCachePaths(
+    checks,
+    head,
+    tree,
+    envKey,
+    environment
+  );
   for (const c of checks) {
     if (c.requires_prior_pass && failed.length) {
       const at = new Date().toISOString();
@@ -885,7 +923,8 @@ async function run(
       continue;
     }
     // prettier-ignore
-    const hit = tree && c.cache !== false ? acceptanceCachePath(head, tree, c, envKey, environment) : '';
+    const rawHit = tree && c.cache !== false ? acceptanceCachePath(head, tree, c, envKey, environment) : '';
+    const hit = rawHit && !conflictingResourcePaths.has(rawHit) ? rawHit : '';
     if (hit && !rerun.includes(c.cmd) && existsSync(hit)) {
       let saved: CachedCommandResult = {};
       try {
@@ -1143,11 +1182,13 @@ async function run(
       failures.push(failure);
     }
     if (hit && passed && !flaky) {
+      beforeCacheWrite?.();
       mkdirSync(dirname(hit), { recursive: true });
+      const tmpPath = `${hit}.${String(process.pid)}.tmp`;
       writeFileSync(
-        hit,
+        tmpPath,
         JSON.stringify({
-          tag: env('TAG'),
+          tag: artifactTag || env('TAG'),
           failure: null,
           pass: passed,
           exit: code,
@@ -1161,6 +1202,7 @@ async function run(
           summary: { pass: 1, fail: 0, skip: 0, retry: 0 },
         })
       );
+      renameSync(tmpPath, hit);
     }
   }
   return failed;
@@ -1538,19 +1580,9 @@ async function acceptOnce(
   const scopeIds = (env('SCOPE_PKGS') || env('PKGS')).split(',');
   const covered = p.packages.filter(k => scopeIds.includes(k.id));
   const checks = pkgs.flatMap(k => k.accept);
-  const requirementContract = pkgs.map(({ id, accept, requirements }) => ({
-    id,
-    accept,
-    ...(requirements ? { requirements } : {}),
-  }));
+  const requirementContract = packageRequirementContract(pkgs);
   // 声明环境契约与实际传入环境分别绑定；缓存上下文只属于本 run 的 ARTIFACTS_DIR。
-  const envKey = sha(
-    cacheJson(
-      pkgs.some(k => k.requirements)
-        ? [environmentChecks(p), requirementContract]
-        : environmentChecks(p)
-    )
-  );
+  const envKey = acceptanceEnvKey(p, pkgs);
   const dirty = git('status', '--porcelain').trim();
   const failures: CheckFailure[] = dependency.environment.failures.map(f => ({
     command: 'env-precheck',
@@ -4057,11 +4089,95 @@ function land() {
 }
 export type Land = ReturnType<typeof land>;
 
+async function warmAccept() {
+  if (!artifacts || !env('PLAN'))
+    throw new Error('warmAccept: ARTIFACTS_DIR or INPUTS_PLAN missing');
+  const ids = [...new Set(env('PKGS').split(',').filter(Boolean))],
+    p = plan(),
+    pkgs = p.packages.filter(k => ids.includes(k.id));
+  if (!ids.length || pkgs.length !== ids.length)
+    throw new Error(`warmAccept: invalid PKGS ${env('PKGS')}`);
+  const readCleanRevision = () => {
+    if (git('status', '--porcelain').trim())
+      throw new Error('warmAccept: uncommitted changes; run git commit first');
+    return {
+      head: git('rev-parse', '--verify', 'HEAD^{commit}').trim(),
+      tree: git('rev-parse', '--verify', 'HEAD^{tree}').trim(),
+    };
+  };
+  const assertUnchangedClean = (base: { head: string; tree: string }) => {
+    const cur = readCleanRevision();
+    if (cur.head !== base.head || cur.tree !== base.tree)
+      throw new Error('warmAccept: HEAD or tree changed during warmAccept');
+  };
+  const base = readCleanRevision(),
+    allChecks = pkgs.flatMap(k => k.accept),
+    envKey = acceptanceEnvKey(p, pkgs);
+  const environment = allChecks.some(c => c.cache !== false)
+    ? environmentIdentity(projectEnvironment(process.env))
+    : '';
+  const conflictingResourcePaths = conflictingResourceCachePaths(
+    allChecks,
+    base.head,
+    base.tree,
+    envKey,
+    environment
+  );
+  const warmLog = join(artifacts, 'warm-accept.log'),
+    failures: CheckFailure[] = [],
+    results: CommandResult[] = [];
+  let priorSkipped = false,
+    warmed = 0,
+    skipped = 0;
+  for (const c of allChecks) {
+    const cachePath =
+      c.cache !== false && environment
+        ? acceptanceCachePath(base.head, base.tree, c, envKey, environment)
+        : '';
+    if (
+      Boolean(c.resource) ||
+      c.cache === false ||
+      (cachePath && conflictingResourcePaths.has(cachePath))
+    ) {
+      priorSkipped = true;
+      skipped++;
+      continue;
+    }
+    if (c.requires_prior_pass && priorSkipped) {
+      skipped++;
+      continue;
+    }
+    assertUnchangedClean(base);
+    const failed = await run(
+      [c],
+      warmLog,
+      undefined,
+      envKey,
+      failures,
+      results,
+      true,
+      'warm-accept',
+      [],
+      () => {
+        assertUnchangedClean(base);
+      }
+    );
+    if (failed.length) {
+      emit({ ok: false, warmed, skipped, failed });
+      process.exitCode = 1;
+      return;
+    }
+    warmed++;
+  }
+  emit({ ok: true, warmed, skipped });
+}
+
 if (import.meta.main) {
   const kinds: Partial<Record<string, () => unknown>> = {
     env: environment,
     ruler,
     accept,
+    warmAccept,
     settle,
     gate,
     land,

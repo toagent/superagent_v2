@@ -5720,3 +5720,107 @@ test('unresolved completeness blocker prevents verified requirement summary', ()
     }).decision.requirements?.status
   ).toBe('verified');
 });
+
+test('warmAccept filters 4 coding session env keys, hits acceptOnce with requirements, and misses on business env', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    p = join(root, 'plan.json'),
+    counter = join(root, 'n');
+  writeFileSync(
+    p,
+    JSON.stringify({
+      packages: [
+        {
+          id: 'a',
+          requirements: [{ id: 'r1', text: 'R1', verified_by: [0] }],
+          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
+        },
+      ],
+    })
+  );
+  const codingEnv = {
+    SA_POLICY_PATH: '/tmp/p.json',
+    SA_PKG_SIZE: 'M',
+    SA_PKG_THOROUGH: '0',
+    SA_CODEX_EFFORT: 'high',
+    APP_MODE: 'v1',
+  };
+  const warmed = runScript(repo, { kind: 'warmAccept', plan: p, pkgs: 'a' }, SCRIPT, codingEnv);
+  expect(warmed.code, warmed.err).toBe(0);
+  expect(warmed.out).toMatchObject({ ok: true, warmed: 1, skipped: 0 });
+  const hit = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a' }, SCRIPT, {
+    APP_MODE: 'v1',
+  });
+  expect(hit.out, hit.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+  expect(readFileSync(join(hit.art, 'verify-a.log'), 'utf8')).toContain(
+    '# reused pass from warm-accept'
+  );
+  const miss = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-b' }, SCRIPT, {
+    APP_MODE: 'v2',
+  });
+  expect(miss.out, miss.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+});
+
+test('conflicting resource cache paths skip warmAccept, bypass cache into acquireResource, and guard requires_prior_pass', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    p = join(root, 'plan.json');
+  const counter = join(root, 'n'),
+    after = join(root, 'after'),
+    lock = join(root, 'resource.lock');
+  const cmd = `echo x >> '${counter}'`;
+  writeFileSync(
+    p,
+    JSON.stringify({
+      packages: [
+        {
+          id: 'a',
+          accept: [
+            { cmd, timeout_s: 5, cache: true },
+            { cmd, timeout_s: 5, cache: true, resource: 'heavy-test' },
+            { cmd: `echo y >> '${after}'`, timeout_s: 5, cache: true, requires_prior_pass: true },
+          ],
+        },
+      ],
+    })
+  );
+  const warmed = runScript(repo, { kind: 'warmAccept', plan: p, pkgs: 'a' }, SCRIPT, {
+    SA_HEAVY_LOCK_FILE: lock,
+  });
+  expect(warmed.code, warmed.err).toBe(0);
+  expect(warmed.out).toMatchObject({ ok: true, warmed: 0, skipped: 3 });
+  expect(existsSync(counter)).toBe(false);
+  expect(existsSync(after)).toBe(false);
+  expect(existsSync(`${lock}.queue`)).toBe(false);
+  const verified = runScript(
+    repo,
+    { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a' },
+    SCRIPT,
+    { SA_HEAVY_LOCK_FILE: lock }
+  );
+  expect(verified.out, verified.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+  expect(readFileSync(after, 'utf8')).toBe('y\n');
+  expect(existsSync(`${lock}.queue`)).toBe(true);
+  expect(typeof (verified.out as Accept).command_results?.[1]?.queued_at).toBe('string');
+});
+
+test('warmAccept fails before cache write when a check dirties worktree and leaves zero cache entries', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    p = join(root, 'plan.json');
+  writeFileSync(
+    p,
+    JSON.stringify({
+      packages: [{ id: 'a', accept: [{ cmd: 'touch dirty.tmp', timeout_s: 5, cache: true }] }],
+    })
+  );
+  const res = runScript(repo, { kind: 'warmAccept', plan: p, pkgs: 'a' }, SCRIPT);
+  expect(res.code).not.toBe(0);
+  expect(res.err).toContain('uncommitted changes');
+  const cacheDir = join(res.art, 'accept-cache');
+  const entries = existsSync(cacheDir) ? readdirSync(cacheDir).filter(f => f !== '.key') : [];
+  expect(entries).toEqual([]);
+});

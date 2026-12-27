@@ -168,12 +168,16 @@ case "$mode" in
     [ -n "$dry" ] || publish_mode controller; exit 0;;
   *) exec bun "$WETAMP/src/install-hooks.ts" "$mode" ${dry:+"$dry"};;
 esac
+has_shared_node_modules() {
+  { [ -L "$WETAMP/node_modules" ] && [ -d "$WETAMP/node_modules" ]; } ||
+    { [ -L "$WETAMP/../node_modules" ] && [ -d "$WETAMP/../node_modules" ]; }
+}
 if [ "$mode" = --remote-hooks ]; then
   command -v node >/dev/null || { echo "install.sh --remote-hooks: node not found" >&2; exit 1; }
   for f in "$WETAMP"/hooks/*.cjs; do node --check "$f"; done
   export PATH="$PATH:${BUN_INSTALL:-$HOME/.bun}/bin:/opt/homebrew/bin:/usr/local/bin"
-  # twin-toolkit 的 git bundle 不带依赖；有 bun 时冻结安装，否则必须已预装。
-  if command -v bun >/dev/null; then
+  # twin-toolkit 的 git bundle 不带依赖；有 bun 且非共享软链 worktree 时冻结安装，否则必须已预装。
+  if command -v bun >/dev/null && ! has_shared_node_modules; then
     (cd "$WETAMP" && bun install --frozen-lockfile >/dev/null) || { echo 'install.sh --remote-hooks: shell parser dependencies unavailable' >&2; exit 1; }
   fi
   node -e 'const p = require(process.argv[1] + "/hooks/shell-ast.cjs"); (async () => { const e = await p.init(); if (e) throw new Error(e); const r = p.analyze("echo ok", process.cwd(), {}, () => null, s => s); if (r) throw new Error(r); })().catch(e => { console.error(e.message); process.exitCode = 1; });' "$WETAMP"
@@ -209,8 +213,10 @@ SA_ARCHON="${ARCHON_HOME:-}"
 export ARCHON_HOME="${ARCHON_HOME:-$SUPERAGENT_HOME/archon}"
 install_jail
 bun -e "import { install } from '$WETAMP/src/config.ts'; for (const f of install()) console.log('updated ' + f.replace(process.env.HOME, '~'))"
-# hooks 解析器与 board 使用 wetamp 自有依赖；主安装失败明确提示派生 Bash 会拒绝。
-(cd "$WETAMP" && bun install --frozen-lockfile >/dev/null 2>&1) || echo "install.sh: wetamp bun install --frozen-lockfile failed; 派生会话 Bash 将全部被 redline 拒绝；board 不可用" >&2
+# hooks 解析器与 board 使用 wetamp 自有依赖；共享软链 worktree 沿用主检出依赖，避免穿透改写主仓 workspace 软链。
+if ! has_shared_node_modules; then
+  (cd "$WETAMP" && bun install --frozen-lockfile >/dev/null 2>&1) || echo "install.sh: wetamp bun install --frozen-lockfile failed; 派生会话 Bash 将全部被 redline 拒绝；board 不可用" >&2
+fi
 install_launchd com.wetamp.superagent.supervise-tick
 install_launchd com.wetamp.superagent.secret-sync ":/opt/homebrew/bin:/usr/local/bin"
 publish_mode controller

@@ -7,7 +7,15 @@ import { tmp } from './helpers';
 import { cockpit, type Cockpit, type CockpitRun } from '../src/board/cockpit';
 import { unreadableRow, type Snapshot } from '../src/board/data';
 import { unknownProgress } from '../src/board/eta';
-import { launchAgent, orcaBin, orcaView, syncOrca, type OrcaDeps } from '../src/orca';
+import {
+  launchAgent,
+  orcaBin,
+  orcaView,
+  syncOrca,
+  syncOrcaDeliveries,
+  syncOrcaMerge,
+  type OrcaDeps,
+} from '../src/orca';
 import type { Heartbeat } from '../src/heartbeat';
 import type { Hold } from '../src/reasons';
 
@@ -538,4 +546,37 @@ describe('syncOrca (injected only)', () => {
     expect(s.h.saved).toBe('{}');
     expect(s.h.releases).toBe(5);
   });
+});
+
+// prettier-ignore
+function baseRefFixture(isMain: boolean, branch: string) {
+  const root = tmp(), main = join(root, 'main'), child = join(root, 'child'), src = join(root, 'src'), bin = join(root, 'orca'), log = join(root, 'calls.jsonl');
+  const checkout = isMain ? main : child, dir = getRunArtifactsDirForRoot(join(root, 'workspaces/o/r'), 'n1');
+  const receipt = (c: string, b: string) => ({ task: 'r1', source: src, target: { checkout: c, branch: b }, target_tip: 'b'.repeat(40), contract: '', evidence: '', integrated: 'b'.repeat(40), commits: [{ sha: 'b'.repeat(9), title: 'c' }], status: 'published' as const });
+  mkdirSync(join(root, 'runs'), { recursive: true }); mkdirSync(dir, { recursive: true });
+  writeFileSync(bin, `#!${process.execPath}\nconst fs=require('node:fs'),a=process.argv.slice(2);fs.appendFileSync(process.env.TEST_ORCA_LOG,JSON.stringify(a)+'\\n');console.log(JSON.stringify(a[0]==='worktree'&&a[1]==='show'?{ok:true,result:{worktree:{comment:'',isMainWorktree:a[3]==='path:'+process.env.TEST_ORCA_MAIN}}}:{ok:true}));\n`, { mode: 0o700 });
+  writeFileSync(join(root, 'runs/r1.json'), JSON.stringify({ run_id: 'r1', archon_run_id: 'n1', repo: checkout, branch, gen_dir: root, workflow: 't', delivery: { checkout, branch } }));
+  writeFileSync(join(dir, 'publish-m1.json'), JSON.stringify(receipt(checkout, branch)));
+  Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: root, DATABASE_URL: '', SA_ORCA: '1', SA_ORCA_BIN: bin, SA_ENGINE_SOURCE: root, TEST_ORCA_MAIN: main, TEST_ORCA_LOG: log });
+  return { main, child, src, receipt, calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as string[]) };
+}
+// prettier-ignore
+test('主工作树合入提交时 syncOrcaDeliveries 与 syncOrcaMerge 自动对齐 Orca 基础分支', async () => {
+  const saved = { ...process.env }, f = baseRefFixture(true, '2.5.0');
+  try {
+    await syncOrcaDeliveries();
+    await syncOrcaMerge(f.main, f.src, f.receipt(f.main, 'main'), Date.parse('2026-12-27T00:00:00Z'));
+    expect(f.calls().filter(c => c[0] === 'repo')).toEqual([['repo', 'set-base-ref', '--repo', `path:${f.main}`, '--ref', '2.5.0', '--json'], ['repo', 'set-base-ref', '--repo', `path:${f.main}`, '--ref', 'main', '--json']]);
+  } finally { process.env = saved; }
+});
+// prettier-ignore
+test('子任务 worktree 或 sa/* 分支合入时绝不修改 Orca 基础分支', async () => {
+  const saved = { ...process.env }, f = baseRefFixture(false, '2.5.0');
+  try {
+    await syncOrcaDeliveries();
+    await syncOrcaMerge(f.child, f.src, f.receipt(f.child, '2.5.0'), Date.parse('2026-12-27T00:00:00Z'));
+    await syncOrcaMerge(f.main, f.src, f.receipt(f.main, 'sa/20261227-114122-a1e6'), Date.parse('2026-12-27T00:00:01Z'));
+    expect(f.calls().some(c => c[0] === 'worktree' && c[1] === 'set')).toBe(true);
+    expect(f.calls().filter(c => c[0] === 'repo')).toEqual([]);
+  } finally { process.env = saved; }
 });

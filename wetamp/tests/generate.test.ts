@@ -2504,7 +2504,10 @@ test('SHIFT_LEFT_ACCEPT generated code/repair/fix require acceptance before deli
       for (const requirement of [
         '$$INPUTS.context_node.output.context_pack',
         '交付前运行 brief 中列给你的验收命令',
-        '在当前 worktree、commit 前',
+        '在当前 worktree',
+        '提交干净后',
+        'warmAccept',
+        '绿灯即停',
         '保持相同 cwd 与环境前缀',
         '失败就在本会话继续修，直到全部通过',
         '把实际命令与退出码写进 `quick_checks`',
