@@ -32,6 +32,7 @@ import { artifactsOf, loadLedger, readJson } from '../ledger';
 
 export const ENGINE_PROTOCOL_VERSION = 1;
 export const POST_PROMOTION_VERIFY_SHARD_COUNT = 24;
+export const VERIFY_SHARD_CONCURRENCY = 2;
 export const ENGINE_ACTION_USAGE =
   'promote <sha> [--bootstrap-evidence <path>] | verify <sha> --base <base-sha> | probe [G1|G2] | rollback | status | continuation <run> | hold <on|off|status> | adopt <run> <sha>';
 
@@ -452,7 +453,7 @@ class AcceptanceFailed extends Error {
 
 const timedRunner = `
   const timeout = Number(process.argv[1]), grace = Number(process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS ?? 2000);
-  const verifyToken = process.env.SA_ENGINE_VERIFY_TOKEN;
+  const verifyToken = process.env.SA_ENGINE_VERIFY_TOKEN || undefined;
   const lifecycle = process.env.SA_ENGINE_VERIFY_MODULE ? await import(process.env.SA_ENGINE_VERIFY_MODULE) : undefined;
   const child = Bun.spawn(process.argv.slice(2), { env: { ...process.env, SA_ENGINE_VERIFY_TOKEN: '' }, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit', detached: true });
   lifecycle?.recordVerifyGroup(process.env.SA_ENGINE_VERIFY_SHA, process.env.SA_ENGINE_VERIFY_ATTEMPT, verifyToken, child.pid);
@@ -506,6 +507,7 @@ export function runAcceptance(
 }
 
 const verifyRoot = (): string => join(root(), 'verify');
+const verifyLockPath = (): string => join(root(), 'verify.lock');
 const verifyPath = (sha: string): string => join(promotionDir(), `${sha}.verify.json`);
 const verifyAttemptsPath = (sha: string): string =>
   join(promotionDir(), `${sha}.verify.attempts.jsonl`);
@@ -523,10 +525,50 @@ const junit = (path: string): { files: string[]; failed: string[]; tests: number
 export interface VerifyExecution { exit: number; duration_ms: number; }
 // prettier-ignore
 export function executeVerifyTests(worktree: string, args: string[], report: string, log: string, timeoutMs: number): VerifyExecution {
-  const directories = args.some(arg => !arg.startsWith('-'))
-    ? []
-    : ['tests/', 'scripts/'].filter(dir => existsSync(join(worktree, 'wetamp', dir)));
-  const output = openSync(log, 'a'), heavy = join(worktree, 'wetamp/scripts/heavy-slot.sh'), ready = `${report}.ready`, started = Date.now(); rmSync(ready, { force: true }); try { const exit = runTimed(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', heavy, process.execPath, 'test', '--isolate', ...args, ...directories, '--timeout', '120000', '--reporter=junit', `--reporter-outfile=${report}`], join(worktree, 'wetamp'), output, timeoutMs, { ...process.env, SA_ENGINE_VERIFY_MODULE: import.meta.path, SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: ready }), acquired = existsSync(ready) ? statSync(ready).mtimeMs : started; return { exit, duration_ms: Math.max(0, Date.now() - Math.max(started, acquired)) }; } finally { closeSync(output); rmSync(ready, { force: true }); } }
+  const directories = args.some(arg => !arg.startsWith('-')) ? [] : ['tests/', 'scripts/'].filter(dir => existsSync(join(worktree, 'wetamp', dir)));
+  const shardLog = `${report}.log`, tmpDir = join(tmpdir(), `sa-v-${crypto.randomUUID().slice(0, 12)}`), heavy = join(worktree, 'wetamp/scripts/heavy-slot.sh'), ready = `${report}.ready`, started = Date.now();
+  mkdirSync(tmpDir, { recursive: true }); rmSync(ready, { force: true }); rmSync(shardLog, { force: true }); const output = openSync(shardLog, 'w');
+  try { const exit = runTimed(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', heavy, process.execPath, 'test', '--isolate', ...args, ...directories, '--timeout', '120000', '--reporter=junit', `--reporter-outfile=${report}`], join(worktree, 'wetamp'), output, timeoutMs, { ...process.env, TMPDIR: tmpDir, SA_ENGINE_VERIFY_MODULE: import.meta.path, SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: ready }), acquired = existsSync(ready) ? statSync(ready).mtimeMs : started; return { exit, duration_ms: Math.max(0, Date.now() - Math.max(started, acquired)) }; } finally { closeSync(output); if (existsSync(shardLog)) appendFileSync(log, readFileSync(shardLog)); rmSync(shardLog, { force: true }); rmSync(ready, { force: true }); rmSync(tmpDir, { recursive: true, force: true }); } }
+// prettier-ignore
+const shardCoordinator = `
+  import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+  await new Response(Bun.stdin.stream()).text();
+  const cfg = JSON.parse(process.argv[1]), total = cfg.reports.length, exits = Array(total).fill(1), active = new Map(), held = process.env.SA_HEAVY_LOCK_HELD === '1';
+  let next = 0, activeMs = 0, timedOut = false, last = Date.now(), onTimeout = () => {};
+  const timeoutDone = new Promise(r => { onTimeout = () => r(124); });
+  const timer = setInterval(() => { const now = Date.now(), dt = Math.max(0, now - last); last = now; if ((held && active.size > 0) || [...active.values()].some(i => existsSync(i.ready))) { activeMs += dt; if (activeMs >= cfg.budgetMs && !timedOut) { timedOut = true; for (const i of active.values()) try { i.p.kill('SIGTERM'); } catch {} onTimeout(); } } }, 50);
+  const worker = async () => { while (!timedOut && next < total) { const idx = next++, report = cfg.reports[idx], shardLog = report + '.log', ready = report + '.ready', shardTmp = join(cfg.tmpRoot, 's' + String(idx + 1)); mkdirSync(shardTmp, { recursive: true }); rmSync(report, { force: true }); rmSync(shardLog, { force: true }); rmSync(ready, { force: true }); const fd = openSync(shardLog, 'w'); try { const env = { ...process.env, TMPDIR: shardTmp, SA_ENGINE_VERIFY_TOKEN: '', SA_ENGINE_VERIFY_MODULE: '', SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: '' }; const p = Bun.spawn(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', cfg.heavy, process.execPath, 'test', '--isolate', ...(cfg.base ? ['--changed=' + cfg.base] : []), '--shard=' + String(idx + 1) + '/' + String(total), ...cfg.dirs, '--timeout', '120000', '--reporter=junit', '--reporter-outfile=' + report], { cwd: cfg.cwd, env, stdin: 'ignore', stdout: fd, stderr: fd, detached: false }); active.set(idx, { p, ready }); const code = await Promise.race([p.exited, timeoutDone]); active.delete(idx); exits[idx] = timedOut ? 124 : p.signalCode ? 1 : code; } finally { closeSync(fd); if (!timedOut) { rmSync(ready, { force: true }); rmSync(shardTmp, { recursive: true, force: true }); } } } };
+  await Promise.all(Array.from({ length: Math.min(cfg.concurrency, total) }, worker)); clearInterval(timer);
+  writeFileSync(cfg.meta, JSON.stringify({ exits, activeMs })); process.exit(timedOut ? 124 : 0);
+`;
+// prettier-ignore
+const shardLauncher = `
+  import { writeSync } from 'node:fs';
+  const token = process.env.SA_ENGINE_VERIFY_TOKEN || undefined, attempt = process.env.SA_ENGINE_VERIFY_ATTEMPT || undefined, lifecycle = process.env.SA_ENGINE_VERIFY_MODULE ? await import(process.env.SA_ENGINE_VERIFY_MODULE) : undefined;
+  const child = Bun.spawn([process.execPath, '-e', process.argv[1], process.argv[2]], { env: { ...process.env, SA_ENGINE_VERIFY_TOKEN: '', SA_ENGINE_VERIFY_MODULE: '', SA_ENGINE_VERIFY_SHA: '', SA_ENGINE_VERIFY_ATTEMPT: '' }, stdin: 'pipe', stdout: 'ignore', stderr: 'inherit', detached: true });
+  lifecycle?.recordVerifyGroup(process.env.SA_ENGINE_VERIFY_SHA, attempt, token, child.pid); try { child.stdin.end(); } catch {}
+  writeSync(1, JSON.stringify({ pgid: child.pid, exit: await child.exited, signal: child.signalCode }));
+`;
+// prettier-ignore
+const waitGroupDead = (pgid: number, checkGroup: (pgid: number) => boolean | 'unknown', ms: number): boolean => { for (const end = Date.now() + ms; checkGroup(pgid) !== false; ) { if (Date.now() >= end) return false; Bun.sleepSync(50); } return true; };
+// prettier-ignore
+export function executeVerifyShards(worktree: string, base: string, reports: string[], log: string, timeoutMs: number, meta: { sha?: string; attempt?: string; token?: string; tmpRoot: string; groupAlive?: (pgid: number) => boolean | 'unknown' }): { exits: number[]; duration_ms: number; lingering: boolean; failed: boolean } {
+  mkdirSync(meta.tmpRoot, { recursive: true });
+  const dirs = ['tests/', 'scripts/'].filter(dir => existsSync(join(worktree, 'wetamp', dir))), metaFile = join(meta.tmpRoot, 'result.json'), cfg = { cwd: join(worktree, 'wetamp'), heavy: join(worktree, 'wetamp/scripts/heavy-slot.sh'), base, reports, dirs, tmpRoot: meta.tmpRoot, meta: metaFile, budgetMs: timeoutMs, concurrency: VERIFY_SHARD_CONCURRENCY }, env: Record<string, string | undefined> = { ...process.env, SA_ENGINE_VERIFY_MODULE: meta.sha ? import.meta.path : '', SA_ENGINE_VERIFY_SHA: meta.sha ?? '', SA_ENGINE_VERIFY_ATTEMPT: meta.attempt ?? '' };
+  if (meta.token === undefined) delete env.SA_ENGINE_VERIFY_TOKEN; else env.SA_ENGINE_VERIFY_TOKEN = meta.token;
+  const run = Bun.spawnSync([process.execPath, '-e', shardLauncher, shardCoordinator, JSON.stringify(cfg)], { cwd: cfg.cwd, env, stdout: 'pipe', stderr: 'inherit' });
+  let launched: { pgid?: number; exit?: number | null; signal?: NodeJS.Signals | null } = {}; try { launched = JSON.parse(run.stdout.toString().trim()) as typeof launched; } catch { /* ignore */ }
+  const pgid = launched.pgid ?? (meta.sha ? verifyRecord(meta.sha)?.pgid : undefined), checkGroup = meta.groupAlive ?? defaultGroupAlive, coordExit = launched.exit ?? (run.exitCode || 1), coordSignal = launched.signal ?? (run.signalCode as NodeJS.Signals | null) ?? null;
+  let finalSignal: NodeJS.Signals | null = coordSignal, lingering = false;
+  if (pgid !== undefined) {
+    if (coordExit !== 0 || coordSignal !== null || checkGroup(pgid) !== false) { try { process.kill(-pgid, 'SIGTERM'); } catch { /* ignore */ } let dead = waitGroupDead(pgid, checkGroup, Number(process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS ?? 2000)); if (!dead) { try { process.kill(-pgid, 'SIGKILL'); } catch { /* ignore */ } finalSignal ??= 'SIGKILL'; dead = waitGroupDead(pgid, checkGroup, 5000); } else finalSignal ??= 'SIGTERM'; lingering = !dead; }
+    if (!lingering && checkGroup(pgid) === false) finishVerifyGroup(meta.sha, meta.attempt, meta.token, finalSignal); else lingering = true;
+  }
+  for (const report of reports) { const shardLog = `${report}.log`; if (existsSync(shardLog)) appendFileSync(log, readFileSync(shardLog)); if (!lingering) { rmSync(shardLog, { force: true }); rmSync(`${report}.ready`, { force: true }); } }
+  let out: { exits?: number[]; activeMs?: number } = {}; try { if (existsSync(metaFile)) out = JSON.parse(readFileSync(metaFile, 'utf8')) as typeof out; } catch { /* ignore */ }
+  if (!lingering) rmSync(meta.tmpRoot, { recursive: true, force: true });
+  return { exits: Array.isArray(out.exits) && out.exits.length === reports.length ? out.exits : Array<number>(reports.length).fill(coordExit || 1), duration_ms: typeof out.activeMs === 'number' ? out.activeMs : 0, lingering, failed: coordExit !== 0 || coordSignal !== null };
+}
 // prettier-ignore
 export interface VerifyDependencies { prepare?: (worktree: string, sha: string, log: string, timeoutMs: number) => void; execute?: typeof executeVerifyTests; cleanup?: (worktree: string) => void; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; }
 
@@ -566,6 +608,16 @@ const lostVerify = (
   at: new Date().toISOString(),
 });
 const cleanupVerify = (record: EngineVerifyRecord, cleanup?: (worktree: string) => void): void => {
+  if (record.attempt) {
+    rmSync(join(tmpdir(), `sa-v-${record.attempt.slice(0, 12)}`), { recursive: true, force: true });
+    if (existsSync(promotionDir()))
+      for (const f of readdirSync(promotionDir()))
+        if (
+          f.startsWith(`${record.sha}.${record.attempt}.shard-`) ||
+          f.startsWith(`${record.sha}.${record.attempt}.rerun-`)
+        )
+          rmSync(join(promotionDir(), f), { force: true });
+  }
   const checkout = record.checkout ?? (record.attempt ? undefined : join(verifyRoot(), record.sha));
   if (!checkout) return;
   if (cleanup) cleanup(checkout);
@@ -626,78 +678,79 @@ const beginVerify = (
     }
     throw new Error('engine verify: process identity mismatch');
   }
-  const prior = verifyRecord(sha);
-  if (prior?.status === 'running') {
-    const state = attemptState(prior, inspect, dependencies.groupAlive);
-    if (state !== 'dead')
-      throw new Error(
-        `engine verify: attempt already running pid=${String(prior.pid ?? 'unknown')} at=${prior.at}`
-      );
-    const lost = lostVerify(prior);
-    writeVerify(lost);
-    cleanupVerify(lost, dependencies.cleanup);
+  mkdirSync(root(), { recursive: true });
+  const held = lock(verifyLockPath());
+  if (!held.ok) throw new Error('engine verify: locked');
+  try {
+    const prior = verifyRecord(sha);
+    if (prior?.status === 'running') {
+      const state = attemptState(prior, inspect, dependencies.groupAlive);
+      if (state !== 'dead')
+        throw new Error(
+          `engine verify: attempt already running pid=${String(prior.pid ?? 'unknown')} at=${prior.at}`
+        );
+      const lost = lostVerify(prior);
+      writeVerify(lost);
+      cleanupVerify(lost, dependencies.cleanup);
+    }
+    const identity = inspect(process.pid);
+    if (identity.state !== 'online') throw new Error('engine verify: process identity unavailable');
+    const attempt = crypto.randomUUID(),
+      record: EngineVerifyRecord = {
+        sha,
+        base,
+        status: 'running',
+        files: [],
+        failed_files: [],
+        log,
+        at: new Date().toISOString(),
+        attempt,
+        checkout: join(verifyRoot(), sha, attempt),
+        pid: process.pid,
+        pid_start: identity.start,
+        ppid: process.ppid,
+        host: hostname(),
+      };
+    writeVerify(record);
+    return record;
+  } finally {
+    held.release();
   }
-  const identity = inspect(process.pid);
-  if (identity.state !== 'online') throw new Error('engine verify: process identity unavailable');
-  const attempt = crypto.randomUUID(),
-    record: EngineVerifyRecord = {
-      sha,
-      base,
-      status: 'running',
-      files: [],
-      failed_files: [],
-      log,
-      at: new Date().toISOString(),
-      attempt,
-      checkout: join(verifyRoot(), sha, attempt),
-      pid: process.pid,
-      pid_start: identity.start,
-      ppid: process.ppid,
-      host: hostname(),
-    };
-  writeVerify(record);
-  return record;
 };
 
 // prettier-ignore
 export function runVerify(inputSha: string, inputBase: string, dependencies: VerifyDependencies = {}): EngineVerifyRecord {
   if (!/^[0-9a-f]{7,40}$/i.test(inputSha) || !/^[0-9a-f]{7,40}$/i.test(inputBase))
     throw new Error('usage: superagent engine verify <sha> --base <base-sha>');
-  const sha = canonicalSha(inputSha),
-    base = canonicalSha(inputBase);
+  const sha = canonicalSha(inputSha), base = canonicalSha(inputBase);
   if (!isAncestor(base, sha)) throw new Error('engine verify: base is not an ancestor');
-  const log = join(promotionDir(), `${sha}.verify.log`),
-    timeoutMs = 60 * 60_000,
-    running = beginVerify(sha, base, log, dependencies),
-    worktree = running.checkout ?? join(verifyRoot(), sha, running.attempt ?? 'legacy'),
-    execute = dependencies.execute ?? executeVerifyTests;
-  let result = running,
-    prepared = false,
-    remainingMs = timeoutMs;
+  const log = join(promotionDir(), `${sha}.verify.log`), timeoutMs = 60 * 60_000, running = beginVerify(sha, base, log, dependencies), attemptTag = running.attempt ?? 'legacy',
+    worktree = running.checkout ?? join(verifyRoot(), sha, attemptTag), execute = dependencies.execute ?? executeVerifyTests, checkGroup = dependencies.groupAlive ?? defaultGroupAlive,
+    tmpRoot = join(tmpdir(), `sa-v-${attemptTag.slice(0, 12)}`), shardReports = Array.from({ length: POST_PROMOTION_VERIFY_SHARD_COUNT }, (_, i) => join(promotionDir(), `${sha}.${attemptTag}.shard-${String(i + 1)}.xml`)), rerunReports: string[] = [];
+  let result = running, prepared = false, remainingMs = timeoutMs, latest: EngineVerifyRecord | undefined, groupLingering = false;
   const remaining = (): number => Math.max(1, remainingMs),
     run = (args: string[], report: string): number => { const previous = { sha: process.env.SA_ENGINE_VERIFY_SHA, attempt: process.env.SA_ENGINE_VERIFY_ATTEMPT }; process.env.SA_ENGINE_VERIFY_SHA = sha; process.env.SA_ENGINE_VERIFY_ATTEMPT = running.attempt; try { const execution = execute(worktree, args, report, log, remaining()); remainingMs = Math.max(0, remainingMs - execution.duration_ms); return execution.exit; } finally { if (previous.sha === undefined) delete process.env.SA_ENGINE_VERIFY_SHA; else process.env.SA_ENGINE_VERIFY_SHA = previous.sha; if (previous.attempt === undefined) delete process.env.SA_ENGINE_VERIFY_ATTEMPT; else process.env.SA_ENGINE_VERIFY_ATTEMPT = previous.attempt; } };
   try {
     mkdirSync(verifyRoot(), { recursive: true });
-    if (dependencies.prepare) {
-      dependencies.prepare(worktree, sha, log, remaining());
-      prepared = true;
-    } else {
+    if (dependencies.prepare) { dependencies.prepare(worktree, sha, log, remaining()); prepared = true; } else {
       git(['clone', '--local', '--no-checkout', sourceRoot(), worktree]);
-      git(['checkout', '--detach', sha], worktree);
-      prepared = true;
+      git(['checkout', '--detach', sha], worktree); prepared = true;
       const install = (() => { const output = openSync(log, 'a'); try { return Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], { cwd: worktree, stdout: output, stderr: output, timeout: remaining() }); } finally { closeSync(output); } })();
-      if (install.exitCode !== 0)
-        throw new Error(`bun install failed (${String(install.exitCode)})`);
+      if (install.exitCode !== 0) throw new Error(`bun install failed (${String(install.exitCode)})`);
     }
     const files: string[] = [], initialFailed: string[] = [], failed: string[] = [];
-    let unclassifiedFailure = false;
-    for (let shard = 1; shard <= POST_PROMOTION_VERIFY_SHARD_COUNT; shard++) {
-      const report = join(promotionDir(), `${sha}.verify.shard-${String(shard)}.xml`);
-      rmSync(report, { force: true });
-      const exit = run(
-        [`--changed=${base}`, `--shard=${String(shard)}/${String(POST_PROMOTION_VERIFY_SHARD_COUNT)}`],
-        report
-      );
+    let unclassifiedFailure = false, shardExits: number[];
+    if (dependencies.execute) {
+      shardExits = shardReports.map((report, i) => (rmSync(report, { force: true }), run([`--changed=${base}`, `--shard=${String(i + 1)}/${String(POST_PROMOTION_VERIFY_SHARD_COUNT)}`], report)));
+    } else {
+      const batch = executeVerifyShards(worktree, base, shardReports, log, remaining(), { sha, attempt: running.attempt, token: running.token, tmpRoot, groupAlive: dependencies.groupAlive });
+      remainingMs = Math.max(0, remainingMs - batch.duration_ms);
+      if (batch.lingering) throw new Error('verify_process_group_lingering');
+      if (batch.failed) unclassifiedFailure = true;
+      shardExits = batch.exits;
+    }
+    for (let i = 0; i < shardReports.length; i++) {
+      const report = shardReports[i], exit = shardExits[i];
       try {
         if (!existsSync(report)) { if (exit !== 0) unclassifiedFailure = true; continue; }
         const parsed = junit(report); files.push(...parsed.files); initialFailed.push(...parsed.failed);
@@ -705,28 +758,26 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
       } catch { unclassifiedFailure = true; }
     }
     for (const [i, file] of [...new Set(initialFailed)].entries()) {
-        const rerun = join(promotionDir(), `${sha}.verify.rerun-${String(i)}.xml`);
-        rmSync(rerun, { force: true });
-        const exit = run([file], rerun);
-        try {
-          if (exit !== 0 || !existsSync(rerun) || junit(rerun).failed.length) failed.push(file);
-        } catch {
-          failed.push(file);
-        }
+      const rerun = join(promotionDir(), `${sha}.${attemptTag}.rerun-${String(i)}.xml`);
+      rerunReports.push(rerun); rmSync(rerun, { force: true });
+      const exit = run([file], rerun);
+      try { if (exit !== 0 || !existsSync(rerun) || junit(rerun).failed.length) failed.push(file); } catch { failed.push(file); }
     }
     result = { ...running, status: !unclassifiedFailure && failed.length === 0 ? 'passed' : 'failed', files: [...new Set(files)], failed_files: [...new Set(failed)], at: new Date().toISOString() };
   } catch (error) { result = { ...running, status: 'failed', files: [], failed_files: [], error: error instanceof Error ? error.message : String(error), at: new Date().toISOString() };
   } finally {
-    try {
-      if (prepared && dependencies.cleanup) dependencies.cleanup(worktree);
-      else if (prepared || existsSync(worktree)) {
-        rmSync(worktree, { recursive: true, force: true });
-      }
-    } catch (error) {
-      result.status = 'failed';
-      result.error = `cleanup: ${error instanceof Error ? error.message : String(error)}`;
+    latest = verifyRecord(sha);
+    groupLingering = Boolean(latest && latest.attempt === running.attempt && latest.pgid !== undefined && checkGroup(latest.pgid) !== false);
+    if (!groupLingering) {
+      try {
+        if (prepared && dependencies.cleanup) dependencies.cleanup(worktree);
+        else if (prepared || existsSync(worktree)) rmSync(worktree, { recursive: true, force: true });
+        for (const report of [...shardReports, ...rerunReports]) { rmSync(report, { force: true }); rmSync(`${report}.log`, { force: true }); rmSync(`${report}.ready`, { force: true }); }
+        rmSync(tmpRoot, { recursive: true, force: true });
+      } catch (error) { result.status = 'failed'; result.error = `cleanup: ${error instanceof Error ? error.message : String(error)}`; }
     }
   }
+  if (groupLingering && latest) return { ...latest, status: 'failed', error: result.error ?? 'verify_process_group_lingering' };
   writeVerify(result);
   return result;
 }
@@ -757,49 +808,39 @@ export function autoVerify(current: string | undefined, dependencies: AutoVerify
   let targetSha = currentSha;
   try {
     targetSha = releaseHead();
-    let records = verifyRecords();
-    for (const record of records.filter(r => r.status === 'running')) {
-      const state = attemptState(record, inspect, dependencies.groupAlive);
-      if (state !== 'dead') return { sha: record.sha, started: false, ...(record.pgid ? { error: state === 'live' ? 'verify_process_group_alive' : 'verify_process_group_unknown' } : {}) };
-      const lost = lostVerify(record, record.sha !== targetSha && isAncestor(record.sha, targetSha) ? 'superseded' : 'failed');
-      writeVerify(lost);
-      cleanupVerify(lost);
-    }
-    records = verifyRecords();
-    const retryableInfrastructure = (record: EngineVerifyRecord): boolean =>
-      record.status === 'failed' && record.failed_files.length === 0 && (record.retries ?? 0) < 1;
-    const prior = verifyRecord(targetSha),
-      retry = targetSha !== currentSha && prior && retryableInfrastructure(prior) ? prior : undefined;
-    for (const record of records.filter(r => r.status === 'failed' && !r.reported && r.sha !== retry?.sha))
-      reportVerifyFailure(record, currentSha, dependencies);
-    if (targetSha === currentSha) return { sha: targetSha, started: false };
-    if (prior && !retry) return { sha: targetSha, started: false };
-    const passed = records
-        .filter(r => r.status === 'passed' && r.sha !== targetSha && isAncestor(r.sha, targetSha))
-        .sort((a, b) => Number(git(['rev-list', '--ancestry-path', '--count', `${a.sha}..${targetSha}`])) - Number(git(['rev-list', '--ancestry-path', '--count', `${b.sha}..${targetSha}`])))
-        .at(0),
-      base =
-        retry?.base ?? passed?.sha ??
-        (receipt(currentSha) && isAncestor(currentSha, targetSha) ? currentSha : undefined);
-    if (!base) return { sha: targetSha, started: false };
-    if (retry && !/^[0-9a-f]{40}$/i.test(retry.sha)) throw new Error('engine auto-verify: invalid retry sha');
-    const token = crypto.randomUUID(), attempt = crypto.randomUUID(), command = [process.execPath, join(current, 'wetamp/src/cli.ts'), 'engine', 'verify', targetSha, '--base', base],
-      spawned = dependencies.spawn
-        ? dependencies.spawn(command, { ...process.env, SA_ENGINE_VERIFY_TOKEN: token })
-        : Bun.spawn(command, {
-            cwd: current,
-            env: { ...process.env, SA_ENGINE_VERIFY_TOKEN: token },
-            stdin: 'ignore',
-            stdout: 'ignore',
-            stderr: 'ignore',
-            detached: true,
-          }),
-      identity = inspect(spawned.pid);
-    if (identity.state !== 'online')
-      throw new Error('engine auto-verify: process identity unavailable');
-    writeVerify({ sha: targetSha, base, status: 'running', files: [], failed_files: [], log: join(promotionDir(), `${targetSha}.verify.log`), at: new Date().toISOString(), attempt, checkout: join(verifyRoot(), targetSha, attempt), pid: spawned.pid, pid_start: identity.start, host: hostname(), token, ...(retry ? { retries: (retry.retries ?? 0) + 1 } : {}) });
-    spawned.unref();
-    return { sha: targetSha, base, started: true };
+    mkdirSync(root(), { recursive: true });
+    const held = lock(verifyLockPath());
+    if (!held.ok) return { sha: targetSha, started: false };
+    try {
+      let records = verifyRecords();
+      for (const record of records.filter(r => r.status === 'running')) {
+        const state = attemptState(record, inspect, dependencies.groupAlive);
+        if (state !== 'dead') return { sha: record.sha, started: false, ...(record.pgid ? { error: state === 'live' ? 'verify_process_group_alive' : 'verify_process_group_unknown' } : {}) };
+        const lost = lostVerify(record, record.sha !== targetSha && isAncestor(record.sha, targetSha) ? 'superseded' : 'failed');
+        writeVerify(lost); cleanupVerify(lost);
+      }
+      records = verifyRecords();
+      const retryableInfrastructure = (record: EngineVerifyRecord): boolean => record.status === 'failed' && record.failed_files.length === 0 && (record.retries ?? 0) < 1;
+      const prior = verifyRecord(targetSha), retry = targetSha !== currentSha && prior && retryableInfrastructure(prior) ? prior : undefined;
+      for (const record of records.filter(r => r.status === 'failed' && !r.reported && r.sha !== retry?.sha)) reportVerifyFailure(record, currentSha, dependencies);
+      if (targetSha === currentSha || (prior && !retry)) return { sha: targetSha, started: false };
+      const passed = records
+          .filter(r => r.status === 'passed' && r.sha !== targetSha && isAncestor(r.sha, targetSha))
+          .sort((a, b) => Number(git(['rev-list', '--ancestry-path', '--count', `${a.sha}..${targetSha}`])) - Number(git(['rev-list', '--ancestry-path', '--count', `${b.sha}..${targetSha}`])))
+          .at(0),
+        base = retry?.base ?? passed?.sha ?? (receipt(currentSha) && isAncestor(currentSha, targetSha) ? currentSha : undefined);
+      if (!base) return { sha: targetSha, started: false };
+      if (retry && !/^[0-9a-f]{40}$/i.test(retry.sha)) throw new Error('engine auto-verify: invalid retry sha');
+      const token = crypto.randomUUID(), attempt = crypto.randomUUID(), command = [process.execPath, join(current, 'wetamp/src/cli.ts'), 'engine', 'verify', targetSha, '--base', base],
+        spawned = dependencies.spawn
+          ? dependencies.spawn(command, { ...process.env, SA_ENGINE_VERIFY_TOKEN: token })
+          : Bun.spawn(command, { cwd: current, env: { ...process.env, SA_ENGINE_VERIFY_TOKEN: token }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', detached: true }),
+        identity = inspect(spawned.pid);
+      if (identity.state !== 'online') throw new Error('engine auto-verify: process identity unavailable');
+      writeVerify({ sha: targetSha, base, status: 'running', files: [], failed_files: [], log: join(promotionDir(), `${targetSha}.verify.log`), at: new Date().toISOString(), attempt, checkout: join(verifyRoot(), targetSha, attempt), pid: spawned.pid, pid_start: identity.start, host: hostname(), token, ...(retry ? { retries: (retry.retries ?? 0) + 1 } : {}) });
+      spawned.unref();
+      return { sha: targetSha, base, started: true };
+    } finally { held.release(); }
   } catch (error) { return { sha: targetSha, started: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
