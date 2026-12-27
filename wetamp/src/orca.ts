@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { getArchonWorkspacesPath, getRunArtifactsDirForRoot } from '@archon/paths';
-import { engineDateTime, engineUtcOffset, home, writeAtomic } from './config';
+import { engineDateTime, engineUtcOffset, home, WETAMP, writeAtomic } from './config';
 import { lock } from './archon';
 import { createLoader, type Snapshot } from './board/data';
 import { cockpit, type Cockpit } from './board/cockpit';
@@ -195,16 +195,28 @@ const publicationFiles = new Bun.Glob(
   join(getRunArtifactsDirForRoot(join('*', '*'), '*'), 'publish-*.json')
 );
 
+const SEMVER_BRANCH = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+interface DeliveryEntry {
+  key: string;
+  block: string;
+  mtimeMs: number;
+}
+const setBase = async (call: ReturnType<typeof orcaCall>, dir: string, ref: string) => {
+  const r = await call(['repo', 'set-base-ref', '--repo', `path:${dir}`, '--ref', ref, '--json']);
+  return record(r) && r.ok === true;
+};
+
 async function setDeliveryComment(
   call: ReturnType<typeof orcaCall>,
   checkout: string,
   entries: { block: string; mtimeMs: number }[],
-  completed = false
+  completed = false,
+  baseRef?: string
 ): Promise<void> {
   const target = ['--worktree', `path:${checkout}`];
   const shown = (await call(['worktree', 'show', ...target, '--json'])) as {
     ok?: boolean;
-    result?: { worktree?: { comment?: unknown } };
+    result?: { worktree?: { comment?: unknown; isMainWorktree?: unknown; branch?: unknown } };
   } | null;
   const worktree = shown?.ok === true ? shown.result?.worktree : undefined;
   if (!record(worktree)) throw new Error('Orca worktree show failed');
@@ -231,6 +243,12 @@ async function setDeliveryComment(
     ]);
     if (!record(updated) || updated.ok !== true) throw new Error('Orca worktree set failed');
   }
+  if (!completed && worktree.isMainWorktree === true) {
+    const raw = baseRef ?? (typeof worktree.branch === 'string' ? worktree.branch : '');
+    const ref = raw.replace(/^refs\/heads\//, '').trim();
+    if (ref && !ref.startsWith('sa/') && ref !== 'HEAD' && !(await setBase(call, checkout, ref)))
+      throw new Error('Orca repo set-base-ref failed');
+  }
 }
 
 export async function syncOrcaMerge(
@@ -254,7 +272,7 @@ export async function syncOrcaMerge(
         .replace(/[\r\n]/g, ' ') ?? '';
     const block = `【引擎合入 ${time}】merge ${receipt.integrated} → ${receipt.target.branch}｜${changes}【/引擎合入】\n`;
     const entries = [{ block, mtimeMs: at }];
-    await setDeliveryComment(call, parent, entries);
+    await setDeliveryComment(call, parent, entries, false, receipt.target.branch);
     await setDeliveryComment(call, source, entries, true);
   } finally {
     held.release();
@@ -270,8 +288,8 @@ export async function syncOrcaDeliveries(): Promise<void> {
   const held = lock(join(sa, 'orca-deliveries.lock'));
   if (!held.ok) return;
   try {
-    const seen = (readJson(state) ?? {}) as Record<string, boolean | undefined>;
-    const groups = new Map<string, { key: string; block: string; mtimeMs: number }[]>();
+    const seen = (readJson(state) ?? {}) as Record<string, boolean | string | undefined>;
+    const groups = new Map<string, { branch: string; mtimeMs: number; entries: DeliveryEntry[] }>();
     for (const file of publicationFiles.scanSync({ cwd: root })) {
       const path = join(root, file),
         st = lstatSync(path, { throwIfNoEntry: false });
@@ -307,19 +325,20 @@ export async function syncOrcaDeliveries(): Promise<void> {
       const count = String(receipt.commit_count ?? commits.length);
       const time = engineDateTime(st.mtime) + engineUtcOffset(st.mtime);
       const block = `【引擎合入 ${time}】run ${ledger.run_id}/${basename(file, '.json')} → ${target.branch}：${count} 个提交｜${changes}【/引擎合入】\n`;
-      const entries = groups.get(target.checkout) ?? [];
-      entries.push({ key, block, mtimeMs: st.mtimeMs });
-      groups.set(target.checkout, entries);
+      const g = groups.get(target.checkout) ?? { branch: target.branch, mtimeMs: 0, entries: [] };
+      if (st.mtimeMs >= g.mtimeMs) [g.branch, g.mtimeMs] = [target.branch, st.mtimeMs];
+      g.entries.push({ key, block, mtimeMs: st.mtimeMs });
+      groups.set(target.checkout, g);
     }
     const bin = orcaBin(),
       signal = AbortSignal.timeout(defaults.timeoutMs);
-    for (const [checkout, entries] of groups) {
+    for (const [checkout, { branch, entries }] of groups) {
       if (signal.aborted) break;
       let synced = false;
       try {
         if (!bin) throw new Error('Orca CLI unavailable');
         const call = orcaCall(defaults, bin, signal);
-        await setDeliveryComment(call, checkout, entries);
+        await setDeliveryComment(call, checkout, entries, false, branch);
         synced = true;
       } catch {
         if (entries.some(({ key }) => seen[key] === undefined))
@@ -328,6 +347,28 @@ export async function syncOrcaDeliveries(): Promise<void> {
       if (entries.some(({ key }) => seen[key] !== synced)) {
         for (const { key } of entries) seen[key] = synced;
         writeAtomic(state, JSON.stringify(seen));
+      }
+    }
+    const primary = resolve(WETAMP, '..');
+    const isPrimary =
+      !process.env.SA_ENGINE_SOURCE &&
+      lstatSync(join(primary, '.git'), { throwIfNoEntry: false })?.isDirectory();
+    if (bin && !signal.aborted && isPrimary) {
+      const head = Bun.spawnSync(['git', '-C', primary, 'symbolic-ref', '--short', '-q', 'HEAD'], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      const branch = head.exitCode === 0 ? head.stdout.toString('utf8').trim() : '';
+      const key = `baseRef:${primary}`;
+      if (SEMVER_BRANCH.test(branch) && seen[key] !== branch) {
+        try {
+          if (await setBase(orcaCall(defaults, bin, signal), primary, branch)) {
+            seen[key] = branch;
+            writeAtomic(state, JSON.stringify(seen));
+          }
+        } catch {
+          // Orca 暂不可达或未登记该仓库时静默跳过，下轮巡检重试。
+        }
       }
     }
   } finally {
