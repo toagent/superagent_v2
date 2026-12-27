@@ -59,7 +59,10 @@ function sourceFixture(): { root: string; source: string; evidence: string; sha:
     root
   );
   sh('git config user.name test && git config user.email test@example.com', source);
-  sh('git checkout -q -B 1.0.0', source);
+  sh(
+    'git checkout -q -B 1.0.0 && for b in $(git for-each-ref --format="%(refname:short)" refs/heads/); do [ "$b" = 1.0.0 ] || git branch -Dq "$b"; done',
+    source
+  );
   const acceptance = join(source, 'wetamp', 'scripts', 'engine-acceptance.sh');
   writeFileSync(
     acceptance,
