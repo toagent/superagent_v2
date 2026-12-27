@@ -532,9 +532,9 @@ test('worker_turn_budget policy defaults are snapshotted and hashed', () => {
   const tiers = loadTiers();
   const frozen = snapshotPolicy(tiers) as Record<string, unknown>;
   const expected = {
-    warn: 60,
-    max: 85,
-    by_size: { S: { warn: 25, max: 40 }, M: { warn: 45, max: 65 }, L: { warn: 60, max: 85 } },
+    warn: 85,
+    max: 120,
+    by_size: { S: { warn: 45, max: 65 }, M: { warn: 65, max: 95 }, L: { warn: 85, max: 120 } },
   };
   expect(frozen.worker_turn_budget).toEqual(expected);
   expect(loadPolicy('').worker_turn_budget).toEqual(expected);
