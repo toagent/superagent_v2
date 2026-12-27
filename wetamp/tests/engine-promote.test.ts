@@ -401,7 +401,7 @@ test('bootstrap, descendant promotion, rollback rejection, and a newer descendan
   expect(Bun.spawnSync(['bash', '-n', installedAcceptance]).exitCode).toBe(0);
   sh(`git switch -qc side '${first}'`, f.source);
   const divergent = commit(f.source, 'divergent');
-  expect(() => promote(divergent, undefined, { probe: successfulProbe })).toThrow('not 1.0.0 HEAD');
+  expect(() => promote(divergent, undefined, { probe: successfulProbe })).toThrow('not 1.0.1 HEAD');
   expect(
     existsSync(join(process.env.SUPERAGENT_HOME!, 'engine', 'receipts', `${divergent}.json`))
   ).toBe(false);
@@ -667,4 +667,46 @@ test('candidate verify uses the nearest graph ancestor and failures preserve cur
   expect(currentEngineSnapshot()).toEndWith(second);
   expect(engineStatus()).toMatchObject({ verify: { sha: fifth, status: 'failed', failure_kind: 'infrastructure', retries: 1 } });
   expect({ spawned, detached, handoffs: handoffs.length }).toEqual({ spawned: 3, detached: 3, handoffs: 1 });
+}, testTimeout(180_000));
+
+// prettier-ignore
+test('semver release branch syncs on minor promotion and pins targetRef across probe switches', () => {
+  const f = sourceFixture(), deps = { probe: successfulProbe, followConsole: () => {} }, sa = process.env.SUPERAGENT_HOME!;
+  sh('git checkout -q -B 2.4.0 && git branch -D 1.0.0', f.source);
+  const first = f.sha(); sh(`git tag -a superagent-v2.4.0 -m baseline '${first}'`, f.source);
+  expect(promote(first, f.evidence, deps).version).toBe('2.4.0');
+  const second = commit(f.source, 'minor-feature'), gen_dir = join(sa, 'gen', 'minor-run');
+  mkdirSync(gen_dir, { recursive: true }); mkdirSync(join(sa, 'runs'), { recursive: true });
+  writeFileSync(join(gen_dir, 'plan.json'), '{"version_bump":"minor"}');
+  writeFileSync(join(sa, 'runs', 'minor-run.json'), JSON.stringify({ run_id: 'minor-run', archon_run_id: 'minor-run', gen_dir, repo: f.source, branch: '2.4.0', workflow: 'test', delivery_result: { status: 'integrated', integrated: second, target_tip: first } }));
+  recordVerify(second, first);
+  const minorPromo = promote(second, undefined, deps);
+  expect([minorPromo.version, minorPromo.version_error]).toEqual(['2.5.0', undefined]);
+  expect({ tag: sh('git rev-parse superagent-v2.5.0^{commit}', f.source).trim(), branch: sh('git rev-parse refs/heads/2.5.0', f.source).trim(), head: sh('git symbolic-ref --short HEAD', f.source).trim(), old: sh('git rev-parse refs/heads/2.4.0', f.source).trim() }).toEqual({ tag: second, branch: second, head: '2.5.0', old: second });
+  const third = commit(f.source, 'pin-target'); recordVerify(third, second);
+  const switched = promote(third, undefined, { ...deps, probe: () => (sh(`git switch -qc 9.0.0 '${first}'`, f.source), commit(f.source, 'other-line'), successfulProbe()) });
+  expect([switched.version, switched.version_error, sh('git rev-parse refs/heads/2.5.1', f.source).trim(), sh('git symbolic-ref --short HEAD', f.source).trim()]).toEqual(['2.5.1', undefined, third, '9.0.0']);
+  sh('git switch -q 2.5.1', f.source); const fourth = commit(f.source, 'rewrite-pinned'); recordVerify(fourth, third);
+  expect(() => promote(fourth, undefined, { ...deps, probe: () => (sh(`git switch -qc 9.0.1 '${fourth}'`, f.source), sh(`git branch -f 2.5.1 '${first}'`, f.source), successfulProbe()) })).toThrow('2.5.1 was rewritten during acceptance');
+}, testTimeout(180_000));
+
+// prettier-ignore
+test('release branch sync preserves dirty primary and records version_error on divergence or worktree lock', () => {
+  const f = sourceFixture(), first = f.sha(), deps = { probe: successfulProbe, followConsole: () => {} };
+  promote(first, f.evidence, deps);
+  const second = commit(f.source, 'dirty-ff'); recordVerify(second, first);
+  sh(`git branch 1.0.1 '${first}'`, f.source); writeFileSync(join(f.source, 'dirty.txt'), 'wip');
+  const dirtyPromo = promote(second, undefined, deps);
+  expect([dirtyPromo.version, dirtyPromo.version_error, sh('git rev-parse refs/heads/1.0.1', f.source).trim(), sh('git symbolic-ref --short HEAD', f.source).trim(), readFileSync(join(f.source, 'dirty.txt'), 'utf8')]).toEqual(['1.0.1', undefined, second, '1.0.0', 'wip']);
+  rmSync(join(f.source, 'dirty.txt'));
+  const third = commit(f.source, 'divergent-target'); recordVerify(third, second);
+  sh(`git branch 1.0.2 $(printf side | git commit-tree '${first}^{tree}' -p '${first}')`, f.source);
+  const oldDiv = sh('git rev-parse refs/heads/1.0.2', f.source).trim(), divPromo = promote(third, undefined, deps);
+  expect(divPromo).toMatchObject({ version: '1.0.2', version_error: expect.stringContaining('diverged') });
+  expect(sh('git rev-parse refs/heads/1.0.2', f.source).trim()).toBe(oldDiv);
+  expect(engineStatus()).toMatchObject({ version: '1.0.2', version_error: divPromo.version_error });
+  const fourth = commit(f.source, 'wt-target'), extraWt = join(f.root, 'wt-103'); recordVerify(fourth, third);
+  sh(`git worktree add -q -b 1.0.3 '${extraWt}' '${third}'`, f.source);
+  expect(promote(fourth, undefined, deps)).toMatchObject({ version: '1.0.3', version_error: expect.stringContaining('worktree') });
+  expect(sh('git rev-parse refs/heads/1.0.3', f.source).trim()).toBe(third);
 }, testTimeout(180_000));

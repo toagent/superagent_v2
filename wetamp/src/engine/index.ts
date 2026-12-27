@@ -112,9 +112,31 @@ const git = (args: string[], cwd = sourceRoot()): string => {
   return p.stdout.toString().trim();
 };
 const canonicalSha = (value: string): string => git(['rev-parse', '--verify', `${value}^{commit}`]);
-const releaseHead = (): string => git(['rev-parse', '--verify', 'refs/heads/1.0.0^{commit}']);
 const primaryCheckout = (): string =>
   git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+const VERSION_REF = /^refs\/heads\/(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const headRef = (cwd: string): string | undefined => {
+  const p = Bun.spawnSync(['git', '-C', cwd, 'symbolic-ref', '-q', 'HEAD'], {
+    stdout: 'pipe',
+    stderr: 'ignore',
+  });
+  return p.exitCode === 0 ? p.stdout.toString().trim() : undefined;
+};
+const releaseRef = (): string => {
+  try {
+    const head = headRef(primaryCheckout());
+    if (head && VERSION_REF.test(head)) return head;
+  } catch {
+    // 主检出不可用时回退到本地语义版本分支
+  }
+  return (
+    git(['for-each-ref', '--format=%(refname)', '--sort=-version:refname', 'refs/heads/'])
+      .split('\n')
+      .find(ref => VERSION_REF.test(ref)) ?? 'refs/heads/1.0.0'
+  );
+};
+const releaseHead = (ref = releaseRef()): string =>
+  git(['rev-parse', '--verify', `${ref}^{commit}`]);
 
 const VERSION_PREFIX = 'superagent-v';
 const BUMP_ORDER = { patch: 0, minor: 1, major: 2 } satisfies Record<VersionBump, number>;
@@ -207,6 +229,33 @@ function tagPromotion(sha: string): string {
     `superagent ${version}\nbump: ${bump}\nruns: ${runs.join(', ') || '(none)'}`,
   ]);
   return version;
+}
+
+function syncReleaseBranch(sha: string, version: string): void {
+  const newRef = `refs/heads/${version}`;
+  const worktrees = git(['worktree', 'list', '--porcelain', '-z']).split('\0\0').filter(Boolean);
+  const primary = worktrees[0].split('\0', 1)[0].slice('worktree '.length);
+  if (worktrees.slice(1).some(entry => entry.split('\0').includes(`branch ${newRef}`)))
+    throw new Error(`engine promote: branch ${version} is checked out in another worktree`);
+  const oldRef = Bun.spawnSync(
+    ['git', '-C', sourceRoot(), 'show-ref', '--verify', '--hash', newRef],
+    { stdout: 'pipe', stderr: 'ignore' }
+  );
+  const oldSha = oldRef.exitCode === 0 ? oldRef.stdout.toString().trim() : undefined;
+  if (oldSha) {
+    if (oldSha !== sha && !isAncestor(oldSha, sha))
+      throw new Error(`engine promote: branch ${version} has diverged from ${sha}`);
+    if (oldSha !== sha && headRef(primary) !== newRef) git(['update-ref', newRef, sha, oldSha]);
+  } else {
+    git(['update-ref', newRef, sha, '']);
+  }
+  const primaryRef = headRef(primary);
+  if (!primaryRef || !VERSION_REF.test(primaryRef)) return;
+  if (git(['status', '--porcelain'], primary) !== '') return;
+  const primaryHead = git(['rev-parse', '--verify', 'HEAD'], primary);
+  if (primaryHead !== sha && !isAncestor(primaryHead, sha)) return;
+  if (primaryRef !== newRef) git(['switch', '-q', version], primary);
+  else if (primaryHead !== sha) git(['merge', '--ff-only', sha], primary);
 }
 
 const receiptPath = (sha: string): string => join(receiptsDir(), `${sha}.json`);
@@ -925,7 +974,10 @@ export function promote(
     if (bootstrapEvidence && current)
       throw new Error('engine promote: bootstrap evidence is first-use only');
     if (isRejected(sha)) throw new Error('engine promote: sha is rejected');
-    if (sha !== releaseHead()) throw new Error('engine promote: candidate is not 1.0.0 HEAD');
+    const targetRef = releaseRef(),
+      targetBranch = targetRef.slice('refs/heads/'.length);
+    if (sha !== releaseHead(targetRef))
+      throw new Error(`engine promote: candidate is not ${targetBranch} HEAD`);
     if (!(bootstrapEvidence && !current)) {
       const verified = verifyRecord(sha);
       if (verified?.sha !== sha || verified.status !== 'passed')
@@ -978,12 +1030,14 @@ export function promote(
     const currentReceipt = currentSha && receipt(currentSha);
     if (currentReceipt && next.protocol_version < currentReceipt.protocol_version)
       throw new Error('engine promote: protocol downgrade');
-    if (!isAncestor(sha, releaseHead()))
-      throw new Error('engine promote: 1.0.0 was rewritten during acceptance');
+    if (!isAncestor(sha, releaseHead(targetRef)))
+      throw new Error(`engine promote: ${targetBranch} was rewritten during acceptance`);
     writeAtomic(receiptPath(sha), JSON.stringify(next, null, 2) + '\n');
     switchCurrent(snapshot);
     try {
-      next.version = tagPromotion(sha);
+      const version = tagPromotion(sha);
+      next.version = version;
+      syncReleaseBranch(sha, version);
     } catch (error) {
       next.version_error = error instanceof Error ? error.message : String(error);
     }
