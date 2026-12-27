@@ -1080,3 +1080,319 @@ test('runtime scales coding effort and injects env for all three providers', asy
   expect(await probe('codex', 'review-m1-r1')).toBe(`S/0/${rev.R1}/${rev.R1}/-`);
   expect(await probe('codex', 'review-m1-r2')).toBe(`S/0/${rev.R2}/${rev.R2}/-`);
 });
+
+const codingSchema: NonNullable<SendQueryOptions['outputFormat']> = {
+  type: 'json_schema',
+  schema: {
+    type: 'object',
+    required: ['status'],
+    properties: { status: { enum: ['done', 'blocked'] } },
+    additionalProperties: false,
+  },
+};
+
+function streamProvider(
+  run: (options: SendQueryOptions, resume?: string) => AsyncGenerator<MessageChunk>
+): IAgentProvider {
+  return {
+    ...fake(() => success),
+    sendQuery(_prompt, _cwd, resume, options) {
+      return run(options ?? {}, resume);
+    },
+  };
+}
+
+test('coding output repair extracts single wrapped JSON and prevents cross-turn contamination', async () => {
+  const s = runtimeFixture();
+  const runCase = async (
+    provider: 'codex' | 'claude',
+    mode: string,
+    chunks: MessageChunk[]
+  ): Promise<{ result: ResultChunk | undefined; calls: number }> => {
+    s.plan.mode = mode;
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    let calls = 0;
+    const wrapped = wrapPolicyProvider(
+      streamProvider(async function* () {
+        calls++;
+        for (const c of chunks) yield c;
+      }),
+      provider
+    );
+    const out = await inRuntime(s.root, () =>
+      collect(
+        wrapped.sendQuery('p', s.root, undefined, {
+          env: { SA_POLICY_PATH: s.policyPath },
+          nodeConfig: { nodeId: 'code-core' },
+          outputFormat: codingSchema,
+        })
+      )
+    );
+    return { result: out.find(c => c.type === 'result'), calls };
+  };
+
+  // 编码节点前后包裹文字的唯一合法 JSON 零额外调用提取成功
+  const wrappedJson = await runCase('codex', 'single:chatgpt', [
+    { type: 'result', text: '修复完成如下：\n{"status":"done"}\n请查收。' },
+    { type: 'settled' },
+  ]);
+  expect(wrappedJson.calls).toBe(1);
+  expect(wrappedJson.result?.structuredOutput).toEqual({ status: 'done' });
+
+  // codex 在 codex.stall_interrupt 恢复回合无新有效消息时不误回填旧回合合法 JSON
+  const stalled = await runCase('codex', 'single:chatgpt', [
+    { type: 'agent_message_chunk', text: '{"status":"done"}' },
+    { type: 'warning', code: 'codex.stall_interrupt', message: 'stalled' },
+    { type: 'warning', code: 'codex.structured_output_not_json', message: 'not json' },
+    { type: 'result', text: undefined },
+    { type: 'settled' },
+  ]);
+  expect(stalled.calls).toBe(1);
+  expect(stalled.result?.structuredOutput).toBeUndefined();
+
+  // claude 仅有中间 agent_message_chunk 而 result.text === undefined 时放弃提取且不触发第 2 层
+  const claudeChunkOnly = await runCase('claude', 'single:claude', [
+    { type: 'agent_message_chunk', text: '{"status":"done"}' },
+    { type: 'result', text: undefined },
+    { type: 'settled' },
+  ]);
+  expect(claudeChunkOnly.calls).toBe(1);
+  expect(claudeChunkOnly.result?.structuredOutput).toBeUndefined();
+});
+
+test('coding output repair rejects conflicting JSON, broken schemas, and non-eligible roles or providers', async () => {
+  const s = runtimeFixture();
+  s.tiers.routing.coder.models.push('gemini-4-neon-high');
+  writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
+  writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), '{"risk":"G1"}');
+  const runCase = async (
+    provider: 'codex' | 'claude' | 'agy',
+    nodeId: string,
+    text: string,
+    mode?: string,
+    outputFormat: SendQueryOptions['outputFormat'] = codingSchema
+  ) => {
+    s.plan.mode = mode;
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    let calls = 0;
+    const raw = fake(() => {
+      calls++;
+      return { type: 'result', text };
+    });
+    const rawSend = raw.sendQuery.bind(raw);
+    const wrapped = wrapPolicyProvider(raw, provider, () => rawSend);
+    const out = await inRuntime(s.root, () =>
+      collect(
+        wrapped.sendQuery('p', s.root, undefined, {
+          env: { ...(provider === 'agy' ? agyReady(s.root) : {}), SA_POLICY_PATH: s.policyPath },
+          nodeConfig: { nodeId },
+          outputFormat,
+        })
+      )
+    );
+    return { result: out.find(c => c.type === 'result'), calls };
+  };
+
+  // 冲突合法 JSON 短路拒绝且不触发 claude 第 2 层
+  const conflict = await runCase(
+    'claude',
+    'code-core',
+    '先前 {"status":"blocked"} 后来 {"status":"done"}',
+    'single:claude'
+  );
+  expect(conflict.calls).toBe(1);
+  expect(conflict.result?.structuredOutput).toBeUndefined();
+
+  // 损坏 schema 编译失败判无效且不触发第 2 层
+  const badSchema = await runCase('claude', 'code-core', '{"status":"done"}', 'single:claude', {
+    type: 'json_schema',
+    schema: { type: 'object', properties: { status: { type: 123 } } },
+  });
+  expect(badSchema.calls).toBe(1);
+  expect(badSchema.result?.structuredOutput).toBeUndefined();
+
+  // codex 与 agy 纯文本绝不触发第 2 层
+  for (const [provider, mode] of [
+    ['codex', 'single:chatgpt'],
+    ['agy', 'single:gemini'],
+  ] as const) {
+    const plain = await runCase(provider, 'code-core', '已完成全部改动，验收通过。', mode);
+    expect(plain.calls).toBe(1);
+    expect(plain.result?.structuredOutput).toBeUndefined();
+  }
+
+  // review-* 与 resolve-sync-* 完全不触发补救
+  writePolicyAttempts(s.artifacts, [
+    { id: 'a1', node: 'code-core', provider: 'codex', model: pool[0].model, status: 'completed' },
+  ]);
+  for (const nodeId of ['review-m1-r1', 'resolve-sync-m1'] as const) {
+    const isolated = await runCase('claude', nodeId, '结论：{"status":"done"}');
+    expect(isolated.calls).toBe(1);
+    expect(isolated.result?.structuredOutput).toBeUndefined();
+  }
+});
+
+test('claude second-layer repair enforces toolless execContext, token accounting, failover, and abort passthrough', async () => {
+  const execContext = { kind: 'container' as const, containerId: 'ctr-repair', execUser: 'dev' };
+
+  // 1) 首发路径：structuredOutput 成功、text 唯一候选回退、校验失败与 isError 均累加 tokens
+  for (const [label, second, expectedOut] of [
+    [
+      'structured',
+      { type: 'result', structuredOutput: { status: 'done' }, tokens: { input: 3, output: 2 } },
+      { status: 'done' },
+    ],
+    [
+      'text-fallback',
+      { type: 'result', text: '结果：{"status":"blocked"}', tokens: { input: 4, output: 1 } },
+      { status: 'blocked' },
+    ],
+    [
+      'invalid',
+      { type: 'result', structuredOutput: {}, text: '{}', tokens: { input: 5, output: 2 } },
+      undefined,
+    ],
+    [
+      'is-error',
+      {
+        type: 'result',
+        isError: true,
+        structuredOutput: { status: 'done' },
+        tokens: { input: 6, output: 1 },
+      },
+      undefined,
+    ],
+  ] as [string, ResultChunk, unknown][]) {
+    const s = runtimeFixture();
+    s.plan.mode = 'single:claude';
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    const seen: { options: SendQueryOptions; resume?: string }[] = [];
+    const wrapped = wrapPolicyProvider(
+      fake((options, resume) => {
+        seen.push({ options, resume });
+        return seen.length === 1
+          ? {
+              type: 'result',
+              text: `全部修改已完成（${label}）。`,
+              tokens: { input: 10, output: 4 },
+            }
+          : second;
+      }),
+      'claude'
+    );
+    const out = await inRuntime(s.root, () =>
+      collect(
+        wrapped.sendQuery('p', s.root, 'orig-session', {
+          env: { SA_POLICY_PATH: s.policyPath },
+          execContext,
+          nodeConfig: { nodeId: 'code-core' },
+          outputFormat: codingSchema,
+        })
+      )
+    );
+    const res = out.find(c => c.type === 'result');
+    expect(seen).toHaveLength(2);
+    expect(seen[1].resume).toBeUndefined();
+    expect(seen[1].options).toMatchObject({
+      purpose: 'title-generation',
+      execContext,
+      nativeTools: undefined,
+      nodeConfig: { allowed_tools: [], effort: 'low' },
+    });
+    expect(res?.structuredOutput).toEqual(expectedOut);
+    expect(res?.tokens).toEqual({
+      input: 10 + (second.tokens?.input ?? 0),
+      output: 4 + (second.tokens?.output ?? 0),
+    });
+  }
+
+  // 2) sendQueryFor failover 切换路径同样触发第 2 层并准确累加 tokens
+  {
+    const s = runtimeFixture();
+    s.tiers.routing.coder.models = [pool[0].model, pool[2].model];
+    writeFileSync(
+      join(s.root, 'model-routing.json'),
+      JSON.stringify({ coder: s.tiers.routing.coder })
+    );
+    const claudeCalls: { options: SendQueryOptions; resume?: string }[] = [];
+    const wrapped = wrapPolicyProvider(
+      fake(() => ({
+        type: 'result',
+        isError: true,
+        failure: { class: 'transient', evidence: '503' },
+        tokens: { input: 7, output: 1 },
+      })),
+      'codex',
+      () =>
+        fake((options, resume) => {
+          claudeCalls.push({ options, resume });
+          return claudeCalls.length === 1
+            ? {
+                type: 'result',
+                text: '切到 claude 后全部修改已完成。',
+                tokens: { input: 10, output: 3 },
+              }
+            : {
+                type: 'result',
+                structuredOutput: { status: 'done' },
+                tokens: { input: 2, output: 1 },
+              };
+        }).sendQuery
+    );
+    const out = await inRuntime(s.root, () => {
+      writeFileSync(
+        s.policyPath,
+        JSON.stringify(snapshotPolicy(loadModelRouting('auto', s.tiers).tiers))
+      );
+      return collect(
+        wrapped.sendQuery('p', s.root, undefined, {
+          model: pool[0].model,
+          env: { SA_POLICY_PATH: s.policyPath },
+          execContext,
+          nodeConfig: { nodeId: 'code-core' },
+          outputFormat: codingSchema,
+        })
+      );
+    });
+    const res = out.find(c => c.type === 'result');
+    expect(claudeCalls).toHaveLength(2);
+    expect(claudeCalls[1].resume).toBeUndefined();
+    expect(claudeCalls[1].options).toMatchObject({
+      purpose: 'title-generation',
+      execContext,
+      nativeTools: undefined,
+      nodeConfig: { allowed_tools: [], effort: 'low' },
+    });
+    expect(res?.structuredOutput).toEqual({ status: 'done' });
+    expect(res?.tokens).toEqual({ input: 19, output: 5 });
+  }
+
+  // 3) 外部 abortSignal 取消时正常透传取消，不被 catch 吞掉
+  {
+    const s = runtimeFixture();
+    s.plan.mode = 'single:claude';
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    const ac = new AbortController();
+    let calls = 0;
+    const wrapped = wrapPolicyProvider(
+      fake(() => {
+        if (++calls === 1) return { type: 'result', text: '纯文本结论待补救。' };
+        ac.abort(new Error('external-abort'));
+        throw new Error('aborted-in-repair');
+      }),
+      'claude'
+    );
+    await expect(
+      inRuntime(s.root, () =>
+        collect(
+          wrapped.sendQuery('p', s.root, undefined, {
+            env: { SA_POLICY_PATH: s.policyPath },
+            abortSignal: ac.signal,
+            nodeConfig: { nodeId: 'code-core' },
+            outputFormat: codingSchema,
+          })
+        )
+      )
+    ).rejects.toThrow('external-abort');
+  }
+});
