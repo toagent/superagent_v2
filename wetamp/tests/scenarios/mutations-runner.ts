@@ -51,7 +51,7 @@ export const MUTATION_SHARDS: Record<MutationShardKey, Mutation[]> = {
     {
       file: 'src/generate.ts',
       from: "const repairWhen = `$${verify}.output.disposition == 'repair'`;",
-      to: "const repairWhen = `$${verify}.output.disposition == 'repair'` + (budgetGate ? ` || $${budgetGate}.output.decision == 'reject'` : '');",
+      to: "const repairWhen = `$${verify}.output.disposition != 'advance'`;",
       test: 'tests/generate.test.ts',
       name: 'budgeted repairs depend only on verification',
       expectedError: 'expect(received).toBe(expected)',

@@ -644,6 +644,11 @@ const RUNTIME_ENVIRONMENT = [
   /^(?:PWD|OLDPWD|SHLVL|TERM.*|COLORTERM|TTY|TMUX.*|ZELLIJ.*|ITERM_.*|SSH_TTY|LC_TERMINAL.*)$/,
   /^(?:ARCHON|SUPERAGENT)_(?:RUN|SESSION|NODE|WORKFLOW|DETACHED)(?:_.*)?$/,
   /^(?:CLAUDE_PID|AI_AGENT|CODEX_COMPANION(?:_.*)?)$/,
+  /^(?:ARCHON|SUPERAGENT)_(?:PROVIDER|ATTEMPT|DISPATCH|SCRATCH)(?:_.*)?$/,
+  /^SA_(?:JOB|CODEX|REDACT|SECRET|SCRATCH|HEAVY)(?:_.*)?$/,
+  /^(?:CODEX|AGY|ANTIGRAVITY|GEMINI_CLI|ORCA|CMUX|GHOSTTY|WEZTERM|CURSOR|OTEL)(?:_.*)?$/,
+  /^CLAUDE_(?:ENV_FILE|EFFORT|PLUGIN_DATA|AUTOCOMPACT_PCT_OVERRIDE|PROJECT_DIR|CONFIG_DIR|CODE_.*)$/,
+  /^(?:ZDOTDIR|FPATH|MANPATH|INFOPATH|SHELL_SESSION.*|__CFBundleIdentifier|__CF_USER_TEXT_ENCODING|XPC_.*|SECURITYSESSIONID|COMMAND_MODE|Apple_PubSub_Socket_Render|SSH_AUTH_SOCK|HISTFILE|HISTSIZE|SAVEHIST|LESS|PAGER|LSCOLORS|LS_COLORS|LOGNAME|MAIL)$/,
 ];
 const runtimeEnvironment = (key: string): boolean =>
   RUNTIME_ENVIRONMENT.some(pattern => pattern.test(key)) ||
@@ -674,6 +679,7 @@ export const environmentIdentity = (values: NodeJS.ProcessEnv): string =>
     .update(
       JSON.stringify(
         Object.keys(values)
+          .filter(k => k !== 'TMPDIR')
           .sort()
           .map(k => [k, values[k]])
       )
@@ -1486,13 +1492,6 @@ export function scopeRisk(
 }
 
 // prettier-ignore
-function readBudgetApproval(pkg: string): { diff_hash?: unknown } | undefined {
-  try {
-    return JSON.parse(readFileSync(join(dirname(env('PLAN')), 'approvals', `human-budget-${pkg}.json`), 'utf8')) as { diff_hash?: unknown };
-  } catch { return undefined; }
-}
-
-// prettier-ignore
 export function acceptanceContractHash(): string {
   return sha(cacheJson([plan(), env('PKGS').split(',').filter(Boolean), (env('SCOPE_PKGS') || env('PKGS')).split(','), env('BASE'), env('TARGET_TIP'), env('RISK'), environmentIdentity(projectEnvironment(process.env)), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
 }
@@ -1657,9 +1656,35 @@ async function acceptOnce(
   // prettier-ignore
   let resourceWaitTimedOut = false, failed: string[] = dependency.environment.ok ? [] : ['env-precheck'];
   // prettier-ignore
-  if (!prior && !failed.length)
+  let parsedCoder: Coder | undefined;
+  try {
+    parsedCoder = JSON.parse(coder) as Coder;
+  } catch {
+    parsedCoder = undefined;
+  }
+  const skipVerification =
+    !prior &&
+    !failed.length &&
+    !!parsedCoder &&
+    !dirty &&
+    !isScopeBlockReport(parsedCoder) &&
+    parsedCoder.status !== 'done' &&
+    (noChanges === true ||
+      (parsedCoder.error_class === 'plan_invalid' &&
+        classifyCoderReport(parsedCoder).reason === 'coder_needs'));
+  if (!prior && !failed.length && !skipVerification)
     try {
-      failed = await run(checks, log, undefined, dirty ? '' : envKey, failures, commandResults, true, tag, rerun);
+      failed = await run(
+        checks,
+        log,
+        undefined,
+        dirty ? '' : envKey,
+        failures,
+        commandResults,
+        true,
+        tag,
+        rerun
+      );
     } catch (error) {
       if (!(error instanceof ResourceWaitTimeout)) throw error;
       resourceWaitTimedOut = true;
@@ -1700,7 +1725,7 @@ async function acceptOnce(
       (_, i) => `diff-${env('MILESTONE')}-r${String(i + 1)}`
     ).indexOf(tag) + 1;
   const baseResults =
-    base && failed.length && !resourceWaitTimedOut
+    base && failed.length && !resourceWaitTimedOut && !skipVerification
       ? await probe(
           base,
           covered.map(pkg => pkg.accept),
@@ -1822,15 +1847,16 @@ async function acceptOnce(
   if (resourceWaitTimedOut)
     Object.assign(result, { disposition: 'fail', reason: 'resource_wait_timeout', decision: { ...result.decision, kind: 'block', reason: 'resource_wait_timeout' } });
   const lines = lineBudget(pkgs, tag, deltaBaseInput || changeBase);
-  if (
-    lines &&
-    budgetExceeded(lines.limit, lines.used) &&
-    result.disposition === 'advance' &&
-    readBudgetApproval(pkgs[0].id)?.diff_hash !== hash
-  )
+  if (lines && budgetExceeded(lines.limit, lines.used) && result.disposition === 'advance')
     Object.assign(result, {
-      reason: 'budget_exceeded',
-      decision: { ...result.decision, reason: 'budget_exceeded' },
+      net_lines_exceeded: true,
+      decision: {
+        ...result.decision,
+        evidence: [
+          ...result.decision.evidence,
+          `net_lines advisory: ${String(lines.used)}/${String(lines.limit)}`,
+        ],
+      },
     });
   if (reviewRounds !== undefined && reviewRound >= reviewRounds && result.disposition === 'repair')
     Object.assign(result, {

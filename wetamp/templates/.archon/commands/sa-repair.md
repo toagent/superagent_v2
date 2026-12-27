@@ -53,6 +53,6 @@ $INPUTS.prior_work
 
 ## 何时需要范围裁决
 
-- 净增行数上限永远不构成停下或申报 `scope_decision` 的理由。完成最小必要实现，在 `notes` 报告本包自己的净增行数。引擎验收负责计量，超限走 `human-budget`，批准后沿用原差异继续。
+- 净增行数上限永远不构成停下或申报 `scope_decision` 的理由。完成最小必要实现，在 `notes` 报告本包自己的净增行数。引擎验收负责计量，超限只记录 advisory，继续沿用原差异。
 - 验收所需的关联测试、锁文件或必要越界文件可直接做最小化修改，在 `deviations` 逐项记录 `{path, why}`，继续验收和提交，勿报 `scope_decision` 或 `error_class: scope_violation`。卡片或 hint 已授权的事项、附录与代码细节不一致但能按最简解释完成的事项、复用原语或上游代码的既有问题，均继续完成本包并记入 `deviations`。
 - 运行时不再因 `scope.write` 越界挂起或阻断验收（命中 `tiers.json policy.risk_paths` 仅提升至 G2 评审）。仅当任务契约自身存在无法调和的硬约束矛盾且有实际反例时，返回 `status: blocked`、`error_class: plan_invalid`，并在 `needs` 写清矛盾反例与所需最小裁决。

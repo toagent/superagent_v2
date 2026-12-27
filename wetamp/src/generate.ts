@@ -1121,17 +1121,6 @@ export function buildWorkflow(
           }
         )
       );
-      const budgetGate = p.max_net_lines === undefined ? undefined : `human-budget-${p.id}`;
-      if (budgetGate)
-        nodes.push({
-          id: budgetGate,
-          approval: {
-            message: `Approve max_net_lines overage for package ${p.id}`,
-            decisions: [{ id: 'approve' }, { id: 'reject' }],
-          },
-          depends_on: [verify],
-          when: `$${verify}.output.reason == 'budget_exceeded'`,
-        });
       const repairWhen = `$${verify}.output.disposition == 'repair'`;
       const repairDeps = [verify, pkgAttempt];
       const repairContext = `repair-context-${p.id}`;
@@ -1182,7 +1171,7 @@ export function buildWorkflow(
       nodes.push(
         check(
           `settle-${p.id}`,
-          [verify, `repair-${p.id}`, ...(budgetGate ? [budgetGate] : []), pkgAttempt],
+          [verify, `repair-${p.id}`, pkgAttempt],
           {
             ...accept,
             kind: 'settle',

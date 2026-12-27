@@ -901,7 +901,7 @@ test('coder command templates share the same scope decision rules', () => {
   expect(rules).toEqual([rules[0], rules[0], rules[0]]);
   for (const requirement of [
     '净增行数上限永远不构成停下或申报 `scope_decision` 的理由',
-    '`human-budget`',
+    '超限只记录 advisory',
     '验收所需的关联测试、锁文件或必要越界文件可直接做最小化修改',
     '勿报 `scope_decision`',
     '卡片或 hint 已授权的事项',
@@ -1821,7 +1821,7 @@ describe('buildWorkflow', () => {
     repair.trigger_rule = 'none_failed_min_one_success';
     repair.when += " || $human-budget-core.output.decision == 'reject'";
     expect(() => assertGeneratedWorkflow(invalid as Record<string, unknown>, false)).toThrow(
-      'repair-core: when references skippable dependency human-budget-core'
+      "Node 'repair-core' depends_on unknown node 'human-budget-core'"
     );
   });
   test('fake mode replaces every agent node with a bash stub', () => {

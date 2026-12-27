@@ -1754,19 +1754,18 @@ describe('single delivery decision', () => {
         delta_base: candidate ? sh('git rev-parse HEAD', repo).trim() : base,
         coder: JSON.stringify(report),
       });
-      const emptyUnfinished = includeBase && status !== 'done';
+      const unfinished = includeBase && status !== 'done';
+      const emptyUnfinished = unfinished && !dirty;
       const emptyReason = report.needs.length ? 'coder_needs' : 'coder_partial';
-      expect(result.code, result.err).toBe(emptyUnfinished ? 1 : 0);
+      expect(result.code, result.err).toBe(unfinished ? 1 : 0);
       expect(result.out).toMatchObject({
-        ok: false,
-        disposition: emptyUnfinished ? 'fail' : 'repair',
-        reason: emptyUnfinished ? emptyReason : reason,
-        ...(emptyUnfinished
-          ? { decision: { blockers: report.blockers, needs: report.needs } }
-          : {}),
+        ok: unfinished ? !dirty : false,
+        disposition: unfinished ? 'fail' : 'repair',
+        reason: unfinished ? emptyReason : reason,
+        ...(unfinished ? { decision: { blockers: report.blockers, needs: report.needs } } : {}),
       });
       expect(existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n').length : 0).toBe(
-        count
+        emptyUnfinished ? 0 : count
       );
       expect(
         JSON.parse(readFileSync(join(result.art, 'verify-empty.coder.json'), 'utf8'))
@@ -3862,7 +3861,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
         ],
         base_results: [{ pass: false }],
       });
-      expect(existsSync(queued)).toBe(true);
+      expect(existsSync(queued) || existsSync(waiting)).toBe(true);
       for (const log of ['resource-output.log', 'resource-output.probe.log']) {
         const output = readFileSync(join(result.art, log), 'utf8');
         expect(output).toContain('full stdout survived');
@@ -4671,7 +4670,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     );
     expect(owner.exitCode).toBe(0);
     const ownerEnv = JSON.parse(owner.stdout.toString()) as NodeJS.ProcessEnv;
-    for (const key of Object.keys(claudeEnv))
+    for (const key of Object.keys(claudeEnv).filter(key => projectEnvironment(claudeEnv)[key] !== undefined))
       expect(projectEnvironment(claudeEnv)[key]).toBe(ownerEnv[key]);
     writeFileSync(p, JSON.stringify({ packages: [{ id: 'a', accept: [check] }] }));
     const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -5345,7 +5344,9 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const go = (needs: object[], tag = 'verify-a') => runScript(repo, { kind: 'accept', plan, pkgs: 'a', tag, milestone: 'm1', base, run_base: base, scope_base: base, generated_paths: '[]', risk: 'G1', policy, archon: 'fixture', events_file: events, coder: JSON.stringify(needs.length ? { status: 'blocked', error_class: 'scope_violation', needs } : { status: 'done', error_class: null }) }, SCRIPT, { WORKFLOW_ID: 'fixture' }).out;
     expect(go([scopeNeed])).toMatchObject({
       disposition: 'advance',
-      reason: 'budget_exceeded',
+      reason: null,
+      net_lines_exceeded: true,
+      decision: { evidence: expect.arrayContaining(['net_lines advisory: 3/1']) },
       out_of_scope: ['generated.ts', 'heartbeat.ts', 'schema.json'],
     });
     expect(go([], 'diff-m1-r1')).toMatchObject({

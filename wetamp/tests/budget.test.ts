@@ -14,7 +14,7 @@ test('an absent or unexceeded max_net_lines does not trigger the gate', () => {
   expect(budgetExceeded(5, 5)).toBeFalse();
 });
 
-test('an exceeded budget has one native approval gate and no repair route', () => {
+test('an exceeded budget has no native approval gate', () => {
   const plan = structuredClone(fixture);
   plan.packages = [plan.packages[0]];
   plan.packages[0].max_net_lines = 1;
@@ -22,17 +22,12 @@ test('an exceeded budget has one native approval gate and no repair route', () =
   const nodes = workflow.nodes as {
     id: string;
     when?: string;
-    approval?: unknown;
     with?: Record<string, unknown>;
   }[];
   const verify = nodes.find(node => node.id === 'verify-core')!;
-  const gate = nodes.find(node => node.id === 'human-budget-core')!;
   expect(budgetExceeded(1, 2)).toBeTrue();
   expect(verify.with).toMatchObject({ run_base: '$sync-m1-ready.output.merge_base' });
-  expect(gate).toMatchObject({
-    when: "$verify-core.output.reason == 'budget_exceeded'",
-    approval: { decisions: [{ id: 'approve' }, { id: 'reject' }] },
-  });
+  expect(nodes.some(node => node.id === 'human-budget-core')).toBeFalse();
   expect(() => assertGeneratedWorkflow(workflow, true)).not.toThrow();
 });
 
