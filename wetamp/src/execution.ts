@@ -20,6 +20,12 @@ export interface ExecutionReceipt {
   spawned_at?: string;
   settled_at?: string;
 }
+const PKG_SIZE_ORDER: readonly Pkg['size'][] = ['S', 'M', 'L'];
+const maxPkgSize = (pkgs: readonly Pkg[]): Pkg['size'] | undefined =>
+  pkgs.length
+    ? PKG_SIZE_ORDER[Math.max(0, ...pkgs.map(p => PKG_SIZE_ORDER.indexOf(p.size)))]
+    : undefined;
+
 export interface ExecutionDescriptor {
   role: NonNullable<ExecutionRole>;
   risk: Pkg['risk'];
@@ -29,6 +35,7 @@ export interface ExecutionDescriptor {
   scope: string[];
   caps: Caps[];
   kind?: Pkg['kind'];
+  size?: Pkg['size'];
   coder?: { seed: string; provider: Alias['provider']; model: string; share_source?: string };
   profiles: Tiers['policy']['exec_profiles'];
 }
@@ -61,6 +68,7 @@ export function describeExecution(
 ): ExecutionDescriptor {
   if (!Number.isInteger(round) || round < 1 || round > reviewRoundLimit(tiers.policy))
     throw new Error('execution: invalid round');
+  const size = role !== 'review' ? maxPkgSize(pkgs) : undefined;
   return structuredClone({
     role,
     risk,
@@ -70,6 +78,7 @@ export function describeExecution(
     scope: pkgs.flatMap(p => p.scope.write),
     caps: plan ? pkgs.map(p => capsOf(plan, p)) : [],
     ...(role !== 'review' && pkgs[0]?.kind ? { kind: pkgs[0].kind } : {}),
+    ...(size ? { size } : {}),
     profiles: tiers.policy.exec_profiles,
   });
 }
@@ -147,11 +156,16 @@ export function bindCoderRoutes(
 ): void {
   for (const descriptor of Object.values(table)) {
     if (descriptor.role !== 'code' && descriptor.role !== 'repair') continue;
-    if (!usesCoderWeights(tiers, descriptor.kind, plan.mode)) continue;
+    if (!usesCoderWeights(tiers, descriptor.kind, plan.mode, descriptor.size)) continue;
     const pkg = descriptor.packages[0];
     const key = `code-${pkg}`;
     const frozen = table[key].coder ?? prior?.[key]?.coder;
-    if (frozen && tiers.routing.coder.models.includes(frozen.model)) {
+    const poolModels =
+      (descriptor.kind && tiers.routing.coder.by_kind?.[descriptor.kind]
+        ? undefined
+        : descriptor.size && tiers.routing.coder.by_size?.[descriptor.size]?.models) ??
+      tiers.routing.coder.models;
+    if (frozen && poolModels.includes(frozen.model)) {
       descriptor.coder = frozen;
       continue;
     }
@@ -228,7 +242,8 @@ export function executionRoute(
   authors: string[] = [],
   state?: RouteState,
   allowEmpty = false,
-  seed = descriptor.coder?.seed
+  seed = descriptor.coder?.seed,
+  preferred?: Alias['provider'] | null
 ) {
   return resolveRoute(
     tiers,
@@ -241,8 +256,9 @@ export function executionRoute(
     state,
     allowEmpty,
     seed,
-    descriptor.coder?.provider,
-    descriptor.kind
+    preferred === null ? undefined : (preferred ?? descriptor.coder?.provider),
+    descriptor.kind,
+    descriptor.size
   );
 }
 
@@ -260,8 +276,6 @@ export function executionNode(descriptor: ExecutionDescriptor, candidate: Alias)
     ...workflowLaunchPolicy(executionLaunch(descriptor, candidate), candidate.provider),
   };
 }
-
-const PKG_SIZE_ORDER: readonly Pkg['size'][] = ['S', 'M', 'L'];
 
 function matchesRiskPath(pattern: string, path: string): boolean {
   const norm = path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
@@ -298,13 +312,17 @@ export function resolvePackageScaling(
   return { pkgSize: PKG_SIZE_ORDER[sizeIdx], thorough };
 }
 
-/** 仅对编码角色（code/repair）按规模与高危标记分级推理档位，军师（review）保持原档位。 */
+const DEFAULT_CODER_BY_SIZE: Record<Pkg['size'], string> = { S: 'low', M: 'medium', L: 'high' };
+
+/** 仅对编码角色（code/repair）按配置表与规模/高危标记分级推理档位，军师（review）保持原档位。 */
 export function codingEffortFor(
   role: ExecutionDescriptor['role'],
   scaling: PackageScaling,
-  isFix = false
-): 'medium' | 'high' | undefined {
+  isFix = false,
+  coderPolicy?: Tiers['policy']['effort']['coder']
+): string | undefined {
   if (role !== 'code' && role !== 'repair') return undefined;
-  if (isFix || scaling.thorough || scaling.pkgSize === 'L') return 'high';
-  return scaling.pkgSize === 'S' || role === 'code' ? 'medium' : 'high';
+  if (isFix || role === 'repair') return coderPolicy?.repair ?? 'high';
+  if (scaling.thorough) return coderPolicy?.thorough ?? 'high';
+  return coderPolicy?.by_size?.[scaling.pkgSize] ?? DEFAULT_CODER_BY_SIZE[scaling.pkgSize];
 }

@@ -301,6 +301,27 @@ function runtimeExecution(
     });
     route.risk = effectiveRisk(route.risk, evidence);
   }
+  const escalateRepair =
+    route.role === 'repair' && policy.routing.coder.escalate_on_repair !== false;
+  const priorCoderModels = new Set<string>();
+  if (escalateRepair) {
+    const m = route.milestone;
+    const mRe = m
+      ? new RegExp(
+          `^(?:fix-(?:resync-)?${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:-r\\d+)?|resolve-(?:sync(?:-review)?|resync)-${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})$`
+        )
+      : undefined;
+    for (const a of readPolicyAttempts(artifacts)) {
+      const name = a.node.split('.').at(-1) ?? a.node;
+      if (
+        !route.packages.some(p => name === `code-${p}` || name === `repair-${p}`) &&
+        !mRe?.test(name)
+      )
+        continue;
+      priorCoderModels.add(a.model);
+      if (a.resolved) priorCoderModels.add(a.resolved);
+    }
+  }
   const state = routeState(tiers, plan.mode),
     offline = state.offline ?? [],
     live = executionRoute(
@@ -310,16 +331,23 @@ function runtimeExecution(
       route,
       authors,
       state,
-      gemini
+      gemini,
+      undefined,
+      escalateRepair && priorCoderModels.size > 0 ? null : undefined
     ),
     { preserveCandidateOrder } = live;
   const scaling = resolvePackageScaling(plan, route.packages, policy.risk_paths);
-  const scaledEffort = codingEffortFor(route.role, scaling, contract.startsWith('fix-'));
+  const scaledEffort = codingEffortFor(
+    route.role,
+    scaling,
+    contract.startsWith('fix-'),
+    policy.effort.coder
+  );
   const applyEffort = (candidate: Alias): Alias =>
     scaledEffort ? { ...candidate, effort: scaledEffort } : candidate;
   // 在途节点每次派发实时读 offline：已下线厂商仍列为候选，由 available() 跳过并发 vendor_skipped，
   // 这样原生厂商下线时也能改派；冻结路由只决定顺序，不复活已下线厂商。
-  const candidates = [
+  let candidates = [
     ...(offline.length && !gemini && !live.distribution
       ? executionRoute(
           tiers,
@@ -350,7 +378,29 @@ function runtimeExecution(
     ((!preserveCandidateOrder || options.execContext?.kind !== 'container') &&
       isAgyAvailable(readAgyHealth()) &&
       !agyLaunch(cwd, buildProviderSubprocessEnv(options)).problem);
-  const nativeProvider = gemini ? (live.candidates[0]?.provider ?? 'codex') : provider;
+  const isCandidateAvailable = (candidate: Alias): boolean =>
+    !offline.includes(vendorOf(candidate.provider)) &&
+    !live.distribution?.unavailable[vendorOf(candidate.provider)] &&
+    (candidate.provider === 'agy'
+      ? agyAvailable
+      : candidate.provider !== 'claude' || claudeAvailable);
+  let escalatedLead: Alias | undefined;
+  if (escalateRepair && priorCoderModels.size > 0 && candidates.length > 1) {
+    const untriedHealthy = candidates.filter(
+      c => !priorCoderModels.has(c.model) && isCandidateAvailable(c)
+    );
+    if (untriedHealthy.length > 0) {
+      candidates = [
+        ...untriedHealthy,
+        ...candidates.filter(c => !priorCoderModels.has(c.model) && !isCandidateAvailable(c)),
+        ...candidates.filter(c => priorCoderModels.has(c.model)),
+      ];
+      if (!options.nodeConfig?.requiresExactSession) escalatedLead = untriedHealthy[0];
+    }
+  }
+  const nativeProvider = gemini
+    ? (live.candidates[0]?.provider ?? 'codex')
+    : (escalatedLead?.provider ?? provider);
   const gitStatus = (dir: string): string | undefined => {
     const check = Bun.spawnSync(['git', '-C', dir, 'status', '--porcelain'], {
       stdout: 'pipe',
@@ -399,7 +449,11 @@ function runtimeExecution(
   const wrap = (send: IAgentProvider['sendQuery'], p: Alias['provider'] | 'gemini') =>
     withCodingOutputRepair(p === 'agy' ? agyContext(send) : send, p, options.assistantConfig);
   const nativeSend: typeof sendQueryFor = c =>
-    gemini ? validatedReview((...a) => sendQueryFor(c)(...a)) : wrap(sendQueryFor(c), c.provider);
+    gemini
+      ? validatedReview((...a) => sendQueryFor(c)(...a))
+      : c.provider === provider
+        ? wrap(sendQuery, provider)
+        : wrap(sendQueryFor(c), c.provider);
   // prettier-ignore
   const review = gemini ? {
     models: state.offline?.includes('gemini') ? [] : (policy.routing.gemini?.review ?? []),
@@ -419,13 +473,18 @@ function runtimeExecution(
     preserveCandidateOrder,
     ...(live.distribution && {
       coderShare: {
-        model: live.candidates[0].model,
-        provider: live.candidates[0].provider,
+        model: (candidates[0] ?? live.candidates[0]).model,
+        provider: (candidates[0] ?? live.candidates[0]).provider,
         distribution: live.distribution,
       },
     }),
     provider: nativeProvider,
-    sendQuery: gemini && candidates[0] ? nativeSend(candidates[0]) : wrap(sendQuery, provider),
+    sendQuery:
+      gemini && candidates[0]
+        ? nativeSend(candidates[0])
+        : escalatedLead
+          ? nativeSend(escalatedLead)
+          : wrap(sendQuery, provider),
     sendQueryFor: nativeSend,
     gemini: review,
     ...(live.distribution ||
@@ -433,14 +492,7 @@ function runtimeExecution(
     candidates.length !== live.candidates.length ||
     state.claude.state !== 'up' ||
     candidates.some(candidate => candidate.provider === 'claude')
-      ? {
-          available: (candidate: Alias) =>
-            !offline.includes(vendorOf(candidate.provider)) &&
-            !live.distribution?.unavailable[vendorOf(candidate.provider)] &&
-            (candidate.provider === 'agy'
-              ? agyAvailable
-              : candidate.provider !== 'claude' || claudeAvailable),
-        }
+      ? { available: isCandidateAvailable }
       : {}),
     onSettled: (attempt, failure) => {
       const provider = attempt.provider;

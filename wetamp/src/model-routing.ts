@@ -67,12 +67,23 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
     if (coder?.share) assertShareTotal(Object.values(coder.share));
     for (const [kind, config] of Object.entries(coder?.by_kind ?? {}))
       assertShareTotal(Object.values(config.share), `/coder/by_kind/${kind}/share`);
+    for (const [size, config] of Object.entries(coder?.by_size ?? {}))
+      if (config.share)
+        assertShareTotal(Object.values(config.share), `/coder/by_size/${size}/share`);
     const tiers = validateTiers({
       ...base,
       routing: {
         ...base.routing,
         ...routing,
-        coder: coder ? { models: base.routing.coder.models, ...coder } : base.routing.coder,
+        coder: coder
+          ? {
+              models: base.routing.coder.models,
+              ...(base.routing.coder.escalate_on_repair !== undefined
+                ? { escalate_on_repair: base.routing.coder.escalate_on_repair }
+                : {}),
+              ...coder,
+            }
+          : base.routing.coder,
         ...(mode === 'auto' && coder?.models ? { coder_auto_fallback: true } : {}),
       },
     });

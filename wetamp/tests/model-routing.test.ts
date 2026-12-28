@@ -369,3 +369,68 @@ test('offline claude routes like a breaker without touching or being cleared by 
     else process.env.SUPERAGENT_HOME = previous;
   }
 });
+
+test('coder by_size overrides models/share with by_kind > by_size > global priority and validates schema', () => {
+  const { tiers, state } = coderFixture();
+  delete tiers.routing.coder_auto_fallback;
+  tiers.routing.coder.by_size = {
+    S: { models: ['gemini-local', 'gpt-first'] },
+    M: { share: { claude: 100 } },
+  };
+  const route = (kind?: 'frontend', size?: 'S' | 'M' | 'L') =>
+    resolveRoute(
+      tiers,
+      'codex',
+      'auto',
+      'code',
+      'G1',
+      1,
+      [],
+      state,
+      false,
+      'seed',
+      undefined,
+      kind,
+      size
+    );
+  expect(route(undefined, 'S').candidates.map(a => a.model)).toEqual(['gemini-local', 'gpt-first']);
+  expect(route(undefined, 'M')).toMatchObject({
+    candidates: [
+      expect.objectContaining({ provider: 'claude' }),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    ],
+    distribution: { share_source: 'size:M' },
+  });
+  expect(route(undefined, 'L').candidates.every(a => a.provider === 'codex')).toBe(true);
+  tiers.routing.coder.by_kind = { frontend: { share: { gemini: 100 } } };
+  expect(route('frontend', 'S')).toMatchObject({
+    candidates: [
+      expect.objectContaining({ provider: 'agy' }),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    ],
+    distribution: { share_source: 'kind:frontend' },
+  });
+  const home = tmp(),
+    path = join(home, 'model-routing.json');
+  writeFileSync(
+    path,
+    JSON.stringify({
+      coder: {
+        by_size: { S: { models: ['gpt-6.1-sol'], share: { codex: 100 } } },
+        escalate_on_repair: false,
+      },
+    })
+  );
+  expect(cli(home, 'models', '--json').exitCode).toBe(0);
+  for (const bad of [
+    { coder: { by_size: { S: { share: { codex: 60 } } } } },
+    { coder: { by_size: { XL: { models: ['gpt-6.1-sol'] } } } },
+  ]) {
+    writeFileSync(path, JSON.stringify(bad));
+    expect(cli(home, 'models').stderr.toString()).toContain('/coder/by_size');
+  }
+});
