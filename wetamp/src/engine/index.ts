@@ -706,6 +706,7 @@ const supersedeRunningAncestors = (
     groupAlive?: (pgid: number) => boolean | 'unknown';
     kill?: (target: number, signal: NodeJS.Signals) => void;
     cleanup?: (worktree: string) => void;
+    shouldSupersede?: (record: EngineVerifyRecord) => boolean;
   }
 ): void => {
   const inspect = dependencies.inspect ?? inspectProcess,
@@ -716,7 +717,8 @@ const supersedeRunningAncestors = (
     if (
       record.status !== 'running' ||
       record.sha === targetSha ||
-      !isAncestor(record.sha, targetSha)
+      !isAncestor(record.sha, targetSha) ||
+      (dependencies.shouldSupersede !== undefined && !dependencies.shouldSupersede(record))
     )
       continue;
     let state = attemptState(record, inspect, dependencies.groupAlive),
@@ -853,8 +855,23 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
         if (exit !== 0 && parsed.tests > 0 && !parsed.failed.length) failed.push(...parsed.files);
       } catch { unclassifiedFailure = true; }
     }
+    const baseRecord = verifyRecord(base);
+    if (baseRecord?.status === 'failed' && baseRecord.failed_files.length > 0 && !baseRecord.error) {
+      for (const file of baseRecord.failed_files) {
+        if (files.includes(file) || !existsSync(join(worktree, 'wetamp', file))) continue;
+        const report = join(promotionDir(), `${sha}.${attemptTag}.rerun-${String(rerunReports.length)}.xml`);
+        rerunReports.push(report); rmSync(report, { force: true });
+        const exit = run([file], report);
+        try {
+          if (!existsSync(report)) { if (exit !== 0) unclassifiedFailure = true; continue; }
+          const parsed = junit(report);
+          files.push(...parsed.files); initialFailed.push(...parsed.failed);
+          if (exit !== 0 && parsed.tests > 0 && !parsed.failed.length) failed.push(...parsed.files);
+        } catch { unclassifiedFailure = true; }
+      }
+    }
     for (const [i, file] of [...new Set(initialFailed)].entries()) {
-      const rerun = join(promotionDir(), `${sha}.${attemptTag}.rerun-${String(i)}.xml`);
+      const rerun = join(promotionDir(), `${sha}.${attemptTag}.rerun-${String(i + rerunReports.length)}.xml`);
       rerunReports.push(rerun); rmSync(rerun, { force: true });
       const exit = run([file], rerun);
       try { if (exit !== 0 || !existsSync(rerun) || junit(rerun).failed.length) failed.push(file); } catch { failed.push(file); }
@@ -878,7 +895,7 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
   return result;
 }
 // prettier-ignore
-export interface AutoVerifyDependencies { spawn?: (command: string[], env: Record<string, string | undefined>) => { pid: number; unref(): void }; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; kill?: (target: number, signal: NodeJS.Signals) => void; handoff?: (record: EngineVerifyRecord, title: string) => void; }
+export interface AutoVerifyDependencies { spawn?: (command: string[], env: Record<string, string | undefined>) => { pid: number; unref(): void }; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; kill?: (target: number, signal: NodeJS.Signals) => void; handoff?: (record: EngineVerifyRecord, title: string) => void; hasActiveSourceRuns?: () => boolean; }
 const verifyFailureTitle = (record: EngineVerifyRecord, currentSha: string): string => {
   let subject = '';
   try {
@@ -908,8 +925,28 @@ export function autoVerify(current: string | undefined, dependencies: AutoVerify
     const held = lock(verifyLockPath());
     if (!held.ok) return { sha: targetSha, started: false };
     try {
-      supersedeRunningAncestors(targetSha, dependencies);
       let records = verifyRecords();
+      const retryableInfrastructure = (record: EngineVerifyRecord): boolean => record.status === 'failed' && record.failed_files.length === 0 && (record.retries ?? 0) < 1;
+      const priorBefore = verifyRecord(targetSha), retryBefore = targetSha !== currentSha && priorBefore && retryableInfrastructure(priorBefore) ? priorBefore : undefined;
+      for (const record of records.filter(r => r.status === 'failed' && !r.reported && r.sha !== retryBefore?.sha)) reportVerifyFailure(record, currentSha, dependencies);
+      const hasActiveSourceRuns = dependencies.hasActiveSourceRuns ?? (() => {
+        const repo = canonicalRepo(sourceRoot()), statuses = runStatuses();
+        if (!statuses) return false;
+        return runLedgers().some(ledger => {
+          if (ledger.rejected === ledger.archon_run_id || canonicalRepo(ledger.repo) !== repo) return false;
+          return statuses.get(ledger.archon_run_id) === 'running';
+        });
+      });
+      if (targetSha !== currentSha && hasActiveSourceRuns()) return { sha: targetSha, started: false };
+      supersedeRunningAncestors(targetSha, {
+        ...dependencies,
+        shouldSupersede: record => {
+          const prefix = `${record.sha}.${record.attempt ?? ''}.shard-`;
+          const completed = existsSync(promotionDir()) ? readdirSync(promotionDir()).filter(file => file.startsWith(prefix) && file.endsWith('.xml')).length : 0;
+          return completed < Math.ceil(POST_PROMOTION_VERIFY_SHARD_COUNT / 2);
+        },
+      });
+      records = verifyRecords();
       for (const record of records.filter(r => r.status === 'running')) {
         const state = attemptState(record, inspect, dependencies.groupAlive);
         if (state !== 'dead') return { sha: record.sha, started: false, ...(record.pgid ? { error: state === 'live' ? 'verify_process_group_alive' : 'verify_process_group_unknown' } : {}) };
@@ -917,13 +954,14 @@ export function autoVerify(current: string | undefined, dependencies: AutoVerify
         writeVerify(lost); cleanupVerify(lost);
       }
       records = verifyRecords();
-      const retryableInfrastructure = (record: EngineVerifyRecord): boolean => record.status === 'failed' && record.failed_files.length === 0 && (record.retries ?? 0) < 1;
       const prior = verifyRecord(targetSha), retry = targetSha !== currentSha && prior && retryableInfrastructure(prior) ? prior : undefined;
-      for (const record of records.filter(r => r.status === 'failed' && !r.reported && r.sha !== retry?.sha)) reportVerifyFailure(record, currentSha, dependencies);
       if (targetSha === currentSha || (prior && !retry)) return { sha: targetSha, started: false };
       const passed = records
-          .filter(r => r.status === 'passed' && r.sha !== targetSha && isAncestor(r.sha, targetSha))
-          .sort((a, b) => Number(git(['rev-list', '--ancestry-path', '--count', `${a.sha}..${targetSha}`])) - Number(git(['rev-list', '--ancestry-path', '--count', `${b.sha}..${targetSha}`])))
+        .filter(r => (r.status === 'passed' || (r.status === 'failed' && r.failed_files.length > 0 && !r.error)) && r.sha !== targetSha && isAncestor(r.sha, targetSha))
+          .sort((a, b) => {
+            const distance = Number(git(['rev-list', '--ancestry-path', '--count', `${a.sha}..${targetSha}`])) - Number(git(['rev-list', '--ancestry-path', '--count', `${b.sha}..${targetSha}`]));
+            return distance || (a.status === 'passed' ? -1 : 1);
+          })
           .at(0),
         base = retry?.base ?? passed?.sha ?? (receipt(currentSha) && isAncestor(currentSha, targetSha) ? currentSha : undefined);
       if (!base) return { sha: targetSha, started: false };
