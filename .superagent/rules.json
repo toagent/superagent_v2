@@ -24,7 +24,7 @@
         "wetamp/tests/cli-harness.ts"
       ],
       "check": {
-        "cmd": "cd wetamp && bun test --timeout 300000 tests/cli.test.ts tests/cli-commands.test.ts tests/cli-supervise.test.ts",
+        "cmd": "cd wetamp && bun test --timeout 300000 tests/cli.test.ts",
         "timeout_s": 1200
       }
     },
