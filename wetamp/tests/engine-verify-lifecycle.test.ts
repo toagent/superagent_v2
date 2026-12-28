@@ -5,7 +5,7 @@ import { join } from 'node:path';
 // prettier-ignore
 import { lock } from '../src/archon';
 // prettier-ignore
-import { VERIFY_SHARD_CONCURRENCY, autoVerify, executeVerifyShards, finishVerifyGroup, recordVerifyGroup, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
+import { VERIFY_SHARD_CONCURRENCY, autoVerify, executeVerifyBatches, finishVerifyGroup, recordVerifyGroup, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
 import { gitRepo, sh, tmp } from './helpers';
 const saved = { ...process.env };
 afterEach(() => {
@@ -158,7 +158,7 @@ test('parallel verify shards overlap in time and skip budget deduction while que
   writeFileSync(join(queueDir, `${String(blockerPid)}.json.foreground`), '');
   const t0 = Date.now();
   try {
-    const batch = executeVerifyShards(root, '', reports, log, 2000, { tmpRoot }), wall = Date.now() - t0;
+    const batch = executeVerifyBatches(root, [['tests/a.test.ts'], ['tests/b.test.ts']], reports, log, 2000, { tmpRoot }), wall = Date.now() - t0;
     expect(batch).toMatchObject({ exits: [0, 0], lingering: false, failed: false });
     expect(wall).toBeGreaterThanOrEqual(2800);
     expect(batch.duration_ms).toBeLessThan(2000);
@@ -175,31 +175,40 @@ test('parallel verify shards overlap in time and skip budget deduction while que
 }, 30_000);
 // prettier-ignore
 test('lingering process group preserves running record and checkout until ESRCH', () => {
-  const f = fixture();
+  const f = fixture(), src = process.env.SA_ENGINE_SOURCE!;
+  mkdirSync(join(src, 'wetamp/tests'), { recursive: true });
+  writeFileSync(join(src, 'wetamp/tests/lingering.test.ts'), "import { test } from 'bun:test'; test('l1', () => {});\n");
+  sh('git add wetamp/tests/lingering.test.ts && git commit -qm l1', src);
+  const sha1 = sh('git rev-parse HEAD', src).trim();
   process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS = '20';
   let cleaned = 0, alive: boolean | 'unknown' = true, spawned = 0;
-  const prepare = (worktree: string) => { mkdirSync(join(worktree, 'wetamp/scripts'), { recursive: true }); writeFileSync(join(worktree, 'wetamp/scripts/heavy-slot.sh'), 'heavy_exec() { return 0; }\n'); };
-  const first = runVerify(f.sha, f.base, { prepare, cleanup: () => { cleaned++; }, groupAlive: () => alive });
+  const prepare = (worktree: string) => {
+    mkdirSync(join(worktree, 'wetamp/scripts'), { recursive: true });
+    mkdirSync(join(worktree, 'wetamp/tests'), { recursive: true });
+    writeFileSync(join(worktree, 'wetamp/scripts/heavy-slot.sh'), 'heavy_exec() { return 0; }\n');
+    writeFileSync(join(worktree, 'wetamp/tests/lingering.test.ts'), readFileSync(join(src, 'wetamp/tests/lingering.test.ts')));
+  };
+  const first = runVerify(sha1, f.base, { prepare, cleanup: () => { cleaned++; }, groupAlive: () => alive });
   expect(first).toMatchObject({ status: 'failed', error: 'verify_process_group_lingering' });
-  const disk = verifyRecord(f.sha)!;
+  const disk = verifyRecord(sha1)!;
   expect(disk).toMatchObject({ status: 'running', attempt: first.attempt });
   expect(disk.pgid).toBeGreaterThan(0);
   expect(cleaned).toBe(0);
   expect(existsSync(disk.checkout!)).toBe(true);
   const autoDeps = { inspect: (pid: number) => pid === 44444 ? ({ state: 'online', start: 'retry-start' } as const) : ({ state: 'offline' } as const), groupAlive: () => alive, spawn: () => (spawned++, { pid: 44444, unref() {} }) };
-  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: f.sha, started: false, error: 'verify_process_group_alive' });
+  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: sha1, started: false, error: 'verify_process_group_alive' });
   expect(existsSync(disk.checkout!)).toBe(true);
   alive = 'unknown';
-  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: f.sha, started: false, error: 'verify_process_group_unknown' });
+  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: sha1, started: false, error: 'verify_process_group_unknown' });
   expect(existsSync(disk.checkout!)).toBe(true);
   alive = false;
-  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: f.sha, base: f.base, started: true });
+  expect(autoVerify(join(f.root, f.base), autoDeps)).toMatchObject({ sha: sha1, base: f.base, started: true });
   expect(existsSync(disk.checkout!)).toBe(false);
-  expect({ spawned, retries: verifyRecord(f.sha)?.retries }).toEqual({ spawned: 1, retries: 1 });
-  writeFileSync(join(process.env.SA_ENGINE_SOURCE!, 'change2'), 'change2');
-  sh('git add change2 && git commit -qm change2', process.env.SA_ENGINE_SOURCE!);
-  const sha2 = sh('git rev-parse HEAD', process.env.SA_ENGINE_SOURCE!).trim();
-  const second = runVerify(sha2, f.sha, { prepare, cleanup: () => { cleaned++; }, groupAlive: () => 'unknown' });
+  expect({ spawned, retries: verifyRecord(sha1)?.retries }).toEqual({ spawned: 1, retries: 1 });
+  writeFileSync(join(src, 'wetamp/tests/lingering.test.ts'), "import { test } from 'bun:test'; test('l2', () => {});\n");
+  sh('git add wetamp/tests/lingering.test.ts && git commit -qm l2', src);
+  const sha2 = sh('git rev-parse HEAD', src).trim();
+  const second = runVerify(sha2, sha1, { prepare, cleanup: () => { cleaned++; }, groupAlive: () => 'unknown' });
   const disk2 = verifyRecord(sha2)!;
   expect(second).toMatchObject({ status: 'failed', error: 'verify_process_group_lingering' });
   expect(disk2).toMatchObject({ status: 'running', attempt: second.attempt });
@@ -290,3 +299,31 @@ test('lingering or unknown ancestor preserves running record and checkout', () =
   expect(existsSync(prior.checkout!)).toBe(true);
   expect(spawned).toBe(0);
 });
+// prettier-ignore
+test('runVerify skips CAS-hit tests with zero subprocesses and runs only uncached LPT batches', () => {
+  const f = fixture(), src = process.env.SA_ENGINE_SOURCE!, trace = join(f.root, 'trace.log');
+  process.env.SA_HEAVY_LOCK_FILE = join(f.root, 'heavy.lock');
+  mkdirSync(join(src, 'wetamp/tests'), { recursive: true });
+  const testCode = (name: string, v: number) => `import { test } from 'bun:test'; import { appendFileSync } from 'node:fs'; test('${name}-${String(v)}', () => { appendFileSync('${trace}', '${name}\\n'); });\n`;
+  writeFileSync(join(src, 'wetamp/tests/alpha.test.ts'), testCode('alpha', 1));
+  writeFileSync(join(src, 'wetamp/tests/beta.test.ts'), testCode('beta', 1));
+  sh('git add wetamp/tests && git commit -qm both', src);
+  const sha1 = sh('git rev-parse HEAD', src).trim();
+  const prepare = (worktree: string) => {
+    mkdirSync(join(worktree, 'wetamp/scripts'), { recursive: true });
+    mkdirSync(join(worktree, 'wetamp/tests'), { recursive: true });
+    writeFileSync(join(worktree, 'wetamp/scripts/heavy-slot.sh'), readFileSync(join(import.meta.dir, '../scripts/heavy-slot.sh')));
+    for (const n of ['alpha', 'beta']) writeFileSync(join(worktree, `wetamp/tests/${n}.test.ts`), readFileSync(join(src, `wetamp/tests/${n}.test.ts`)));
+  };
+  expect(runVerify(sha1, f.base, { prepare })).toMatchObject({ status: 'passed', failed_files: [] });
+  expect(readFileSync(trace, 'utf8').trim().split('\n').sort()).toEqual(['alpha', 'beta']);
+  expect(existsSync(join(f.sa, 'cache/test-timings.json'))).toBe(true);
+  rmSync(trace, { force: true });
+  expect(runVerify(sha1, f.base, { prepare })).toMatchObject({ status: 'passed', failed_files: [] });
+  expect(existsSync(trace)).toBe(false);
+  writeFileSync(join(src, 'wetamp/tests/beta.test.ts'), testCode('beta', 2));
+  sh('git add wetamp/tests/beta.test.ts && git commit -qm beta2', src);
+  const sha2 = sh('git rev-parse HEAD', src).trim();
+  expect(runVerify(sha2, f.base, { prepare })).toMatchObject({ status: 'passed', failed_files: [] });
+  expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual(['beta']);
+}, 30_000);

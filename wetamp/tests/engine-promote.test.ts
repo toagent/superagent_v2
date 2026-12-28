@@ -758,3 +758,43 @@ test('release branch sync preserves dirty primary and records version_error on d
   expect(promote(fourth, undefined, deps)).toMatchObject({ version: '1.0.3', version_error: expect.stringContaining('worktree') });
   expect(sh('git rev-parse refs/heads/1.0.3', f.source).trim()).toBe(third);
 }, testTimeout(180_000));
+
+// prettier-ignore
+test('promote reuses acceptance receipt CAS with zero rerun and misses on script or source tamper', () => {
+  const f = sourceFixture(), trace = join(f.root, 'acc-runs.log'), deps = { probe: successfulProbe, followConsole: () => {} };
+  mkdirSync(join(f.source, 'wetamp/src'), { recursive: true });
+  mkdirSync(join(f.source, 'wetamp/tests/scenarios'), { recursive: true });
+  writeFileSync(join(f.source, 'wetamp/package.json'), `${JSON.stringify({ name: 'wetamp', private: true, scripts: { 'type-check': 'true' } })}\n`);
+  writeFileSync(join(f.source, 'wetamp/src/mod.ts'), 'export const v = 1;\n');
+  writeFileSync(join(f.source, 'wetamp/tests/scenarios/scenario-core.test.ts'), "import { expect, test } from 'bun:test'; import { v } from '../../src/mod'; test('core', () => { expect(v).toBeGreaterThan(0); });\n");
+  writeFileSync(join(f.source, 'wetamp/scripts/engine-acceptance.sh'), `#!/usr/bin/env bash\necho run >> '${trace}'\n`);
+  chmodSync(join(f.source, 'wetamp/scripts/engine-acceptance.sh'), 0o755);
+  sh('git add wetamp && git commit -qm setup-cas', f.source);
+  const first = f.sha();
+  promote(first, f.evidence, deps);
+  writeFileSync(join(f.source, 'wetamp/src/mod.ts'), 'export const v = 2;\n');
+  sh('git add wetamp/src/mod.ts && git commit -qm mod2', f.source);
+  const second = f.sha();
+  expect(runVerify(second, first).status).toBe('passed');
+  const promoted = promote(second, undefined, deps);
+  expect(promoted.results[0]).toMatchObject({ command: 'wetamp/scripts/engine-acceptance.sh', exit: 0, duration_ms: 0 });
+  expect(existsSync(trace)).toBe(false);
+  writeFileSync(join(f.source, 'wetamp/scripts/engine-acceptance.sh'), `#!/usr/bin/env bash\necho tampered >> '${trace}'\nexit 7\n`);
+  sh('git add wetamp/scripts/engine-acceptance.sh && git commit -qm tamper-script', f.source);
+  const third = f.sha();
+  expect(runVerify(third, second).status).toBe('passed');
+  expect(() => promote(third, undefined, deps)).toThrow('engine acceptance failed');
+  expect(readFileSync(trace, 'utf8')).toContain('tampered');
+  writeFileSync(join(f.source, 'wetamp/scripts/engine-acceptance.sh'), `#!/usr/bin/env bash\necho ok >> '${trace}'\n`);
+  sh('git add wetamp/scripts/engine-acceptance.sh && git commit -qm restore-script', f.source);
+  const fourth = f.sha();
+  recordVerify(fourth, third);
+  expect(promote(fourth, undefined, deps).sha).toBe(fourth);
+  rmSync(trace, { force: true });
+  writeFileSync(join(f.source, 'wetamp/src/mod.ts'), 'export const v = 3;\n');
+  sh('git add wetamp/src/mod.ts && git commit -qm mod3', f.source);
+  const fifth = f.sha();
+  recordVerify(fifth, fourth);
+  expect(promote(fifth, undefined, deps).sha).toBe(fifth);
+  expect(readFileSync(trace, 'utf8').trim()).toBe('ok');
+}, testTimeout(180_000));

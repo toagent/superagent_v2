@@ -29,6 +29,23 @@ import { confined } from '../board/workflow';
 import { canonicalRepo } from '../debt';
 import { deliveryProjection, readPublishReceipt } from '../land';
 import { artifactsOf, loadLedger, readJson } from '../ledger';
+import {
+  buildTestDependencyGraph,
+  filterUncachedTests,
+  loadTestTimings,
+  lookupAcceptanceReceiptCas,
+  lookupCommandCas,
+  lookupTestFileCas,
+  parseJunitTimingsXml,
+  planLptTestBatches,
+  recordAcceptanceReceiptCas,
+  recordCommandCas,
+  recordTestFileCas,
+  resolveGlobalTestCasDir,
+  resolveTestTimingsPath,
+  updateTestTimingsFromJunit,
+  type TestDependencyGraph,
+} from '../test-graph';
 
 export const ENGINE_PROTOCOL_VERSION = 1;
 export const POST_PROMOTION_VERIFY_SHARD_COUNT = 24;
@@ -471,6 +488,25 @@ const timedRunner = `
 // prettier-ignore
 const runTimed = (command: string[], cwd: string, output: number, timeoutMs: number, env = process.env): number => Bun.spawnSync([process.execPath, '-e', timedRunner, String(timeoutMs), ...command], { cwd, env, stdout: output, stderr: output }).exitCode;
 
+const REAL_SUPERAGENT_HOME = resolve(homedir(), '.superagent');
+const isRealHomeInTest = (): boolean => {
+  const sa = process.env.SUPERAGENT_HOME?.trim();
+  return (
+    process.env.NODE_ENV === 'test' &&
+    typeof sa === 'string' &&
+    sa.length > 0 &&
+    resolve(sa) === REAL_SUPERAGENT_HOME
+  );
+};
+const engineCasDir = (): string | null =>
+  !process.env.SUPERAGENT_TEST_CAS_DIR?.trim() && isRealHomeInTest()
+    ? null
+    : resolveGlobalTestCasDir();
+const engineTimingsPath = (): string | null =>
+  !process.env.SUPERAGENT_TEST_TIMINGS_PATH?.trim() && isRealHomeInTest()
+    ? null
+    : resolveTestTimingsPath();
+
 export function runAcceptance(
   snapshot: string,
   timeoutMs = 40 * 60_000
@@ -495,15 +531,24 @@ export function runAcceptance(
         evidencePath,
         `engine acceptance failed (${String(exit)}), see ${evidencePath}: ${readFileSync(evidencePath, 'utf8').trim().slice(-500)}`
       );
-    return {
-      command: 'wetamp/scripts/engine-acceptance.sh',
-      exit: 0,
-      duration_ms: Date.now() - started,
-    };
   } finally {
     closeSync(output);
     removeAcceptanceScratch(scratch);
   }
+  const duration_ms = Date.now() - started;
+  const casDir = engineCasDir();
+  if (casDir) {
+    try {
+      recordAcceptanceReceiptCas(buildTestDependencyGraph(snapshot), duration_ms, { casDir });
+    } catch {
+      // CAS 写入失败不阻断已通过的验收
+    }
+  }
+  return {
+    command: 'wetamp/scripts/engine-acceptance.sh',
+    exit: 0,
+    duration_ms,
+  };
 }
 
 const verifyRoot = (): string => join(root(), 'verify');
@@ -530,19 +575,19 @@ export function executeVerifyTests(worktree: string, args: string[], report: str
   mkdirSync(tmpDir, { recursive: true }); rmSync(ready, { force: true }); rmSync(shardLog, { force: true }); const output = openSync(shardLog, 'w');
   try { const exit = runTimed(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', heavy, process.execPath, 'test', '--isolate', ...args, ...directories, '--timeout', '120000', '--reporter=junit', `--reporter-outfile=${report}`], join(worktree, 'wetamp'), output, timeoutMs, { ...process.env, TMPDIR: tmpDir, SA_ENGINE_VERIFY_MODULE: import.meta.path, SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: ready }), acquired = existsSync(ready) ? statSync(ready).mtimeMs : started; return { exit, duration_ms: Math.max(0, Date.now() - Math.max(started, acquired)) }; } finally { closeSync(output); if (existsSync(shardLog)) appendFileSync(log, readFileSync(shardLog)); rmSync(shardLog, { force: true }); rmSync(ready, { force: true }); rmSync(tmpDir, { recursive: true, force: true }); } }
 // prettier-ignore
-const shardCoordinator = `
+const batchCoordinator = `
   import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
   await new Response(Bun.stdin.stream()).text();
-  const cfg = JSON.parse(process.argv[1]), total = cfg.reports.length, exits = Array(total).fill(1), active = new Map(), held = process.env.SA_HEAVY_LOCK_HELD === '1';
+  const cfg = JSON.parse(process.argv[1]), total = cfg.batches.length, exits = Array(total).fill(1), active = new Map(), held = process.env.SA_HEAVY_LOCK_HELD === '1';
   let next = 0, activeMs = 0, timedOut = false, last = Date.now(), onTimeout = () => {};
   const timeoutDone = new Promise(r => { onTimeout = () => r(124); });
   const timer = setInterval(() => { const now = Date.now(), dt = Math.max(0, now - last); last = now; if ((held && active.size > 0) || [...active.values()].some(i => existsSync(i.ready))) { activeMs += dt; if (activeMs >= cfg.budgetMs && !timedOut) { timedOut = true; for (const i of active.values()) try { i.p.kill('SIGTERM'); } catch {} onTimeout(); } } }, 50);
-  const worker = async () => { while (!timedOut && next < total) { const idx = next++, report = cfg.reports[idx], shardLog = report + '.log', ready = report + '.ready', shardTmp = join(cfg.tmpRoot, 's' + String(idx + 1)); mkdirSync(shardTmp, { recursive: true }); rmSync(report, { force: true }); rmSync(shardLog, { force: true }); rmSync(ready, { force: true }); const fd = openSync(shardLog, 'w'); try { const env = { ...process.env, TMPDIR: shardTmp, SA_ENGINE_VERIFY_TOKEN: '', SA_ENGINE_VERIFY_MODULE: '', SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: '' }; const p = Bun.spawn(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', cfg.heavy, process.execPath, 'test', '--isolate', ...(cfg.base ? ['--changed=' + cfg.base] : []), '--shard=' + String(idx + 1) + '/' + String(total), ...cfg.dirs, '--timeout', '120000', '--reporter=junit', '--reporter-outfile=' + report], { cwd: cfg.cwd, env, stdin: 'ignore', stdout: fd, stderr: fd, detached: false }); active.set(idx, { p, ready }); const code = await Promise.race([p.exited, timeoutDone]); active.delete(idx); exits[idx] = timedOut ? 124 : p.signalCode ? 1 : code; } finally { closeSync(fd); if (!timedOut) { rmSync(ready, { force: true }); rmSync(shardTmp, { recursive: true, force: true }); } } } };
+  const worker = async () => { while (!timedOut && next < total) { const idx = next++, report = cfg.reports[idx], batchLog = report + '.log', ready = report + '.ready', batchTmp = join(cfg.tmpRoot, 'b' + String(idx + 1)); mkdirSync(batchTmp, { recursive: true }); rmSync(report, { force: true }); rmSync(batchLog, { force: true }); rmSync(ready, { force: true }); const fd = openSync(batchLog, 'w'); try { const env = { ...process.env, TMPDIR: batchTmp, SA_ENGINE_VERIFY_TOKEN: '', SA_ENGINE_VERIFY_MODULE: '', SA_ENGINE_PROMOTER_TOKEN: '', SA_SERVED_RUN: '', SA_HISTORICAL_RUN: '', SA_HEAVY_CLASS: 'background', SA_HEAVY_READY_FILE: ready, SA_ENGINE_TIMED_READY_FILE: '' }; const p = Bun.spawn(['bash', '-c', '. "$1"; shift; heavy_exec env -u SA_HEAVY_LOCK_HELD "$@"', 'verify', cfg.heavy, process.execPath, 'test', '--isolate', ...cfg.batches[idx], '--timeout', '120000', '--reporter=junit', '--reporter-outfile=' + report], { cwd: cfg.cwd, env, stdin: 'ignore', stdout: fd, stderr: fd, detached: false }); active.set(idx, { p, ready }); const code = await Promise.race([p.exited, timeoutDone]); active.delete(idx); exits[idx] = timedOut ? 124 : p.signalCode ? 1 : code; } finally { closeSync(fd); if (!timedOut) { rmSync(ready, { force: true }); rmSync(batchTmp, { recursive: true, force: true }); } } } };
   await Promise.all(Array.from({ length: Math.min(cfg.concurrency, total) }, worker)); clearInterval(timer);
   writeFileSync(cfg.meta, JSON.stringify({ exits, activeMs })); process.exit(timedOut ? 124 : 0);
 `;
 // prettier-ignore
-const shardLauncher = `
+const batchLauncher = `
   import { writeSync } from 'node:fs';
   const token = process.env.SA_ENGINE_VERIFY_TOKEN || undefined, attempt = process.env.SA_ENGINE_VERIFY_ATTEMPT || undefined, lifecycle = process.env.SA_ENGINE_VERIFY_MODULE ? await import(process.env.SA_ENGINE_VERIFY_MODULE) : undefined;
   const child = Bun.spawn([process.execPath, '-e', process.argv[1], process.argv[2]], { env: { ...process.env, SA_ENGINE_VERIFY_TOKEN: '', SA_ENGINE_VERIFY_MODULE: '', SA_ENGINE_VERIFY_SHA: '', SA_ENGINE_VERIFY_ATTEMPT: '' }, stdin: 'pipe', stdout: 'ignore', stderr: 'inherit', detached: true });
@@ -552,11 +597,12 @@ const shardLauncher = `
 // prettier-ignore
 const waitGroupDead = (pgid: number, checkGroup: (pgid: number) => boolean | 'unknown', ms: number): boolean => { for (const end = Date.now() + ms; checkGroup(pgid) !== false; ) { if (Date.now() >= end) return false; Bun.sleepSync(50); } return true; };
 // prettier-ignore
-export function executeVerifyShards(worktree: string, base: string, reports: string[], log: string, timeoutMs: number, meta: { sha?: string; attempt?: string; token?: string; tmpRoot: string; groupAlive?: (pgid: number) => boolean | 'unknown' }): { exits: number[]; duration_ms: number; lingering: boolean; failed: boolean } {
+export function executeVerifyBatches(worktree: string, batches: string[][], reports: string[], log: string, timeoutMs: number, meta: { sha?: string; attempt?: string; token?: string; tmpRoot: string; groupAlive?: (pgid: number) => boolean | 'unknown' }): { exits: number[]; duration_ms: number; lingering: boolean; failed: boolean } {
+  if (batches.length === 0) return { exits: [], duration_ms: 0, lingering: false, failed: false };
   mkdirSync(meta.tmpRoot, { recursive: true });
-  const dirs = ['tests/', 'scripts/'].filter(dir => existsSync(join(worktree, 'wetamp', dir))), metaFile = join(meta.tmpRoot, 'result.json'), cfg = { cwd: join(worktree, 'wetamp'), heavy: join(worktree, 'wetamp/scripts/heavy-slot.sh'), base, reports, dirs, tmpRoot: meta.tmpRoot, meta: metaFile, budgetMs: timeoutMs, concurrency: VERIFY_SHARD_CONCURRENCY }, env: Record<string, string | undefined> = { ...process.env, SA_ENGINE_VERIFY_MODULE: meta.sha ? import.meta.path : '', SA_ENGINE_VERIFY_SHA: meta.sha ?? '', SA_ENGINE_VERIFY_ATTEMPT: meta.attempt ?? '' };
+  const metaFile = join(meta.tmpRoot, 'result.json'), cfg = { cwd: join(worktree, 'wetamp'), heavy: join(worktree, 'wetamp/scripts/heavy-slot.sh'), batches, reports, tmpRoot: meta.tmpRoot, meta: metaFile, budgetMs: timeoutMs, concurrency: Math.min(VERIFY_SHARD_CONCURRENCY, batches.length) }, env: Record<string, string | undefined> = { ...process.env, SA_ENGINE_VERIFY_MODULE: meta.sha ? import.meta.path : '', SA_ENGINE_VERIFY_SHA: meta.sha ?? '', SA_ENGINE_VERIFY_ATTEMPT: meta.attempt ?? '' };
   if (meta.token === undefined) delete env.SA_ENGINE_VERIFY_TOKEN; else env.SA_ENGINE_VERIFY_TOKEN = meta.token;
-  const run = Bun.spawnSync([process.execPath, '-e', shardLauncher, shardCoordinator, JSON.stringify(cfg)], { cwd: cfg.cwd, env, stdout: 'pipe', stderr: 'inherit' });
+  const run = Bun.spawnSync([process.execPath, '-e', batchLauncher, batchCoordinator, JSON.stringify(cfg)], { cwd: cfg.cwd, env, stdout: 'pipe', stderr: 'inherit' });
   let launched: { pgid?: number; exit?: number | null; signal?: NodeJS.Signals | null } = {}; try { launched = JSON.parse(run.stdout.toString().trim()) as typeof launched; } catch { /* ignore */ }
   const pgid = launched.pgid ?? (meta.sha ? verifyRecord(meta.sha)?.pgid : undefined), checkGroup = meta.groupAlive ?? defaultGroupAlive, coordExit = launched.exit ?? (run.exitCode || 1), coordSignal = launched.signal ?? (run.signalCode as NodeJS.Signals | null) ?? null;
   let finalSignal: NodeJS.Signals | null = coordSignal, lingering = false;
@@ -564,7 +610,7 @@ export function executeVerifyShards(worktree: string, base: string, reports: str
     if (coordExit !== 0 || coordSignal !== null || checkGroup(pgid) !== false) { try { process.kill(-pgid, 'SIGTERM'); } catch { /* ignore */ } let dead = waitGroupDead(pgid, checkGroup, Number(process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS ?? 2000)); if (!dead) { try { process.kill(-pgid, 'SIGKILL'); } catch { /* ignore */ } finalSignal ??= 'SIGKILL'; dead = waitGroupDead(pgid, checkGroup, 5000); } else finalSignal ??= 'SIGTERM'; lingering = !dead; }
     if (!lingering && checkGroup(pgid) === false) finishVerifyGroup(meta.sha, meta.attempt, meta.token, finalSignal); else lingering = true;
   }
-  for (const report of reports) { const shardLog = `${report}.log`; if (existsSync(shardLog)) appendFileSync(log, readFileSync(shardLog)); if (!lingering) { rmSync(shardLog, { force: true }); rmSync(`${report}.ready`, { force: true }); } }
+  for (const report of reports) { const batchLog = `${report}.log`; if (existsSync(batchLog)) appendFileSync(log, readFileSync(batchLog)); if (!lingering) { rmSync(batchLog, { force: true }); rmSync(`${report}.ready`, { force: true }); } }
   let out: { exits?: number[]; activeMs?: number } = {}; try { if (existsSync(metaFile)) out = JSON.parse(readFileSync(metaFile, 'utf8')) as typeof out; } catch { /* ignore */ }
   if (!lingering) rmSync(meta.tmpRoot, { recursive: true, force: true });
   return { exits: Array.isArray(out.exits) && out.exits.length === reports.length ? out.exits : Array<number>(reports.length).fill(coordExit || 1), duration_ms: typeof out.activeMs === 'number' ? out.activeMs : 0, lingering, failed: coordExit !== 0 || coordSignal !== null };
@@ -814,6 +860,61 @@ const beginVerify = (
   }
 };
 
+const toWetampRel = (file: string): string => file.replace(/^wetamp\//, '');
+const timingOf = (map: Record<string, number>, norm: string): number =>
+  norm in map ? map[norm] : toWetampRel(norm) in map ? map[toWetampRel(norm)] : 0;
+
+function maybeRecordAcceptanceReceipt(
+  worktree: string,
+  graph: TestDependencyGraph,
+  changedPaths: string[],
+  casDir: string | null,
+  log: string,
+  remainingMs: number
+): void {
+  if (!casDir) return;
+  const scriptRel = 'wetamp/scripts/engine-acceptance.sh',
+    coreRel = 'wetamp/tests/scenarios/scenario-core.test.ts';
+  if (!existsSync(join(worktree, scriptRel)) || !existsSync(join(worktree, coreRel))) return;
+  if (changedPaths.some(p => p === scriptRel || p === 'wetamp/scripts/heavy-slot.sh')) return;
+  const casOpts = { casDir },
+    coreHit = lookupTestFileCas(graph, coreRel, casOpts);
+  if (!coreHit.hit) return;
+  const tcCmd = 'cd wetamp && bun run type-check',
+    tcHit = lookupCommandCas(graph, tcCmd, casOpts);
+  let tcDurationMs = tcHit?.hit ? tcHit.duration_ms : -1;
+  if (tcDurationMs < 0) {
+    const pkgPath = join(worktree, 'wetamp', 'package.json');
+    let hasTypeCheck = false;
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+        scripts?: Record<string, unknown>;
+      };
+      hasTypeCheck = typeof pkg.scripts?.['type-check'] === 'string';
+    } catch {
+      return;
+    }
+    if (!hasTypeCheck) return;
+    const output = openSync(log, 'a'),
+      started = Date.now();
+    let exit = 1;
+    try {
+      exit = Bun.spawnSync([process.execPath, 'run', 'type-check'], {
+        cwd: join(worktree, 'wetamp'),
+        stdout: output,
+        stderr: output,
+        timeout: Math.max(1, remainingMs),
+      }).exitCode;
+    } finally {
+      closeSync(output);
+    }
+    if (exit !== 0) return;
+    tcDurationMs = Math.max(0, Date.now() - started);
+    recordCommandCas(graph, tcCmd, tcDurationMs, casOpts);
+  }
+  recordAcceptanceReceiptCas(graph, tcDurationMs + coreHit.duration_ms, casOpts);
+}
+
 // prettier-ignore
 export function runVerify(inputSha: string, inputBase: string, dependencies: VerifyDependencies = {}): EngineVerifyRecord {
   if (!/^[0-9a-f]{7,40}$/i.test(inputSha) || !/^[0-9a-f]{7,40}$/i.test(inputBase))
@@ -822,8 +923,8 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
   if (!isAncestor(base, sha)) throw new Error('engine verify: base is not an ancestor');
   const log = join(promotionDir(), `${sha}.verify.log`), timeoutMs = 60 * 60_000, running = beginVerify(sha, base, log, dependencies), attemptTag = running.attempt ?? 'legacy',
     worktree = running.checkout ?? join(verifyRoot(), sha, attemptTag), execute = dependencies.execute ?? executeVerifyTests, checkGroup = dependencies.groupAlive ?? defaultGroupAlive,
-    tmpRoot = join(tmpdir(), `sa-v-${attemptTag.slice(0, 12)}`), shardReports = Array.from({ length: POST_PROMOTION_VERIFY_SHARD_COUNT }, (_, i) => join(promotionDir(), `${sha}.${attemptTag}.shard-${String(i + 1)}.xml`)), rerunReports: string[] = [];
-  let result = running, prepared = false, remainingMs = timeoutMs, latest: EngineVerifyRecord | undefined, groupLingering = false;
+    tmpRoot = join(tmpdir(), `sa-v-${attemptTag.slice(0, 12)}`), rerunReports: string[] = [];
+  let batchReports: string[] = [], result = running, prepared = false, remainingMs = timeoutMs, latest: EngineVerifyRecord | undefined, groupLingering = false;
   const remaining = (): number => Math.max(1, remainingMs),
     run = (args: string[], report: string): number => { const previous = { sha: process.env.SA_ENGINE_VERIFY_SHA, attempt: process.env.SA_ENGINE_VERIFY_ATTEMPT }; process.env.SA_ENGINE_VERIFY_SHA = sha; process.env.SA_ENGINE_VERIFY_ATTEMPT = running.attempt; try { const execution = execute(worktree, args, report, log, remaining()); remainingMs = Math.max(0, remainingMs - execution.duration_ms); return execution.exit; } finally { if (previous.sha === undefined) delete process.env.SA_ENGINE_VERIFY_SHA; else process.env.SA_ENGINE_VERIFY_SHA = previous.sha; if (previous.attempt === undefined) delete process.env.SA_ENGINE_VERIFY_ATTEMPT; else process.env.SA_ENGINE_VERIFY_ATTEMPT = previous.attempt; } };
   try {
@@ -835,29 +936,66 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
       if (install.exitCode !== 0) throw new Error(`bun install failed (${String(install.exitCode)})`);
     }
     const files: string[] = [], initialFailed: string[] = [], failed: string[] = [];
-    let unclassifiedFailure = false, shardExits: number[];
+    let unclassifiedFailure = false, graph: TestDependencyGraph | undefined, changedPaths: string[] = [], casDir: string | null = null, timingsPath: string | null = null;
     if (dependencies.execute) {
-      shardExits = shardReports.map((report, i) => (rmSync(report, { force: true }), run([`--changed=${base}`, `--shard=${String(i + 1)}/${String(POST_PROMOTION_VERIFY_SHARD_COUNT)}`], report)));
+      batchReports = Array.from({ length: POST_PROMOTION_VERIFY_SHARD_COUNT }, (_, i) => join(promotionDir(), `${sha}.${attemptTag}.shard-${String(i + 1)}.xml`));
+      const shardExits = batchReports.map((report, i) => (rmSync(report, { force: true }), run([`--changed=${base}`, `--shard=${String(i + 1)}/${String(POST_PROMOTION_VERIFY_SHARD_COUNT)}`], report)));
+      for (let i = 0; i < batchReports.length; i++) {
+        const report = batchReports[i], exit = shardExits[i];
+        try {
+          if (!existsSync(report)) { if (exit !== 0) unclassifiedFailure = true; continue; }
+          const parsed = junit(report); files.push(...parsed.files); initialFailed.push(...parsed.failed);
+          if (exit !== 0 && parsed.tests > 0 && !parsed.failed.length) failed.push(...parsed.files);
+        } catch { unclassifiedFailure = true; }
+      }
     } else {
-      const batch = executeVerifyShards(worktree, base, shardReports, log, remaining(), { sha, attempt: running.attempt, token: running.token, tmpRoot, groupAlive: dependencies.groupAlive });
-      remainingMs = Math.max(0, remainingMs - batch.duration_ms);
-      if (batch.lingering) throw new Error('verify_process_group_lingering');
-      if (batch.failed) unclassifiedFailure = true;
-      shardExits = batch.exits;
-    }
-    for (let i = 0; i < shardReports.length; i++) {
-      const report = shardReports[i], exit = shardExits[i];
-      try {
-        if (!existsSync(report)) { if (exit !== 0) unclassifiedFailure = true; continue; }
-        const parsed = junit(report); files.push(...parsed.files); initialFailed.push(...parsed.failed);
-        if (exit !== 0 && parsed.tests > 0 && !parsed.failed.length) failed.push(...parsed.files);
-      } catch { unclassifiedFailure = true; }
+      const diffOut = git(['diff', '--name-only', `${base}..${sha}`]);
+      changedPaths = diffOut ? diffOut.split('\n').map(s => s.trim()).filter(Boolean) : [];
+      graph = buildTestDependencyGraph(worktree);
+      casDir = engineCasDir();
+      timingsPath = engineTimingsPath();
+      const casOpts = { casDir }, affected = graph.affectedTests(changedPaths);
+      const { hitFiles, missFiles } = filterUncachedTests(graph, affected, casOpts);
+      files.push(...hitFiles.map(toWetampRel));
+      if (missFiles.length > 0) {
+        const planned = planLptTestBatches(missFiles, loadTestTimings(timingsPath), { maxWorkers: VERIFY_SHARD_CONCURRENCY, singleBatchThresholdMs: 15_000 });
+        batchReports = planned.map((_, i) => join(promotionDir(), `${sha}.${attemptTag}.batch-${String(i + 1)}.xml`));
+        const batch = executeVerifyBatches(worktree, planned.map(b => b.files.map(toWetampRel)), batchReports, log, remaining(), { sha, attempt: running.attempt, token: running.token, tmpRoot, groupAlive: dependencies.groupAlive });
+        remainingMs = Math.max(0, remainingMs - batch.duration_ms);
+        if (batch.lingering) throw new Error('verify_process_group_lingering');
+        if (batch.failed) unclassifiedFailure = true;
+        for (let i = 0; i < batchReports.length; i++) {
+          const report = batchReports[i], exit = batch.exits[i], expected = planned[i].files;
+          try {
+            if (!existsSync(report)) { if (exit !== 0) { if (exit === 124 || batch.failed) unclassifiedFailure = true; else initialFailed.push(...expected.map(toWetampRel)); } continue; }
+            const xmlText = readFileSync(report, 'utf8'), batchTimings = parseJunitTimingsXml(xmlText, worktree);
+            updateTestTimingsFromJunit(report, timingsPath, worktree);
+            const parsed = junit(report); files.push(...parsed.files);
+            if (exit === 0 && parsed.failed.length === 0) {
+              for (const f of expected) { const norm = graph.normalizeRelPath(f); recordTestFileCas(graph, norm, timingOf(batchTimings, norm), casOpts); }
+            } else if (parsed.failed.length > 0) initialFailed.push(...parsed.failed);
+            else if (exit === 124) unclassifiedFailure = true;
+            else initialFailed.push(...(parsed.files.length > 0 ? parsed.files : expected.map(toWetampRel)));
+          } catch { unclassifiedFailure = true; }
+        }
+      }
     }
     for (const [i, file] of [...new Set(initialFailed)].entries()) {
       const rerun = join(promotionDir(), `${sha}.${attemptTag}.rerun-${String(i)}.xml`);
       rerunReports.push(rerun); rmSync(rerun, { force: true });
-      const exit = run([file], rerun);
-      try { if (exit !== 0 || !existsSync(rerun) || junit(rerun).failed.length) failed.push(file); } catch { failed.push(file); }
+      const exit = run([toWetampRel(file)], rerun);
+      try {
+        if (exit !== 0 || !existsSync(rerun) || junit(rerun).failed.length) failed.push(file);
+        else if (graph) {
+          const rerunTimings = parseJunitTimingsXml(readFileSync(rerun, 'utf8'), worktree);
+          updateTestTimingsFromJunit(rerun, timingsPath, worktree);
+          const norm = graph.normalizeRelPath(file);
+          recordTestFileCas(graph, norm, timingOf(rerunTimings, norm), { casDir });
+        }
+      } catch { failed.push(file); }
+    }
+    if (!unclassifiedFailure && failed.length === 0 && graph) {
+      try { maybeRecordAcceptanceReceipt(worktree, graph, changedPaths, casDir, log, remaining()); } catch { /* 忽略收据预热失败 */ }
     }
     result = { ...running, status: !unclassifiedFailure && failed.length === 0 ? 'passed' : 'failed', files: [...new Set(files)], failed_files: [...new Set(failed)], at: new Date().toISOString() };
   } catch (error) { result = { ...running, status: 'failed', files: [], failed_files: [], error: error instanceof Error ? error.message : String(error), at: new Date().toISOString() };
@@ -868,7 +1006,7 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
       try {
         if (prepared && dependencies.cleanup) dependencies.cleanup(worktree);
         else if (prepared || existsSync(worktree)) rmSync(worktree, { recursive: true, force: true });
-        for (const report of [...shardReports, ...rerunReports]) { rmSync(report, { force: true }); rmSync(`${report}.log`, { force: true }); rmSync(`${report}.ready`, { force: true }); }
+        for (const report of [...batchReports, ...rerunReports]) { rmSync(report, { force: true }); rmSync(`${report}.log`, { force: true }); rmSync(`${report}.ready`, { force: true }); }
         rmSync(tmpRoot, { recursive: true, force: true });
       } catch (error) { result.status = 'failed'; result.error = `cleanup: ${error instanceof Error ? error.message : String(error)}`; }
     }
@@ -1005,6 +1143,7 @@ class ProbeFailed extends Error {
 export interface PromotionDependencies {
   probe?: (snapshot: string) => ProbeEvidence;
   followConsole?: (snapshot: string) => void;
+  runAcceptance?: (snapshot: string) => EngineReceipt['results'][number];
 }
 
 export function followCurrentConsole(
@@ -1137,7 +1276,17 @@ export function promote(
           } satisfies EngineReceipt;
         })()
       : (() => {
-          const acceptance = runAcceptance(snapshot);
+          const acceptance = dependencies.runAcceptance
+            ? dependencies.runAcceptance(snapshot)
+            : (() => {
+                const casDir = engineCasDir();
+                const hit = casDir
+                  ? lookupAcceptanceReceiptCas(buildTestDependencyGraph(snapshot), { casDir })
+                  : undefined;
+                return hit?.hit
+                  ? { command: 'wetamp/scripts/engine-acceptance.sh', exit: 0, duration_ms: 0 }
+                  : runAcceptance(snapshot);
+              })();
           makeReadonly(snapshot);
           const probe = (dependencies.probe ?? runSnapshotProbe)(snapshot);
           if (!probe.ok) throw new ProbeFailed(probe);
