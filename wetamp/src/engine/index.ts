@@ -15,7 +15,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { executionAdmissionLock } from '@archon/workflows/execution-lifecycle';
 import { archonRunIds, getRun, lastJson, lock, runProjections, runStatuses } from '../archon';
@@ -439,13 +439,108 @@ function prepareSnapshot(sha: string, retryingFailedCandidate: boolean): string 
   }
   mkdirSync(root(), { recursive: true });
   git(['worktree', 'add', '--detach', snapshot, sha]);
-  const install = Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], {
-    cwd: snapshot,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  if (install.exitCode !== 0) throw new Error(`bun install: ${install.stderr.toString().trim()}`);
+  installCheckoutDependencies(snapshot);
   return snapshot;
+}
+
+function dependencyManifestFingerprint(dir: string): string {
+  const packageDirs = existsSync(join(dir, 'packages'))
+    ? readdirSync(join(dir, 'packages'), { withFileTypes: true })
+        .filter(e => e.isDirectory())
+        .map(e => `packages/${e.name}`)
+    : [];
+  const paths = ['', 'wetamp', ...packageDirs]
+    .flatMap(prefix => [
+      `${prefix ? `${prefix}/` : ''}package.json`,
+      `${prefix ? `${prefix}/` : ''}bun.lock`,
+      `${prefix ? `${prefix}/` : ''}bun.lockb`,
+    ])
+    .sort();
+  const hash = createHash('sha256');
+  for (const rel of paths) {
+    hash.update(rel).update('\0');
+    const path = join(dir, rel);
+    if (existsSync(path)) hash.update(readFileSync(path));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function cloneNodeModules(source: string, target: string): boolean {
+  const sourceWetampModules = join(source, 'wetamp/node_modules');
+  if (
+    process.platform !== 'darwin' ||
+    !existsSync(join(source, 'wetamp/package.json')) ||
+    !existsSync(join(target, 'wetamp/package.json')) ||
+    !existsSync(sourceWetampModules) ||
+    !(
+      existsSync(join(sourceWetampModules, 'typescript')) ||
+      existsSync(join(sourceWetampModules, 'ajv')) ||
+      existsSync(join(sourceWetampModules, '.bin/tsc'))
+    ) ||
+    dependencyManifestFingerprint(source) !== dependencyManifestFingerprint(target)
+  )
+    return false;
+  const packageDirs = existsSync(join(source, 'packages'))
+    ? readdirSync(join(source, 'packages'), { withFileTypes: true })
+        .filter(e => e.isDirectory())
+        .map(e => `packages/${e.name}`)
+    : [];
+  const dirs = ['', 'wetamp', ...packageDirs]
+    .map(prefix => `${prefix ? `${prefix}/` : ''}node_modules`)
+    .filter(rel => existsSync(join(source, rel)));
+  const created: string[] = [];
+  try {
+    for (const rel of dirs) {
+      const from = join(source, rel),
+        to = join(target, rel);
+      if (existsSync(to)) return false;
+      mkdirSync(dirname(to), { recursive: true });
+      const copied = Bun.spawnSync(['/bin/cp', '-cR', from, to], {
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+      if (copied.exitCode !== 0) return false;
+      created.push(to);
+    }
+    const wetampModules = join(target, 'wetamp/node_modules');
+    return (
+      existsSync(join(wetampModules, 'typescript')) ||
+      existsSync(join(wetampModules, 'ajv')) ||
+      existsSync(join(wetampModules, '.bin/tsc'))
+    );
+  } finally {
+    if (
+      !existsSync(join(target, 'wetamp/node_modules/typescript')) &&
+      !existsSync(join(target, 'wetamp/node_modules/ajv')) &&
+      !existsSync(join(target, 'wetamp/node_modules/.bin/tsc'))
+    )
+      for (const path of created.reverse())
+        rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+  }
+}
+
+function installCheckoutDependencies(targetDir: string, logFd?: number, timeoutMs?: number): void {
+  const reference = currentEngineSnapshot() ?? sourceRoot();
+  if (cloneNodeModules(reference, targetDir)) return;
+  const install =
+    logFd === undefined
+      ? Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], {
+          cwd: targetDir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+        })
+      : Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], {
+          cwd: targetDir,
+          stdout: logFd,
+          stderr: logFd,
+          ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+        });
+  if (install.exitCode !== 0)
+    throw new Error(
+      `bun install: ${install.stderr?.toString().trim() ?? `exit ${String(install.exitCode)}`}`
+    );
 }
 
 function removeAcceptanceScratch(scratch: string): void {
@@ -932,8 +1027,8 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
     if (dependencies.prepare) { dependencies.prepare(worktree, sha, log, remaining()); prepared = true; } else {
       git(['clone', '--local', '--no-checkout', sourceRoot(), worktree]);
       git(['checkout', '--detach', sha], worktree); prepared = true;
-      const install = (() => { const output = openSync(log, 'a'); try { return Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], { cwd: worktree, stdout: output, stderr: output, timeout: remaining() }); } finally { closeSync(output); } })();
-      if (install.exitCode !== 0) throw new Error(`bun install failed (${String(install.exitCode)})`);
+      const output = openSync(log, 'a');
+      try { installCheckoutDependencies(worktree, output, remaining()); } finally { closeSync(output); }
     }
     const files: string[] = [], initialFailed: string[] = [], failed: string[] = [];
     let unclassifiedFailure = false, graph: TestDependencyGraph | undefined, changedPaths: string[] = [], casDir: string | null = null, timingsPath: string | null = null;

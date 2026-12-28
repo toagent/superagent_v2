@@ -112,6 +112,10 @@ test('R2: CAS 目录解析、环境指纹清洗与安全命令解析', () => {
   const fpB = tg.sanitizeCasEnvFingerprint({ PWD: '/wt/b', TMPDIR: '/tmp/b', HOME: '/Users/b', PATH: '/c', SHLVL: '3', TERM: 'dumb', _BAR: '2', GIT_WORK_TREE: '/wt/b', ORCA_ID: '9', CLAUDE_ID: '9', CODEX_ID: '9', AGY_ID: '9', ARTIFACTS_DIR: '/art/b', CHECKPOINT_HEAD: '999', TARGET_TIP: '888', BASE_REF: 'dev', RUN_START: '200', PACKAGE_ID: 'pkg-2', NODE_ID: 'verify-2', ATTEMPT_NUM: '3', SUPERAGENT_HOME: '/sa/b', SUPERAGENT_WORKTREE: '/wt/b', NODE_ENV: 'test' });
   expect(fpA).toBe(fpB);
   expect(tg.sanitizeCasEnvFingerprint({ NODE_ENV: 'production' })).not.toBe(fpA);
+  const launchdEnv = { NODE_ENV: 'test', TZ: 'UTC', SA_ACCEPT_MODE: 'strict', HOMEBREW_PREFIX: '/opt/homebrew', LANG: 'C', ZDOTDIR: '/tmp/zsh' };
+  const interactiveZshEnv = { ...launchdEnv, HOMEBREW_PREFIX: '/opt/local', LANG: 'zh_CN.UTF-8', ZDOTDIR: '/Users/test' };
+  expect(tg.sanitizeCasEnvFingerprint(launchdEnv)).toBe(tg.sanitizeCasEnvFingerprint(interactiveZshEnv));
+  expect(tg.sanitizeCasEnvFingerprint({ ...launchdEnv, SA_ACCEPT_MODE: 'relaxed' })).not.toBe(tg.sanitizeCasEnvFingerprint(launchdEnv));
 
   expect(tg.parseCacheableCheckCommand('cd wetamp && bun run type-check', repo)).toEqual({ kind: 'type-check', testRelPaths: [], extraArgs: [] });
   expect(tg.parseCacheableCheckCommand('cd wetamp && bun test --timeout 120000 -t smoke --bail tests/a.test.ts tests/b.test.ts', repo)).toEqual({ kind: 'bun-test', testRelPaths: ['wetamp/tests/a.test.ts', 'wetamp/tests/b.test.ts'], extraArgs: ['-t', 'smoke', '--bail'] });

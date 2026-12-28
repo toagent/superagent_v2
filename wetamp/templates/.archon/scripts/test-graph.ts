@@ -33,10 +33,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.cache',
   JS_TO_TS: Partial<Record<string, string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx'], '.mjs': ['.mts', '.ts', '.mjs'], '.cjs': ['.cts', '.ts', '.cjs'] },
   TRANSPILERS = { ts: new Bun.Transpiler({ loader: 'ts' }), tsx: new Bun.Transpiler({ loader: 'tsx' }), js: new Bun.Transpiler({ loader: 'js' }), jsx: new Bun.Transpiler({ loader: 'jsx' }) },
   LITERAL_DEP_RE = /((?:templates\/\.archon\/scripts|scripts|hooks|schemas|secrets)\/[\w./-]+)|(?:^|['"`\s(/])\.archon\/scripts\/([\w.-]+)|\b(tiers\.json|rules\.json)\b/g,
-  FIXTURE_LITERAL_RE = /(['"`])([\w.-]+(?:\/[\w.-]+)+)\1|\$\{[^}\r\n]+\}\/([\w.-]+(?:\/[\w.-]+)*)(?=['"`])/g,
-  TRANSIENT_ENV_EXACT = new Set('PWD OLDPWD TMPDIR TMP TEMP HOME PATH SHLVL TERM TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM SHELL USER LOGNAME HOSTNAME ARTIFACTS_DIR STATE_DIR LOG_DIR ADOPTED_RUN_DIR WORKFLOW_ID BASE_BRANCH USER_MESSAGE ARGUMENTS LOOP_USER_INPUT LOOP_PREV_OUTPUT REJECTION_REASON CONTEXT EXTERNAL_CONTEXT ISSUE_CONTEXT TYPED_ARTIFACTS_FILE ARCHON_NODE_EXECUTION CHECKPOINT_HEAD TARGET_TIP BASE_REF RUN_START PACKAGE_ID NODE_ID CLAUDECODE ARCHON_HOME SSH_AUTH_SOCK SSH_TTY TMUX TMUX_PANE XPC_FLAGS XPC_SERVICE_NAME LaunchInstanceID SECURITYSESSIONID ITERM_SESSION_ID'.split(' ')),
-  TRANSIENT_ENV_PREFIXES = ['_', 'GIT_', 'ORCA_', 'CLAUDE_', 'CODEX_', 'AGY_', 'ATTEMPT_', 'INPUTS_', 'ARCHON_'],
-  SUPERAGENT_TRANSIENT_RE = /^SUPERAGENT_(?:HOME|ROLE|MEMORY|WRITE_ROOTS|TEST_CAS_DIR|TEST_TIMINGS_PATH|RUN|SESSION|WORKTREE|PLAN|GEN|DIR|PATH|ARTIFACTS|NODE|PKG|PACKAGE|ATTEMPT|DISPATCH|LOG|STATE|TMP)|^SUPERAGENT_.*(?:_DIR|_PATH|_ROOT|_HOME|_FILE|_ID|_ROLE)$|^SA_(?:HEAVY_|ENGINE_VERIFY_|ENGINE_PROMOTER_|ENGINE_TIMED_|SERVED_RUN|HISTORICAL_RUN|COORD_ADMISSION)/;
+  FIXTURE_LITERAL_RE = /(['"`])([\w.-]+(?:\/[\w.-]+)+)\1|\$\{[^}\r\n]+\}\/([\w.-]+(?:\/[\w.-]+)*)(?=['"`])/g;
 
 // prettier-ignore
 const sha256 = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex'),
@@ -277,8 +274,8 @@ export const resolveGlobalTestCasDir = (env: NodeJS.ProcessEnv = process.env): s
 export function sanitizeCasEnvFingerprint(env: NodeJS.ProcessEnv = process.env): string {
   const entries: [string, string][] = [];
   for (const [k, v] of Object.entries(env)) {
-    if (v === undefined || TRANSIENT_ENV_EXACT.has(k) || TRANSIENT_ENV_PREFIXES.some(p => k.startsWith(p)) || SUPERAGENT_TRANSIENT_RE.test(k)) continue;
-    entries.push([k, v]);
+    if (v === undefined) continue;
+    if (k === 'NODE_ENV' || k === 'TZ' || k === 'CI' || k === 'NODE_OPTIONS' || k === 'BUN_INSTALL' || ['BUN_CONFIG_', 'SA_TEST_', 'SCENARIO_', 'SUPERAGENT_ALLOW_', 'SA_ACCEPT_'].some(prefix => k.startsWith(prefix))) entries.push([k, v]);
   }
   entries.sort(([a], [b]) => a.localeCompare(b));
   return sha256(JSON.stringify(['env-fp-v1', process.platform, process.arch, Bun.version, entries]));
