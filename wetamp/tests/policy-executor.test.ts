@@ -1062,7 +1062,9 @@ test('runtime scales coding effort and injects env for all three providers', asy
     ['claude', 'single:claude', 'medium', '-'],
     ['agy', 'single:gemini', '-', 'general'],
   ] as const) {
-    expect(await probe(p, 'code-s', mode)).toBe(`S/0/low/${hi === '-' ? '-' : 'low'}/${role}`);
+    expect(await probe(p, 'code-s', mode)).toBe(
+      `S/0/medium/${hi === '-' ? '-' : 'medium'}/${role}`
+    );
     expect(await probe(p, 'code-w', mode)).toBe(`S/1/high/${hi}/${role}`);
   }
   for (const [n, w] of [

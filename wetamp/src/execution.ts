@@ -288,6 +288,7 @@ function matchesRiskPath(pattern: string, path: string): boolean {
 export interface PackageScaling {
   pkgSize: Pkg['size'];
   thorough: boolean;
+  allG0?: boolean;
 }
 
 /** 按关联包解析规模（多包取最大）及是否命中 G2、显式 review 或 risk_paths 白名单。 */
@@ -298,7 +299,8 @@ export function resolvePackageScaling(
 ): PackageScaling {
   let sizeIdx = 0;
   let thorough = false;
-  for (const pkg of plan.packages.filter(p => packageIds.includes(p.id))) {
+  const packages = plan.packages.filter(p => packageIds.includes(p.id));
+  for (const pkg of packages) {
     const idx = PKG_SIZE_ORDER.indexOf(pkg.size);
     if (idx > sizeIdx) sizeIdx = idx;
     if (
@@ -309,10 +311,14 @@ export function resolvePackageScaling(
     )
       thorough = true;
   }
-  return { pkgSize: PKG_SIZE_ORDER[sizeIdx], thorough };
+  return {
+    pkgSize: PKG_SIZE_ORDER[sizeIdx],
+    thorough,
+    allG0: packages.length > 0 && !thorough && packages.every(pkg => pkg.risk === 'G0'),
+  };
 }
 
-const DEFAULT_CODER_BY_SIZE: Record<Pkg['size'], string> = { S: 'low', M: 'medium', L: 'high' };
+const DEFAULT_CODER_BY_SIZE: Record<Pkg['size'], string> = { S: 'medium', M: 'medium', L: 'high' };
 
 /** 仅对编码角色（code/repair）按配置表与规模/高危标记分级推理档位，军师（review）保持原档位。 */
 export function codingEffortFor(
@@ -323,6 +329,7 @@ export function codingEffortFor(
 ): string | undefined {
   if (role !== 'code' && role !== 'repair') return undefined;
   if (isFix || role === 'repair') return coderPolicy?.repair ?? 'high';
+  if (scaling.allG0 && scaling.pkgSize === 'S') return coderPolicy?.first ?? 'low';
   if (scaling.thorough) return coderPolicy?.thorough ?? 'high';
   return coderPolicy?.by_size?.[scaling.pkgSize] ?? DEFAULT_CODER_BY_SIZE[scaling.pkgSize];
 }
