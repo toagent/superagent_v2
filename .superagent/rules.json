@@ -16,9 +16,15 @@
       }
     },
     {
-      "when": ["wetamp/src/cli.ts", "wetamp/tests/cli.test.ts"],
+      "when": [
+        "wetamp/src/cli.ts",
+        "wetamp/tests/cli.test.ts",
+        "wetamp/tests/cli-commands.test.ts",
+        "wetamp/tests/cli-supervise.test.ts",
+        "wetamp/tests/cli-harness.ts"
+      ],
       "check": {
-        "cmd": "cd wetamp && bun test --timeout 300000 tests/cli.test.ts",
+        "cmd": "cd wetamp && bun test --timeout 300000 tests/cli.test.ts tests/cli-commands.test.ts tests/cli-supervise.test.ts",
         "timeout_s": 1200
       }
     },
