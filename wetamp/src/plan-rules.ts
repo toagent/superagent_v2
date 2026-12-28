@@ -37,9 +37,8 @@ type AjvCtor = new (opts: Record<string, unknown>) => {
 };
 const snapshots = new WeakMap<Plan, RulesSnapshot>();
 const MAX_TIA_TESTS = 16,
-  SCENARIO_TEST_RE = /^(?:wetamp\/)?tests\/scenarios\//,
-  TEST_CMD_PATH_RE =
-    /(?:^|\s|['"])((?:wetamp\/)?(?:tests|scripts)\/[^\s'"]+\.test\.ts)(?=$|\s|['"])/g;
+  SCENARIO_TEST_RE = /(?:^|\/)tests\/scenarios\//,
+  TEST_CMD_PATH_RE = /(?:^|\s|['"])([\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?)(?=$|\s|['"])/g;
 let validate: Validator | undefined;
 const sizeRank = { S: 0, M: 1, L: 2 } as const;
 const schema = (name: string): unknown =>
@@ -121,7 +120,7 @@ function selectTiaTests(
       if (p.endsWith('.test.ts')) continue;
       const base = basename(p, extname(p)),
         stem = base === 'index' ? basename(dirname(p)) : base;
-      if (stem && stem !== '.' && stem !== 'src' && stem !== 'wetamp') stems.add(stem);
+      if (stem && stem !== '.' && stem !== 'src' && stem !== 'tests') stems.add(stem);
     }
     const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
     for (const t of affected) {
@@ -138,10 +137,10 @@ function selectTiaTests(
 }
 export function applyPlanRules(plan: Plan, override?: string) {
   const loaded = loadRules(plan.repo);
-  const tiaEnabled = !override?.trim() && existsSync(join(plan.repo, 'wetamp/tests'));
-  if (!loaded && !tiaEnabled) return { plan, warnings: [], rejected: false, added: 0 };
+  const tiaEnabled = !override?.trim() && Boolean(loaded);
+  if (!loaded) return { plan, warnings: [], rejected: false, added: 0 };
   let tracked: string[] = [];
-  if (loaded) {
+  {
     const listed = Bun.spawnSync(
       ['git', '-C', plan.repo, 'ls-tree', '-r', '--name-only', plan.base_ref],
       { timeout: 10_000 }
@@ -161,7 +160,7 @@ export function applyPlanRules(plan: Plan, override?: string) {
     graph: TestDependencyGraph | undefined;
   const packages = plan.packages.map(pkg => {
     const accept = [...pkg.accept];
-    if (loaded) {
+    {
       const frozen = loaded.rules.frozen ?? [];
       if (intersects(pkg.scope.write, frozen))
         warnings.push(`[${pkg.id}] scope.write intersects frozen path`);
@@ -185,16 +184,21 @@ export function applyPlanRules(plan: Plan, override?: string) {
           added++;
         }
     }
-    if (tiaEnabled) {
-      const tia = selectTiaTests(
-        pkg.scope.write,
-        accept,
-        plan.repo,
-        (graph ??= buildTestDependencyGraph(plan.repo))
-      );
-      if (tia.tests.length) {
-        const relTests = tia.tests.map(t => t.replace(/^wetamp\//, ''));
-        const cmd = `cd wetamp && bun test --timeout 300000 ${relTests.join(' ')}`;
+    if (tiaEnabled && (graph ??= buildTestDependencyGraph(plan.repo)).testFiles.length) {
+      const tia = selectTiaTests(pkg.scope.write, accept, plan.repo, graph);
+      const groups = new Map<string, string[]>();
+      for (const test of tia.tests) {
+        let dir = dirname(test);
+        while (dir !== '.' && !graph.nodes.has(join(dir, 'package.json'))) dir = dirname(dir);
+        const tests = groups.get(dir) ?? [];
+        tests.push(dir === '.' ? test : test.slice(dir.length + 1));
+        groups.set(dir, tests);
+      }
+      for (const [dir, relTests] of groups) {
+        const quote = (path: string) =>
+          /^[\w./-]+$/.test(path) ? path : "'" + path.replaceAll("'", "'\\''") + "'";
+        const prefix = dir === '.' ? '' : 'cd ' + quote(dir) + ' && ';
+        const cmd = prefix + 'bun test --timeout 300000 ' + relTests.map(quote).join(' ');
         if (!accept.some(check => check.cmd === cmd)) {
           accept.push({ cmd, timeout_s: 1200 });
           added++;
@@ -214,8 +218,7 @@ export function applyPlanRules(plan: Plan, override?: string) {
     ? plan
     : { ...plan, packages };
   const tia = tiaEntries.length ? tiaEntries : snapshots.get(plan)?.tia;
-  if (loaded || tia?.length)
-    snapshots.set(applied, { raw: loaded?.raw, tia: tia?.length ? tia : undefined });
+  snapshots.set(applied, { raw: loaded.raw, tia: tia?.length ? tia : undefined });
   return { plan: applied, warnings, rejected: warnings.length > 0 && !override?.trim(), added };
 }
 export function freezePlanRules(plan: Plan, dir: string, frozenRoot = dir): void {

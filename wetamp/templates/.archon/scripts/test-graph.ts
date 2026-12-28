@@ -21,17 +21,16 @@ export interface LptBatch { files: string[]; estimatedMs: number; }
 export interface LptOptions { maxWorkers?: number; singleBatchThresholdMs?: number; defaultDurationMs?: number; }
 
 // prettier-ignore
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.cache']),
-  GLOBAL_CONFIG_FILES = ['bun.lock', 'bun.lockb', 'package.json', 'tsconfig.json', 'wetamp/bun.lock', 'wetamp/bun.lockb', 'wetamp/package.json', 'wetamp/tsconfig.json'],
-  GLOBAL_CONFIG_RE = /^(?:wetamp\/)?(?:package\.json|tsconfig\.json|bun\.lock.*)$/,
-  TEST_FILE_RE = /^(?:wetamp\/)?(?:tests|scripts)\/.*\.test\.ts$/,
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.cache', 'build', 'target', '.venv', '.context', 'artifacts']),
+  GLOBAL_CONFIG_RE = /(?:^|\/)(?:package\.json|tsconfig\.json|bun\.lockb?)$/,
+  TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/,
   HEAVY_MUTATION_RE = /(?:^|\/)tests\/scenarios\/mutations-[^/]+\.test\.ts$/,
   TYPECHECK_EXT_RE = /\.(?:ts|tsx|mts|cts|json)$/,
   CODE_LOADERS: Partial<Record<string, 'ts' | 'tsx' | 'js' | 'jsx'>> = { '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx' },
   RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json'],
   JS_TO_TS: Partial<Record<string, string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx'], '.mjs': ['.mts', '.ts', '.mjs'], '.cjs': ['.cts', '.ts', '.cjs'] },
   TRANSPILERS = { ts: new Bun.Transpiler({ loader: 'ts' }), tsx: new Bun.Transpiler({ loader: 'tsx' }), js: new Bun.Transpiler({ loader: 'js' }), jsx: new Bun.Transpiler({ loader: 'jsx' }) },
-  LITERAL_DEP_RE = /(?:wetamp\/)?((?:templates\/\.archon\/scripts|scripts|hooks|schemas|secrets)\/[\w./-]+)|(?:^|['"`\s(/])\.archon\/scripts\/([\w.-]+)|\b(tiers\.json|rules\.json)\b/g,
+  LITERAL_DEP_RE = /((?:templates\/\.archon\/scripts|scripts|hooks|schemas|secrets)\/[\w./-]+)|(?:^|['"`\s(/])\.archon\/scripts\/([\w.-]+)|\b(tiers\.json|rules\.json)\b/g,
   TRANSIENT_ENV_EXACT = new Set('PWD OLDPWD TMPDIR TMP TEMP HOME PATH SHLVL TERM TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM SHELL USER LOGNAME HOSTNAME ARTIFACTS_DIR STATE_DIR LOG_DIR ADOPTED_RUN_DIR WORKFLOW_ID BASE_BRANCH USER_MESSAGE ARGUMENTS LOOP_USER_INPUT LOOP_PREV_OUTPUT REJECTION_REASON CONTEXT EXTERNAL_CONTEXT ISSUE_CONTEXT TYPED_ARTIFACTS_FILE ARCHON_NODE_EXECUTION CHECKPOINT_HEAD TARGET_TIP BASE_REF RUN_START PACKAGE_ID NODE_ID CLAUDECODE ARCHON_HOME SSH_AUTH_SOCK SSH_TTY TMUX TMUX_PANE XPC_FLAGS XPC_SERVICE_NAME LaunchInstanceID SECURITYSESSIONID ITERM_SESSION_ID'.split(' ')),
   TRANSIENT_ENV_PREFIXES = ['_', 'GIT_', 'ORCA_', 'CLAUDE_', 'CODEX_', 'AGY_', 'ATTEMPT_', 'INPUTS_', 'ARCHON_'],
   SUPERAGENT_TRANSIENT_RE = /^SUPERAGENT_(?:HOME|ROLE|MEMORY|WRITE_ROOTS|TEST_CAS_DIR|TEST_TIMINGS_PATH|RUN|SESSION|WORKTREE|PLAN|GEN|DIR|PATH|ARTIFACTS|NODE|PKG|PACKAGE|ATTEMPT|DISPATCH|LOG|STATE|TMP)|^SUPERAGENT_.*(?:_DIR|_PATH|_ROOT|_HOME|_FILE|_ID|_ROLE)$|^SA_(?:HEAVY_|ENGINE_VERIFY_|ENGINE_PROMOTER_|ENGINE_TIMED_|SERVED_RUN|HISTORICAL_RUN|COORD_ADMISSION)/;
@@ -95,12 +94,13 @@ function walkDir(root: string, relDir: string, out: string[]): void {
   if (!existsSync(join(root, relDir))) return;
   for (const stack = [relDir]; stack.length > 0; ) {
     const cur = stack.pop();
-    if (!cur) continue;
+    if (cur === undefined) continue;
     let entries;
     try { entries = readdirSync(join(root, cur), { withFileTypes: true }); } catch { continue; }
     for (const e of entries) {
-      if (e.isDirectory() && !SKIP_DIRS.has(e.name)) stack.push(`${cur}/${e.name}`);
-      else if (e.isFile()) out.push(`${cur}/${e.name}`);
+      const rel = posix.join(cur, e.name);
+      if (e.isDirectory() && !SKIP_DIRS.has(e.name) && (e.name !== '.archon' || posix.basename(cur) === 'templates')) stack.push(rel);
+      else if (e.isFile() && (CODE_LOADERS[extname(rel)] || /\.(?:sh|json|toml|lockb?)$/.test(rel))) out.push(rel);
     }
   }
 }
@@ -119,7 +119,7 @@ function resolveCandidate(root: string, nodes: Map<string, TestGraphNode>, base:
 // prettier-ignore
 function resolveImportSpec(root: string, importer: string, spec: string, nodes: Map<string, TestGraphNode>, archonExports: Map<string, PkgExportMap>): string | null {
   const clean = spec.split(/[?#]/)[0];
-  if (clean.startsWith('./') || clean.startsWith('../')) return resolveCandidate(root, nodes, posix.join(posix.dirname(importer), clean), importer.startsWith('packages/'));
+  if (clean.startsWith('./') || clean.startsWith('../')) return resolveCandidate(root, nodes, posix.join(posix.dirname(importer), clean), false);
   if (!clean.startsWith('@archon/')) return null;
   const parts = clean.split('/'), sub = parts.length > 2 ? `./${parts.slice(2).join('/')}` : '.', exp = archonExports.get(`${parts[0]}/${parts[1]}`);
   if (exp) {
@@ -136,7 +136,12 @@ function resolveImportSpec(root: string, importer: string, spec: string, nodes: 
 }
 // prettier-ignore
 function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestGraphNode>, add: (t: string) => void): void {
-  const tryAdd = (c: string) => { const n = c.replace(/[./]+$/, ''); if (nodes.has(n)) add(n); else if (nodes.has(`wetamp/${n}`)) add(`wetamp/${n}`); };
+  const tryAdd = (c: string) => { const n = c.replace(/[./]+$/, ''); if (nodes.has(n)) add(n); else {
+    for (let dir = posix.dirname(relPath); dir !== '.'; dir = posix.dirname(dir)) {
+      const candidate = posix.join(dir, n);
+      if (nodes.has(candidate)) { add(candidate); return; }
+    }
+  } };
   for (const m of text.matchAll(LITERAL_DEP_RE)) {
     if (m[1]) tryAdd(m[1]);
     else if (m[2]) tryAdd(`templates/.archon/scripts/${m[2]}`);
@@ -147,43 +152,51 @@ function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestG
 }
 // prettier-ignore
 export function buildTestDependencyGraph(repoRoot: string): TestDependencyGraph {
-  const root = resolve(repoRoot), realRoot = tryRealpath(root), files: string[] = [], prefix = existsSync(join(root, 'wetamp')) ? 'wetamp/' : '';
-  for (const d of ['src', 'tests', 'templates/.archon/scripts', 'scripts', 'hooks', 'secrets', 'schemas']) walkDir(root, `${prefix}${d}`, files);
-  for (const f of [...GLOBAL_CONFIG_FILES, 'wetamp/tiers.json', 'tiers.json', '.superagent/rules.json', 'packages/workflows/src/defaults/text-imports.d.ts'])
-    if (isFilePath(join(root, f))) files.push(f);
-
+  const root = resolve(repoRoot), realRoot = tryRealpath(root), files: string[] = [];
+  walkDir(root, '', files);
   const nodes = new Map<string, TestGraphNode>(), archonExports = loadArchonExports(root), queue: { rel: string; text: string }[] = [];
   const registerFile = (rel: string): void => {
     if (nodes.has(rel)) return;
     const buf = readFileSync(join(root, rel)), ext = extname(rel);
-    nodes.set(rel, { relPath: rel, sha256: sha256(buf), imports: [], importedBy: [] });
+    const imports: string[] = [], importedBy: string[] = [];
+    nodes.set(rel, {
+      relPath: rel, sha256: sha256(buf),
+      get imports() { linkDependencies(); return imports; },
+      get importedBy() { linkDependencies(); return importedBy; },
+    });
     if (CODE_LOADERS[ext] !== undefined || ext === '.sh') queue.push({ rel, text: buf.toString('utf8') });
   };
   for (const rel of [...new Set(files)].sort()) registerFile(rel);
 
-  // 按需展开 packages/*/src 传递依赖，保持全仓建图在百毫秒内
-  for (const { rel, text } of queue) {
-    const node = nodes.get(rel);
-    if (!node) continue;
-    const deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
-    const addDep = (t: string) => {
-      if (t === rel) return;
-      if (!nodes.has(t) && t.startsWith('packages/') && isFilePath(join(root, t))) registerFile(t);
-      if (nodes.has(t)) deps.add(t);
-    };
-    if (loader !== undefined) {
-      const code = text.startsWith('#!') ? text.replace(/^#![^\r\n]*(?:\r?\n|$)/, '\n') : text;
-      try { for (const imp of TRANSPILERS[loader].scanImports(code)) { const r = resolveImportSpec(root, rel, imp.path, nodes, archonExports); if (r) addDep(r); } }
-      catch { /* 跳过负面语法契约用例 */ }
+  // 文件内容在建图时冻结，只有查询依赖边时才解析导入。
+  let linked = false;
+  function linkDependencies(): void {
+    if (linked) return;
+    linked = true;
+    for (const { rel, text } of queue) {
+      const node = nodes.get(rel);
+      if (!node) continue;
+      const deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
+      const addDep = (t: string) => {
+        if (t === rel) return;
+        if (!nodes.has(t) && t.startsWith('packages/') && isFilePath(join(root, t))) registerFile(t);
+        if (nodes.has(t)) deps.add(t);
+      };
+      if (loader !== undefined) {
+        const code = text.startsWith('#!') ? text.replace(/^#![^\r\n]*(?:\r?\n|$)/, '\n') : text;
+        try { for (const imp of TRANSPILERS[loader].scanImports(code)) { const r = resolveImportSpec(root, rel, imp.path, nodes, archonExports); if (r) addDep(r); } }
+        catch { /* 跳过负面语法契约用例 */ }
+      }
+      scanLiteralDeps(rel, text, nodes, addDep);
+      node.imports.push(...[...deps].sort());
+      for (const dep of node.imports) nodes.get(dep)?.importedBy.push(rel);
     }
-    if (!rel.startsWith('packages/')) scanLiteralDeps(rel, text, nodes, addDep);
-    node.imports = [...deps].sort();
-    for (const dep of node.imports) nodes.get(dep)?.importedBy.push(rel);
+    for (const n of nodes.values()) n.importedBy.sort();
+    queue.length = 0;
   }
-  for (const n of nodes.values()) n.importedBy.sort();
 
   const allSorted = [...nodes.keys()].sort(), testFiles = allSorted.filter(f => TEST_FILE_RE.test(f)), testFileSet = new Set(testFiles);
-  const lockSha = sha256(GLOBAL_CONFIG_FILES.flatMap(f => { const n = nodes.get(f); return n ? [`${f}\0${n.sha256}`] : []; }).join('\n'));
+  const lockSha = sha256(allSorted.filter(f => GLOBAL_CONFIG_RE.test(f)).flatMap(f => { const n = nodes.get(f); return n ? [`${f}\0${n.sha256}`] : []; }).join('\n'));
   const inputsCache = new Map<string, string[]>(), merkleCache = new Map<string, string>();
   let tcMerkleCache: string | null = null;
 
@@ -193,9 +206,9 @@ export function buildTestDependencyGraph(repoRoot: string): TestDependencyGraph 
     if (isAbsolute(p)) { const abs = resolve(p); rel = toPosix(relative(realRoot !== root && (abs === realRoot || abs.startsWith(`${realRoot}/`)) ? realRoot : root, abs)); }
     rel = rel.replace(/^\.\//, '').replace(/\/+$/, '');
     if (nodes.has(rel)) return rel;
-    if (!rel.startsWith('wetamp/') && !rel.startsWith('..')) {
-      const prefixed = `wetamp/${rel}`;
-      if (nodes.has(prefixed) || (!existsSync(join(root, rel)) && existsSync(join(root, prefixed)))) return prefixed;
+    if (rel && !rel.startsWith('..') && !existsSync(join(root, rel))) {
+      const matches = allSorted.filter(file => file.endsWith('/' + rel));
+      if (matches.length === 1) return matches[0];
     }
     return rel;
   };
