@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import type { CommandResult } from '../src/contract';
@@ -4598,18 +4599,18 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const reused = go('final-accept-m1', evidence, { sync_generation: '2' });
     expect(reused).toMatchObject({ ok: true });
     expect(reused.command_results.every(result => Number.isInteger(result.duration_ms))).toBeTrue();
-    expect(readFileSync(counter, 'utf8')).toBe('c\nu\n');
+    expect(readFileSync(counter, 'utf8')).toBe('c\nu\nu\n');
     expect(readFileSync(join(root, 'art', 'final-accept-m1.log'), 'utf8')).toContain(
-      'reused stable acceptance from'
+      '# reused pass from verify-a'
     );
     go('final-accept-moved-tip', evidence, { target_tip: 'tip-2', sync_generation: '2' });
-    expect(readFileSync(counter, 'utf8')).toBe('c\nu\nu\n');
+    expect(readFileSync(counter, 'utf8')).toBe('c\nu\nu\nu\n');
     sh(
       'echo z > z.txt && git add z.txt && git -c user.name=t -c user.email=t@l commit -qm z',
       repo
     );
     go('final-accept-moved-head', evidence, { sync_generation: '2' });
-    expect(readFileSync(counter, 'utf8')).toBe('c\nu\nu\nc\nu\n');
+    expect(readFileSync(counter, 'utf8')).toBe('c\nu\nu\nu\nc\nu\n');
   });
   test.each([false, true])('F-21: recovery reruns failed checks (fixed=%s)', fixed => {
     const root = tmp(),
@@ -5876,12 +5877,14 @@ test('warmAccept fails before cache write when a check dirties worktree and leav
   expect(entries).toEqual([]);
 });
 
-test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and reruns when touching scope', () => {
+test('L2 Global Test CAS: warmAccept and acceptOnce reuse bun test and type-check across worktrees and disjoint HEAD merges without skipping review', () => {
   const root = tmp(),
     repo = gitRepo(root),
+    casDir = join(root, 'global-cas'),
+    tcCounter = join(root, 'tc.count'),
+    testCounter = join(root, 'test.count'),
     p = join(root, 'plan.json'),
-    pol = join(root, 'policy.json'),
-    counter = join(root, 'n');
+    pol = join(root, 'policy.json');
   const commit = (file: string, content: string, msg: string) => {
     mkdirSync(join(repo, file, '..'), { recursive: true });
     writeFileSync(join(repo, file), content);
@@ -5889,34 +5892,79 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
     return sh('git rev-parse HEAD', repo).trim();
   };
   writeFileSync(pol, JSON.stringify(snapshotPolicy(loadTiers())));
+  commit(
+    'package.json',
+    JSON.stringify({
+      name: 'cas-fixture',
+      scripts: {
+        'type-check': `bun -e "require('node:fs').appendFileSync('${tcCounter}', 'x\\n')"`,
+      },
+    }),
+    'pkg json'
+  );
+  const start = commit('tsconfig.json', '{"compilerOptions":{"strict":true}}\n', 'tsconfig');
   writeFileSync(
     p,
     JSON.stringify({
       packages: [
         {
           id: 'a',
-          scope: { write: ['src/'], read_hint: ['shared/api.ts'] },
-          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
+          scope: { write: ['src/', 'tests/'] },
+          accept: [
+            { cmd: 'bun run type-check', timeout_s: 15, cache: true },
+            { cmd: 'bun test tests/math.test.ts', timeout_s: 15, cache: true },
+          ],
         },
       ],
     })
   );
-  const start = sh('git rev-parse HEAD', repo).trim();
   sh('git checkout -qb pkg', repo);
-  commit('src/a.ts', 'export const a = 1;\n', 'pkg work');
-  const verified = runScript(
-    repo,
-    { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a', base: start, risk: 'G1', policy: pol },
-    SCRIPT
+  commit('src/math.ts', 'export const add = (a: number, b: number) => a + b;\n', 'add math');
+  const pkgHead = commit(
+    'tests/math.test.ts',
+    `import { expect, test } from 'bun:test';\nimport { appendFileSync } from 'node:fs';\nimport { add } from '../src/math';\ntest('add', () => { appendFileSync(${JSON.stringify(testCounter)}, 'x\\n'); expect(add(1, 2)).toBe(3); });\n`,
+    'add test'
   );
-  expect(verified.out, verified.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\n');
-  const evidence = join(verified.art, 'verify-a.json');
+  const casEnv = (name: string) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    return { ARTIFACTS_DIR: dir, SUPERAGENT_TEST_CAS_DIR: casDir };
+  };
+  const warmed = runScript(
+    repo,
+    { kind: 'warmAccept', plan: p, pkgs: 'a' },
+    SCRIPT,
+    casEnv('art-warm')
+  );
+  expect(warmed.code, warmed.err).toBe(0);
+  expect(warmed.out).toMatchObject({ ok: true, warmed: 2, skipped: 0 });
+  expect(readFileSync(tcCounter, 'utf8')).toBe('x\n');
+  expect(readFileSync(testCounter, 'utf8')).toBe('x\n');
+  expect(statSync(join(casDir, '.key')).mode & 0o777).toBe(0o600);
+
+  const wtB = join(root, 'wt-b');
+  sh(`git worktree add --detach -q '${wtB}' HEAD`, repo);
+  const artB = casEnv('art-b');
+  const hitWt = runScript(
+    wtB,
+    { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a', base: start, risk: 'G1', policy: pol },
+    SCRIPT,
+    artB
+  );
+  expect(hitWt.out, hitWt.err).toMatchObject({
+    ok: true,
+    command_results: [{ duration_ms: 0 }, { duration_ms: 0 }],
+  });
+  expect(readFileSync(tcCounter, 'utf8')).toBe('x\n');
+  expect(readFileSync(testCounter, 'utf8')).toBe('x\n');
+  expect(readFileSync(join(artB.ARTIFACTS_DIR, 'verify-a.log'), 'utf8')).toContain(
+    '# reused pass from global-cas'
+  );
 
   sh('git checkout -q main', repo);
   const cleanUp = commit('other/u.ts', 'export const u = 1;\n', 'upstream disjoint');
   sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
-  const reused = runScript(
+  const diffRes = runScript(
     repo,
     {
       kind: 'accept',
@@ -5928,139 +5976,102 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
       target_tip: cleanUp,
       risk: 'G1',
       policy: pol,
-      explicit_review: '0',
-      acceptance_evidence: evidence,
+      explicit_review: '1',
+      checkpoint_head: pkgHead,
     },
-    SCRIPT
+    SCRIPT,
+    casEnv('art-diff')
   );
-  expect(reused.out, reused.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\n');
-  expect(readFileSync(join(reused.art, 'diff-m1-r1.log'), 'utf8')).toContain(
-    '# reused stable acceptance from'
-  );
-
-  const resyncRerun = runScript(
-    repo,
-    {
-      kind: 'accept',
-      plan: p,
-      pkgs: 'a',
-      tag: 'diff-resync-m1-r1',
-      base: cleanUp,
-      scope_base: start,
-      target_tip: cleanUp,
-      risk: 'G1',
-      policy: pol,
-      explicit_review: '0',
-      acceptance_evidence: evidence,
-    },
-    SCRIPT
-  );
-  expect(resyncRerun.out, resyncRerun.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
-  expect(readFileSync(join(resyncRerun.art, 'diff-resync-m1-r1.log'), 'utf8')).not.toContain(
-    '# reused stable acceptance from'
-  );
-
-  sh('git checkout -q main', repo);
-  const touchUp = commit('shared/api.ts', 'export type T = number;\n', 'upstream touches hint');
-  sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
-  const rerun = runScript(
-    repo,
-    {
-      kind: 'accept',
-      plan: p,
-      pkgs: 'a',
-      tag: 'diff-m1-r2',
-      base: touchUp,
-      scope_base: start,
-      target_tip: touchUp,
-      risk: 'G1',
-      policy: pol,
-      explicit_review: '0',
-      acceptance_evidence: evidence,
-    },
-    SCRIPT
-  );
-  expect(rerun.out, rerun.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\n');
-});
-
-test('clean-sync diff-* reuses acceptance under explicit_review=1 without skipping review and reruns on contract drift', () => {
-  const root = tmp(),
-    repo = gitRepo(root),
-    p = join(root, 'plan.json'),
-    pol = join(root, 'policy.json'),
-    counter = join(root, 'n');
-  const commit = (file: string, content: string, msg: string) => {
-    mkdirSync(join(repo, file, '..'), { recursive: true });
-    writeFileSync(join(repo, file), content);
-    sh(`git add '${file}' && git -c user.name=t -c user.email=t@l commit -qm '${msg}'`, repo);
-    return sh('git rev-parse HEAD', repo).trim();
-  };
-  writeFileSync(pol, JSON.stringify(snapshotPolicy(loadTiers())));
-  writeFileSync(
-    p,
-    JSON.stringify({
-      packages: [
-        {
-          id: 'a',
-          scope: { write: ['src/'], read_hint: ['shared/api.ts'] },
-          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
-        },
-      ],
-    })
-  );
-  const start = sh('git rev-parse HEAD', repo).trim();
-  sh('git checkout -qb pkg', repo);
-  const pkgHead = commit('src/a.ts', 'export const a = 1;\n', 'pkg work');
-  const baseIn = { kind: 'accept', plan: p, pkgs: 'a', risk: 'G1', policy: pol };
-  const verified = runScript(
-    repo,
-    { ...baseIn, tag: 'verify-a', base: start, target_tip: start },
-    SCRIPT
-  );
-  expect(verified.out, verified.err).toMatchObject({ ok: true });
-  const evidence = join(verified.art, 'verify-a.json');
-  sh('git checkout -q main', repo);
-  const cleanUp = commit('other/u.ts', 'export const u = 1;\n', 'upstream disjoint');
-  sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
-  const diffIn = {
-    ...baseIn,
-    base: cleanUp,
-    scope_base: start,
-    target_tip: cleanUp,
-    explicit_review: '1',
-    checkpoint_head: pkgHead,
-    acceptance_evidence: evidence,
-  };
-  const reused = runScript(repo, { ...diffIn, tag: 'diff-m1-r1' }, SCRIPT);
-  expect(reused.out, reused.err).toMatchObject({
+  expect(diffRes.out, diffRes.err).toMatchObject({
     ok: true,
     carried_hit: false,
     review_eligible: true,
+    command_results: [{ duration_ms: 0 }, { duration_ms: 0 }],
   });
-  expect(readFileSync(counter, 'utf8')).toBe('x\n');
-  expect(readFileSync(join(reused.art, 'diff-m1-r1.log'), 'utf8')).toContain(
-    '# reused stable acceptance from'
+  expect(readFileSync(tcCounter, 'utf8')).toBe('x\n');
+  expect(readFileSync(testCounter, 'utf8')).toBe('x\n');
+
+  commit('src/math.ts', 'export const add = (a: number, b: number) => a + b + 0;\n', 'touch math');
+  const missRes = runScript(
+    repo,
+    {
+      kind: 'accept',
+      plan: p,
+      pkgs: 'a',
+      tag: 'verify-a2',
+      base: cleanUp,
+      risk: 'G1',
+      policy: pol,
+    },
+    SCRIPT,
+    casEnv('art-miss')
   );
-  expect(runScript(repo, { ...diffIn, tag: 'diff-m1-r2', risk: 'G2' }, SCRIPT).out).toMatchObject({
-    ok: true,
-  });
-  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
-  const drifted = join(root, 'drifted.json'),
-    art3 = join(root, 'art3');
-  mkdirSync(art3, { recursive: true });
+  expect(missRes.out, missRes.err).toMatchObject({ ok: true });
+  expect(readFileSync(tcCounter, 'utf8')).toBe('x\nx\n');
+  expect(readFileSync(testCounter, 'utf8')).toBe('x\nx\n');
+});
+
+test('L2 Global Test CAS: cache:false, resource, dirty worktree, and real HOME test isolation bypass global CAS', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    casDir = join(root, 'global-cas'),
+    dirtyCas = join(root, 'dirty-cas'),
+    counter = join(root, 'count'),
+    p = join(root, 'plan.json'),
+    lock = join(root, 'heavy.lock');
+  mkdirSync(join(repo, 'tests'), { recursive: true });
   writeFileSync(
-    drifted,
-    JSON.stringify({ ...JSON.parse(readFileSync(evidence, 'utf8')), contract_hash: '0'.repeat(64) })
+    join(repo, 'tests/a.test.ts'),
+    `import { test } from 'bun:test';\nimport { appendFileSync } from 'node:fs';\ntest('a', () => appendFileSync(${JSON.stringify(counter)}, 'x\\n'));\n`
   );
+  sh("git add tests/a.test.ts && git -c user.name=t -c user.email=t@l commit -qm 'add test'", repo);
+  const setAccept = (check: Check) =>
+    writeFileSync(p, JSON.stringify({ packages: [{ id: 'a', accept: [check] }] }));
+  const runIn = (name: string, env: Record<string, string>) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    return runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: name }, SCRIPT, {
+      ARTIFACTS_DIR: dir,
+      ...env,
+    });
+  };
+  setAccept({ cmd: 'bun test tests/a.test.ts', timeout_s: 15, cache: true });
+  expect(runIn('seed', { SUPERAGENT_TEST_CAS_DIR: casDir }).out).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+
+  setAccept({ cmd: 'bun test tests/a.test.ts', timeout_s: 15, cache: false });
+  expect(runIn('no-cache', { SUPERAGENT_TEST_CAS_DIR: casDir }).out).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+
+  setAccept({
+    cmd: 'bun test tests/a.test.ts',
+    timeout_s: 15,
+    cache: true,
+    resource: 'heavy-test',
+  });
   expect(
-    runScript(repo, { ...diffIn, tag: 'diff-m1-r3', acceptance_evidence: drifted }, SCRIPT, {
-      ARTIFACTS_DIR: art3,
-    }).out
+    runIn('res', { SUPERAGENT_TEST_CAS_DIR: casDir, SA_HEAVY_LOCK_FILE: lock }).out
   ).toMatchObject({ ok: true });
   expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\n');
+
+  setAccept({ cmd: 'bun test tests/a.test.ts', timeout_s: 15, cache: true });
+  writeFileSync(join(repo, 'dirty.tmp'), '1');
+  expect(runIn('dirty', { SUPERAGENT_TEST_CAS_DIR: dirtyCas }).out).toMatchObject({
+    ok: false,
+    workspace_clean: false,
+  });
+  expect(existsSync(dirtyCas)).toBe(false);
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\nx\n');
+  unlinkSync(join(repo, 'dirty.tmp'));
+
+  const realHomeEnv = {
+    SUPERAGENT_TEST_CAS_DIR: '',
+    SUPERAGENT_HOME: join(homedir(), '.superagent'),
+    NODE_ENV: 'test',
+  };
+  expect(runIn('iso-1', realHomeEnv).out).toMatchObject({ ok: true });
+  expect(runIn('iso-2', realHomeEnv).out).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\nx\nx\nx\n');
 });
 
 test('contextChecksFromGen aligns RoleContext environment across sa-check and sa-context while keeping per-check cache isolation', () => {

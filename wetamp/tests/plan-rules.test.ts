@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { applyPlanRules } from '../src/plan-rules';
+import { applyPlanRules, freezePlanRules } from '../src/plan-rules';
 import { loadPlan, type Plan } from '../src/plan';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 
@@ -75,11 +75,12 @@ test('required checks append once without changing requirement indexes or obeyin
   self.packages[0].scope.write = ['wetamp/src/plan-rules.ts'];
   // Packages ship on their focused smoke checks; the full suite is not injected per package.
   const wetampChecks = applyPlanRules(self).plan.packages[0].accept;
-  expect(wetampChecks.at(-1)?.cmd).toBe('cd wetamp && bun run type-check');
+  expect(wetampChecks.some(check => check.cmd === 'cd wetamp && bun run type-check')).toBe(true);
+  expect(wetampChecks.at(-1)?.cmd).toContain('tests/plan-rules.test.ts');
   expect(wetampChecks.some(check => check.cmd === 'cd wetamp && bun run test')).toBe(false);
   expect(wetampChecks.some(check => check.cmd.includes('mutations.test.ts'))).toBe(false);
 
-  self.packages[0].scope.write = ['packages/paths/src/index.ts'];
+  self.packages[0].scope.write = ['README.md'];
   expect(applyPlanRules(self).plan.packages[0].accept).toEqual(self.packages[0].accept);
 });
 
@@ -104,4 +105,73 @@ test('required scope rejects missing companion files even with an override', () 
   const unrelated = s.plan();
   unrelated.packages[0].scope.write = ['docs/**'];
   expect(applyPlanRules(unrelated).rejected).toBe(false);
+});
+
+test('graph TIA appends affected wetamp tests, excludes scenarios, freezes snapshot, and skips docs', () => {
+  const s = setup(),
+    repo = join(import.meta.dir, '../..'),
+    plan = s.plan() as Plan;
+  plan.repo = repo;
+  plan.base_ref = sh('git rev-parse HEAD', repo).trim();
+  plan.packages[0].scope.write = ['wetamp/src/engine/index.ts'];
+  const applied = applyPlanRules(plan);
+  const tiaCheck = applied.plan.packages[0].accept.at(-1);
+  expect(tiaCheck?.timeout_s).toBe(1200);
+  expect(tiaCheck?.cmd).toStartWith('cd wetamp && bun test --timeout 300000 ');
+  const tiaTests = tiaCheck!.cmd.replace('cd wetamp && bun test --timeout 300000 ', '').split(' ');
+  expect(tiaTests).toContain('tests/cli-supervise.test.ts');
+  expect(tiaTests).toContain('tests/engine-promote.test.ts');
+  expect(tiaTests.length).toBeLessThanOrEqual(16);
+  expect(tiaTests.some(t => t.startsWith('tests/scenarios/'))).toBe(false);
+  expect(applied.added).toBeGreaterThanOrEqual(2);
+  expect(applyPlanRules(applied.plan).added).toBe(0);
+  const freezeDir = tmp();
+  freezePlanRules(applied.plan, freezeDir);
+  const frozen = JSON.parse(readFileSync(join(freezeDir, 'project-rules.json'), 'utf8')) as {
+    tia?: { pkg: string; tests: string[]; capped: boolean }[];
+  };
+  expect(frozen.tia?.[0].pkg).toBe(plan.packages[0].id);
+  expect(frozen.tia?.[0].tests).toContain('tests/cli-supervise.test.ts');
+  expect(frozen.tia?.[0].capped).toBe(true);
+  const docs = s.plan() as Plan;
+  docs.repo = repo;
+  docs.base_ref = plan.base_ref;
+  docs.packages[0].scope.write = ['README.md'];
+  expect(applyPlanRules(docs).added).toBe(0);
+});
+
+test('graph TIA deduplicates accept, caps high fan-out by priority, excludes scenarios, and respects override', () => {
+  const s = setup();
+  s.rules({});
+  const w = (rel: string, body: string) => {
+    const abs = join(s.repo, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, body);
+  };
+  w('wetamp/src/core.ts', 'export const x = 1;\n');
+  w('wetamp/src/mid.ts', "export { x } from './core';\n");
+  w('wetamp/tests/core.test.ts', "import { x } from '../src/core'; void x;\n");
+  w('wetamp/tests/direct.test.ts', "import { x } from '../src/core'; void x;\n");
+  w('wetamp/tests/scenarios/heavy.test.ts', "import { x } from '../src/core'; void x;\n");
+  for (let i = 1; i <= 18; i++)
+    w(
+      `wetamp/tests/z-${String(i).padStart(2, '0')}.test.ts`,
+      "import { x } from '../src/mid'; void x;\n"
+    );
+  sh('git add . && git -c user.name=t -c user.email=t@l commit -qm graph', s.repo);
+  const plan = s.plan();
+  plan.packages[0].scope.write = ['wetamp/src/core.ts'];
+  plan.packages[0].accept.push({
+    cmd: 'cd wetamp && bun test tests/direct.test.ts',
+    timeout_s: 60,
+  });
+  const tiaTests = applyPlanRules(plan)
+    .plan.packages[0].accept.at(-1)!
+    .cmd.replace('cd wetamp && bun test --timeout 300000 ', '')
+    .split(' ');
+  expect(tiaTests).toContain('tests/core.test.ts');
+  expect(tiaTests).not.toContain('tests/direct.test.ts');
+  expect(tiaTests.some(t => t.startsWith('tests/scenarios/'))).toBe(false);
+  expect(tiaTests.length).toBe(15);
+  expect(applyPlanRules(plan, 'manual override').added).toBe(0);
 });
