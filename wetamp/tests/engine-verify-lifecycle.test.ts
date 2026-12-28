@@ -5,7 +5,7 @@ import { join } from 'node:path';
 // prettier-ignore
 import { lock } from '../src/archon';
 // prettier-ignore
-import { autoVerify, executeVerifyShards, finishVerifyGroup, recordVerifyGroup, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
+import { VERIFY_SHARD_CONCURRENCY, autoVerify, executeVerifyShards, finishVerifyGroup, recordVerifyGroup, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
 import { gitRepo, sh, tmp } from './helpers';
 const saved = { ...process.env };
 afterEach(() => {
@@ -206,3 +206,87 @@ test('lingering process group preserves running record and checkout until ESRCH'
   expect(disk2.pgid).toBeGreaterThan(0);
   expect(existsSync(disk2.checkout!)).toBe(true);
 }, 30_000);
+// prettier-ignore
+test('autoVerify preempts a live ancestor verify, marks superseded, cleans checkout, and starts successor', () => {
+  expect(VERIFY_SHARD_CONCURRENCY).toBe(3);
+  const f = fixture(), receipts = join(f.sa, 'engine/receipts');
+  mkdirSync(receipts, { recursive: true }); writeFileSync(join(receipts, `${f.base}.json`), '{}');
+  const prior = projection(f, { pid: 10, pid_start: 'parent-start', pgid: 20, pgid_start: 'group-start' });
+  mkdirSync(prior.checkout!, { recursive: true });
+  writeFileSync(join(process.env.SA_ENGINE_SOURCE!, 'next'), 'next');
+  sh('git add next && git commit -qm next', process.env.SA_ENGINE_SOURCE!);
+  const sha2 = sh('git rev-parse HEAD', process.env.SA_ENGINE_SOURCE!).trim();
+  process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS = '20';
+  let parentAlive = true, groupAliveFlag = true, spawned = 0;
+  const killed: [number, NodeJS.Signals][] = [], handoffs: string[] = [];
+  const res = autoVerify(join(f.root, f.base), {
+    inspect: (pid: number) => pid === 10 && parentAlive ? ({ state: 'online', start: 'parent-start' } as const) : pid === 30 ? ({ state: 'online', start: 'next-start' } as const) : ({ state: 'offline' } as const),
+    groupAlive: () => groupAliveFlag,
+    kill: (target, signal) => { killed.push([target, signal]); if (target === 10 && signal === 'SIGTERM') parentAlive = false; if (target === -20 && signal === 'SIGKILL') groupAliveFlag = false; },
+    spawn: () => (spawned++, { pid: 30, unref() {} }),
+    handoff: (_record, title) => { handoffs.push(title); },
+  });
+  expect(res).toEqual({ sha: sha2, base: f.base, started: true });
+  expect(killed).toEqual([[-20, 'SIGTERM'], [10, 'SIGTERM'], [-20, 'SIGKILL']]);
+  expect(verifyRecord(f.sha)).toMatchObject({ status: 'superseded', error: 'verify_superseded', signal: 'SIGKILL' });
+  expect(verifyRecord(f.sha)).not.toHaveProperty('pgid');
+  expect(existsSync(prior.checkout!)).toBe(false);
+  expect({ spawned, handoffs: handoffs.length, next: verifyRecord(sha2)?.status }).toEqual({ spawned: 1, handoffs: 0, next: 'running' });
+});
+// prettier-ignore
+test('manual runVerify preempts live ancestor without killing reused pid and still rejects same-sha running', () => {
+  const f = fixture(), prior = projection(f, { pid: 10, pid_start: 'parent-start', pgid: 20, pgid_start: 'group-start' });
+  mkdirSync(prior.checkout!, { recursive: true });
+  const killed: [number, NodeJS.Signals][] = [], cleaned: string[] = [];
+  expect(() => runVerify(f.sha, f.base, {
+    inspect: (pid: number) => pid === 10 ? ({ state: 'online', start: 'parent-start' } as const) : ({ state: 'offline' } as const),
+    kill: (target, signal) => { killed.push([target, signal]); },
+  })).toThrow('attempt already running pid=10 at=start');
+  expect(killed).toEqual([]);
+  writeFileSync(join(process.env.SA_ENGINE_SOURCE!, 'next2'), 'next2');
+  sh('git add next2 && git commit -qm next2', process.env.SA_ENGINE_SOURCE!);
+  const sha2 = sh('git rev-parse HEAD', process.env.SA_ENGINE_SOURCE!).trim();
+  let groupAliveFlag = true;
+  const result = runVerify(sha2, f.base, {
+    inspect: (pid: number) => pid === process.pid ? ({ state: 'online', start: 'self-start' } as const) : pid === 10 ? ({ state: 'online', start: 'reused-other' } as const) : ({ state: 'offline' } as const),
+    groupAlive: () => groupAliveFlag,
+    kill: (target, signal) => { killed.push([target, signal]); if (target === -20 && signal === 'SIGTERM') groupAliveFlag = false; },
+    prepare: () => {},
+    cleanup: (path: string) => { cleaned.push(path); rmSync(path, { recursive: true, force: true }); },
+    execute: (_w, _a, report) => (writeFileSync(report, '<testsuites><testsuite tests="0"/></testsuites>'), { exit: 0, duration_ms: 1 }),
+  });
+  expect(result.status).toBe('passed');
+  expect(killed).toEqual([[-20, 'SIGTERM']]);
+  expect(verifyRecord(f.sha)).toMatchObject({ status: 'superseded', error: 'verify_superseded', signal: 'SIGTERM' });
+  expect(verifyRecord(f.sha)).not.toHaveProperty('pgid');
+  expect(existsSync(prior.checkout!)).toBe(false);
+  expect(cleaned).toContain(prior.checkout!);
+});
+// prettier-ignore
+test('lingering or unknown ancestor preserves running record and checkout', () => {
+  const f = fixture(), receipts = join(f.sa, 'engine/receipts');
+  mkdirSync(receipts, { recursive: true }); writeFileSync(join(receipts, `${f.base}.json`), '{}');
+  const prior = projection(f, { pid: 10, pid_start: 'parent-start', pgid: 20, pgid_start: 'group-start' });
+  mkdirSync(prior.checkout!, { recursive: true });
+  writeFileSync(join(process.env.SA_ENGINE_SOURCE!, 'next3'), 'next3');
+  sh('git add next3 && git commit -qm next3', process.env.SA_ENGINE_SOURCE!);
+  process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS = '20';
+  let alive: boolean | 'unknown' = true, spawned = 0;
+  const killed: [number, NodeJS.Signals][] = [];
+  const deps = {
+    inspect: () => ({ state: 'offline' } as const),
+    groupAlive: () => alive,
+    kill: (target: number, signal: NodeJS.Signals) => { killed.push([target, signal]); },
+    spawn: () => (spawned++, { pid: 30, unref() {} }),
+  };
+  expect(autoVerify(join(f.root, f.base), deps)).toMatchObject({ sha: f.sha, started: false, error: 'verify_process_group_alive' });
+  expect(killed).toEqual([[-20, 'SIGTERM'], [-20, 'SIGKILL']]);
+  expect(verifyRecord(f.sha)).toMatchObject({ status: 'running', pgid: 20 });
+  expect(existsSync(prior.checkout!)).toBe(true);
+  killed.length = 0; alive = 'unknown';
+  expect(autoVerify(join(f.root, f.base), deps)).toMatchObject({ sha: f.sha, started: false, error: 'verify_process_group_unknown' });
+  expect(killed).toEqual([]);
+  expect(verifyRecord(f.sha)).toMatchObject({ status: 'running', pgid: 20 });
+  expect(existsSync(prior.checkout!)).toBe(true);
+  expect(spawned).toBe(0);
+});

@@ -32,7 +32,7 @@ import { artifactsOf, loadLedger, readJson } from '../ledger';
 
 export const ENGINE_PROTOCOL_VERSION = 1;
 export const POST_PROMOTION_VERIFY_SHARD_COUNT = 24;
-export const VERIFY_SHARD_CONCURRENCY = 2;
+export const VERIFY_SHARD_CONCURRENCY = 3;
 export const ENGINE_ACTION_USAGE =
   'promote <sha> [--bootstrap-evidence <path>] | verify <sha> --base <base-sha> | probe [G1|G2] | rollback | status | continuation <run> | hold <on|off|status> | adopt <run> <sha>';
 
@@ -570,7 +570,7 @@ export function executeVerifyShards(worktree: string, base: string, reports: str
   return { exits: Array.isArray(out.exits) && out.exits.length === reports.length ? out.exits : Array<number>(reports.length).fill(coordExit || 1), duration_ms: typeof out.activeMs === 'number' ? out.activeMs : 0, lingering, failed: coordExit !== 0 || coordSignal !== null };
 }
 // prettier-ignore
-export interface VerifyDependencies { prepare?: (worktree: string, sha: string, log: string, timeoutMs: number) => void; execute?: typeof executeVerifyTests; cleanup?: (worktree: string) => void; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; }
+export interface VerifyDependencies { prepare?: (worktree: string, sha: string, log: string, timeoutMs: number) => void; execute?: typeof executeVerifyTests; cleanup?: (worktree: string) => void; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; kill?: (target: number, signal: NodeJS.Signals) => void; }
 
 const defaultGroupAlive = (pgid: number): boolean | 'unknown' => {
   try {
@@ -653,6 +653,101 @@ export function finishVerifyGroup(
   writeVerify(next);
 }
 
+const defaultKill = (target: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(target, signal);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return;
+    throw error;
+  }
+};
+const signalVerifyRecord = (
+  record: EngineVerifyRecord,
+  signal: NodeJS.Signals,
+  inspect: typeof inspectProcess,
+  kill: (target: number, signal: NodeJS.Signals) => void
+): void => {
+  const send = (target: number): void => {
+    try {
+      kill(target, signal);
+    } catch {
+      /* ignore */
+    }
+  };
+  if (record.pgid && record.pgid > 0) {
+    const leader = inspect(record.pgid);
+    if (!(leader.state === 'online' && record.pgid_start && leader.start !== record.pgid_start))
+      send(-record.pgid);
+  }
+  if (record.pid && record.pid > 0) {
+    const parent = inspect(record.pid);
+    if (parent.state === 'online' && (!record.pid_start || parent.start === record.pid_start))
+      send(record.pid);
+  }
+};
+const waitAttemptDead = (
+  record: EngineVerifyRecord,
+  inspect: typeof inspectProcess,
+  groupAlive: ((pgid: number) => boolean | 'unknown') | undefined,
+  ms: number
+): 'live' | 'dead' | 'unknown' => {
+  const end = Date.now() + ms;
+  let state = attemptState(record, inspect, groupAlive);
+  while (state !== 'dead' && Date.now() < end) {
+    Bun.sleepSync(Math.min(50, Math.max(1, end - Date.now())));
+    state = attemptState(record, inspect, groupAlive);
+  }
+  return state;
+};
+const supersedeRunningAncestors = (
+  targetSha: string,
+  dependencies: {
+    inspect?: typeof inspectProcess;
+    groupAlive?: (pgid: number) => boolean | 'unknown';
+    kill?: (target: number, signal: NodeJS.Signals) => void;
+    cleanup?: (worktree: string) => void;
+  }
+): void => {
+  const inspect = dependencies.inspect ?? inspectProcess,
+    kill = dependencies.kill ?? defaultKill,
+    termGraceMs = Number(process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS ?? 2000),
+    killGraceMs = Number(process.env.SA_ENGINE_ACCEPTANCE_KILL_GRACE_MS ?? 5000);
+  for (const record of verifyRecords()) {
+    if (
+      record.status !== 'running' ||
+      record.sha === targetSha ||
+      !isAncestor(record.sha, targetSha)
+    )
+      continue;
+    let state = attemptState(record, inspect, dependencies.groupAlive),
+      usedSignal: NodeJS.Signals | null = null;
+    if (state === 'live') {
+      signalVerifyRecord(record, 'SIGTERM', inspect, kill);
+      usedSignal = 'SIGTERM';
+      state = waitAttemptDead(record, inspect, dependencies.groupAlive, termGraceMs);
+      if (state !== 'dead') {
+        signalVerifyRecord(record, 'SIGKILL', inspect, kill);
+        usedSignal = 'SIGKILL';
+        state = waitAttemptDead(record, inspect, dependencies.groupAlive, killGraceMs);
+      }
+    }
+    if (state !== 'dead') continue;
+    if (record.pgid !== undefined)
+      finishVerifyGroup(record.sha, record.attempt, record.token, usedSignal);
+    const superseded: EngineVerifyRecord = {
+      ...(verifyRecord(record.sha) ?? record),
+      status: 'superseded',
+      error: 'verify_superseded',
+      at: new Date().toISOString(),
+      ...(usedSignal ? { signal: usedSignal } : {}),
+    };
+    delete superseded.pgid;
+    delete superseded.pgid_start;
+    writeVerify(superseded);
+    cleanupVerify(superseded, dependencies.cleanup);
+  }
+};
+
 const beginVerify = (
   sha: string,
   base: string,
@@ -682,6 +777,7 @@ const beginVerify = (
   const held = lock(verifyLockPath());
   if (!held.ok) throw new Error('engine verify: locked');
   try {
+    supersedeRunningAncestors(sha, dependencies);
     const prior = verifyRecord(sha);
     if (prior?.status === 'running') {
       const state = attemptState(prior, inspect, dependencies.groupAlive);
@@ -782,7 +878,7 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
   return result;
 }
 // prettier-ignore
-export interface AutoVerifyDependencies { spawn?: (command: string[], env: Record<string, string | undefined>) => { pid: number; unref(): void }; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; handoff?: (record: EngineVerifyRecord, title: string) => void; }
+export interface AutoVerifyDependencies { spawn?: (command: string[], env: Record<string, string | undefined>) => { pid: number; unref(): void }; inspect?: typeof inspectProcess; groupAlive?: (pgid: number) => boolean | 'unknown'; kill?: (target: number, signal: NodeJS.Signals) => void; handoff?: (record: EngineVerifyRecord, title: string) => void; }
 const verifyFailureTitle = (record: EngineVerifyRecord, currentSha: string): string => {
   let subject = '';
   try {
@@ -812,6 +908,7 @@ export function autoVerify(current: string | undefined, dependencies: AutoVerify
     const held = lock(verifyLockPath());
     if (!held.ok) return { sha: targetSha, started: false };
     try {
+      supersedeRunningAncestors(targetSha, dependencies);
       let records = verifyRecords();
       for (const record of records.filter(r => r.status === 'running')) {
         const state = attemptState(record, inspect, dependencies.groupAlive);
