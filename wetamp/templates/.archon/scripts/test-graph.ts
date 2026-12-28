@@ -119,7 +119,7 @@ function resolveCandidate(root: string, nodes: Map<string, TestGraphNode>, base:
 // prettier-ignore
 function resolveImportSpec(root: string, importer: string, spec: string, nodes: Map<string, TestGraphNode>, archonExports: Map<string, PkgExportMap>): string | null {
   const clean = spec.split(/[?#]/)[0];
-  if (clean.startsWith('./') || clean.startsWith('../')) return resolveCandidate(root, nodes, posix.join(posix.dirname(importer), clean), importer.startsWith('packages/'));
+  if (clean.startsWith('./') || clean.startsWith('../')) return resolveCandidate(root, nodes, posix.join(posix.dirname(importer), clean), false);
   if (!clean.startsWith('@archon/')) return null;
   const parts = clean.split('/'), sub = parts.length > 2 ? `./${parts.slice(2).join('/')}` : '.', exp = archonExports.get(`${parts[0]}/${parts[1]}`);
   if (exp) {
@@ -158,30 +158,42 @@ export function buildTestDependencyGraph(repoRoot: string): TestDependencyGraph 
   const registerFile = (rel: string): void => {
     if (nodes.has(rel)) return;
     const buf = readFileSync(join(root, rel)), ext = extname(rel);
-    nodes.set(rel, { relPath: rel, sha256: sha256(buf), imports: [], importedBy: [] });
+    const imports: string[] = [], importedBy: string[] = [];
+    nodes.set(rel, {
+      relPath: rel, sha256: sha256(buf),
+      get imports() { linkDependencies(); return imports; },
+      get importedBy() { linkDependencies(); return importedBy; },
+    });
     if (CODE_LOADERS[ext] !== undefined || ext === '.sh') queue.push({ rel, text: buf.toString('utf8') });
   };
   for (const rel of [...new Set(files)].sort()) registerFile(rel);
 
-  for (const { rel, text } of queue) {
-    const node = nodes.get(rel);
-    if (!node) continue;
-    const deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
-    const addDep = (t: string) => {
-      if (t === rel) return;
-      if (!nodes.has(t) && t.startsWith('packages/') && isFilePath(join(root, t))) registerFile(t);
-      if (nodes.has(t)) deps.add(t);
-    };
-    if (loader !== undefined) {
-      const code = text.startsWith('#!') ? text.replace(/^#![^\r\n]*(?:\r?\n|$)/, '\n') : text;
-      try { for (const imp of TRANSPILERS[loader].scanImports(code)) { const r = resolveImportSpec(root, rel, imp.path, nodes, archonExports); if (r) addDep(r); } }
-      catch { /* 跳过负面语法契约用例 */ }
+  // 文件内容在建图时冻结，只有查询依赖边时才解析导入。
+  let linked = false;
+  function linkDependencies(): void {
+    if (linked) return;
+    linked = true;
+    for (const { rel, text } of queue) {
+      const node = nodes.get(rel);
+      if (!node) continue;
+      const deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
+      const addDep = (t: string) => {
+        if (t === rel) return;
+        if (!nodes.has(t) && t.startsWith('packages/') && isFilePath(join(root, t))) registerFile(t);
+        if (nodes.has(t)) deps.add(t);
+      };
+      if (loader !== undefined) {
+        const code = text.startsWith('#!') ? text.replace(/^#![^\r\n]*(?:\r?\n|$)/, '\n') : text;
+        try { for (const imp of TRANSPILERS[loader].scanImports(code)) { const r = resolveImportSpec(root, rel, imp.path, nodes, archonExports); if (r) addDep(r); } }
+        catch { /* 跳过负面语法契约用例 */ }
+      }
+      scanLiteralDeps(rel, text, nodes, addDep);
+      node.imports.push(...[...deps].sort());
+      for (const dep of node.imports) nodes.get(dep)?.importedBy.push(rel);
     }
-    if (!rel.startsWith('packages/')) scanLiteralDeps(rel, text, nodes, addDep);
-    node.imports = [...deps].sort();
-    for (const dep of node.imports) nodes.get(dep)?.importedBy.push(rel);
+    for (const n of nodes.values()) n.importedBy.sort();
+    queue.length = 0;
   }
-  for (const n of nodes.values()) n.importedBy.sort();
 
   const allSorted = [...nodes.keys()].sort(), testFiles = allSorted.filter(f => TEST_FILE_RE.test(f)), testFileSet = new Set(testFiles);
   const lockSha = sha256(allSorted.filter(f => GLOBAL_CONFIG_RE.test(f)).flatMap(f => { const n = nodes.get(f); return n ? [`${f}\0${n.sha256}`] : []; }).join('\n'));
