@@ -1,10 +1,16 @@
 import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { tmp } from './helpers';
 
 const root = resolve(import.meta.dir, '../..'),
-  script = join(root, 'wetamp/scripts/check-serving-rules.ts');
+  script = join(root, 'wetamp/scripts/check-serving-rules.ts'),
+  ajvDir = realpathSync(
+    dirname(
+      createRequire(join(root, 'packages/workflows/package.json')).resolve('ajv/package.json')
+    )
+  );
 const run = (repo: string, engine: string, home = tmp()) =>
   Bun.spawnSync([process.execPath, script], {
     cwd: repo,
@@ -18,11 +24,8 @@ const fixture = (supported: boolean) => {
     engine = join(base, 'engine');
   mkdirSync(join(repo, '.superagent'), { recursive: true });
   mkdirSync(join(engine, 'wetamp/schemas'), { recursive: true });
-  mkdirSync(join(engine, 'wetamp/node_modules'), { recursive: true });
-  symlinkSync(
-    realpathSync(join(root, 'wetamp/node_modules/ajv')),
-    join(engine, 'wetamp/node_modules/ajv')
-  );
+  mkdirSync(join(engine, 'packages/workflows/node_modules'), { recursive: true });
+  symlinkSync(ajvDir, join(engine, 'packages/workflows/node_modules/ajv'));
   writeFileSync(join(engine, 'wetamp/schemas/plan.schema.json'), '{}');
   writeFileSync(
     join(engine, 'wetamp/schemas/rules.schema.json'),
