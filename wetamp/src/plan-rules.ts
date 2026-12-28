@@ -1,15 +1,31 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { WETAMP } from './config';
 import { type Check, type Plan } from './plan';
 import { covered } from './plan-precheck';
+import {
+  buildTestDependencyGraph,
+  parseCacheableCheckCommand,
+  type TestDependencyGraph,
+} from './test-graph';
 interface ProjectRules {
   frozen?: string[];
   required_checks?: { when: string[]; check: Check }[];
   required_scope?: { when: string[]; include: string[] }[];
   limits?: { max_size?: 'S' | 'M' | 'L' };
+}
+interface TiaEntry {
+  pkg: string;
+  tests: string[];
+  cmd: string;
+  total_affected: number;
+  capped: boolean;
+}
+interface RulesSnapshot {
+  raw?: string;
+  tia?: TiaEntry[];
 }
 interface Validator {
   (data: unknown): boolean;
@@ -19,7 +35,11 @@ type AjvCtor = new (opts: Record<string, unknown>) => {
   addSchema(schema: unknown, key: string): void;
   compile(schema: unknown): Validator;
 };
-const snapshots = new WeakMap<Plan, string>();
+const snapshots = new WeakMap<Plan, RulesSnapshot>();
+const MAX_TIA_TESTS = 16,
+  SCENARIO_TEST_RE = /^(?:wetamp\/)?tests\/scenarios\//,
+  TEST_CMD_PATH_RE =
+    /(?:^|\s|['"])((?:wetamp\/)?(?:tests|scripts)\/[^\s'"]+\.test\.ts)(?=$|\s|['"])/g;
 let validate: Validator | undefined;
 const sizeRank = { S: 0, M: 1, L: 2 } as const;
 const schema = (name: string): unknown =>
@@ -53,65 +73,171 @@ function loadRules(repo: string): { rules: ProjectRules; raw: string } | undefin
   }
   return { rules: data as ProjectRules, raw };
 }
+function coveredTestsInAccept(
+  accept: Check[],
+  repo: string,
+  graph: TestDependencyGraph
+): Set<string> {
+  const seen = new Set<string>();
+  for (const check of accept) {
+    const parsed = parseCacheableCheckCommand(check.cmd, repo);
+    if (parsed?.kind === 'bun-test' && parsed.extraArgs.length === 0) {
+      for (const rel of parsed.testRelPaths) seen.add(rel);
+    } else if (
+      /\bbun\s+test\b/.test(check.cmd) &&
+      !/(?:^|\s)(?:-t|--test-name-pattern)(?:\s|=)/.test(check.cmd)
+    ) {
+      for (const m of check.cmd.matchAll(TEST_CMD_PATH_RE)) seen.add(graph.normalizeRelPath(m[1]));
+    }
+  }
+  return seen;
+}
+function selectTiaTests(
+  write: string[],
+  accept: Check[],
+  repo: string,
+  graph: TestDependencyGraph
+) {
+  const changed = new Set<string>(),
+    globs: string[] = [];
+  for (const entry of write) {
+    const norm = graph.normalizeRelPath(entry);
+    if (norm) changed.add(norm);
+    if (!norm || !graph.nodes.has(norm)) globs.push(entry);
+  }
+  if (globs.length) for (const p of graph.nodes.keys()) if (covered(p, globs)) changed.add(p);
+  const changedList = [...changed];
+  const affected = graph
+    .affectedTests(changedList, { excludeHeavyMutations: true })
+    .filter(t => !SCENARIO_TEST_RE.test(t));
+  if (!affected.length) return { tests: [] as string[], totalAffected: 0, capped: false };
+  const capped = affected.length > MAX_TIA_TESTS;
+  let top = affected;
+  if (capped) {
+    const stems = new Set<string>(),
+      direct = new Set<string>();
+    for (const p of changedList) {
+      for (const parent of graph.nodes.get(p)?.importedBy ?? []) direct.add(parent);
+      if (p.endsWith('.test.ts')) continue;
+      const base = basename(p, extname(p)),
+        stem = base === 'index' ? basename(dirname(p)) : base;
+      if (stem && stem !== '.' && stem !== 'src' && stem !== 'wetamp') stems.add(stem);
+    }
+    const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
+    for (const t of affected) {
+      const ts = basename(t).replace(/\.test\.ts$/, '');
+      const isStem = [...stems].some(
+        s => ts === s || ts.startsWith(`${s}-`) || ts.startsWith(`${s}.`)
+      );
+      buckets[covered(t, write) ? 0 : isStem ? 1 : direct.has(t) ? 2 : 3].push(t);
+    }
+    top = buckets.flat().slice(0, MAX_TIA_TESTS).sort();
+  }
+  const already = coveredTestsInAccept(accept, repo, graph);
+  return { tests: top.filter(t => !already.has(t)), totalAffected: affected.length, capped };
+}
 export function applyPlanRules(plan: Plan, override?: string) {
   const loaded = loadRules(plan.repo);
-  if (!loaded) return { plan, warnings: [], rejected: false, added: 0 };
-  const listed = Bun.spawnSync(
-    ['git', '-C', plan.repo, 'ls-tree', '-r', '--name-only', plan.base_ref],
-    {
-      timeout: 10_000,
-    }
-  );
-  if (listed.exitCode !== 0)
-    throw new Error(
-      `project rules: git ls-tree ${plan.base_ref}: ${listed.stderr.toString().trim()}`
+  const tiaEnabled = !override?.trim() && existsSync(join(plan.repo, 'wetamp/tests'));
+  if (!loaded && !tiaEnabled) return { plan, warnings: [], rejected: false, added: 0 };
+  let tracked: string[] = [];
+  if (loaded) {
+    const listed = Bun.spawnSync(
+      ['git', '-C', plan.repo, 'ls-tree', '-r', '--name-only', plan.base_ref],
+      { timeout: 10_000 }
     );
-  const tracked = listed.stdout.toString().split(/\r?\n/).filter(Boolean);
+    if (listed.exitCode !== 0)
+      throw new Error(
+        `project rules: git ls-tree ${plan.base_ref}: ${listed.stderr.toString().trim()}`
+      );
+    tracked = listed.stdout.toString().split(/\r?\n/).filter(Boolean);
+  }
   const intersects = (write: string[], patterns: string[]): boolean =>
     write.some(path => covered(path, patterns)) ||
     tracked.some(path => covered(path, write) && covered(path, patterns));
-  const warnings: string[] = [];
-  let added = 0;
+  const warnings: string[] = [],
+    tiaEntries: TiaEntry[] = [];
+  let added = 0,
+    graph: TestDependencyGraph | undefined;
   const packages = plan.packages.map(pkg => {
-    const frozen = loaded.rules.frozen ?? [];
-    if (intersects(pkg.scope.write, frozen))
-      warnings.push(`[${pkg.id}] scope.write intersects frozen path`);
-    const maximum = loaded.rules.limits?.max_size;
-    if (maximum && sizeRank[pkg.size] > sizeRank[maximum])
-      warnings.push(`[${pkg.id}] size ${pkg.size} exceeds limits.max_size ${maximum}`);
-    for (const required of loaded.rules.required_scope ?? []) {
-      if (!intersects(pkg.scope.write, required.when)) continue;
-      const missing = required.include.filter(path => !covered(path, pkg.scope.write));
-      if (missing.length)
-        throw new Error(
-          `project rules required_scope: [${pkg.id}] scope.write missing ${missing.join(', ')}`
-        );
-    }
     const accept = [...pkg.accept];
-    for (const required of loaded.rules.required_checks ?? [])
-      if (
-        intersects(pkg.scope.write, required.when) &&
-        !accept.some(check => check.cmd === required.check.cmd)
-      ) {
-        accept.push(required.check);
-        added++;
+    if (loaded) {
+      const frozen = loaded.rules.frozen ?? [];
+      if (intersects(pkg.scope.write, frozen))
+        warnings.push(`[${pkg.id}] scope.write intersects frozen path`);
+      const maximum = loaded.rules.limits?.max_size;
+      if (maximum && sizeRank[pkg.size] > sizeRank[maximum])
+        warnings.push(`[${pkg.id}] size ${pkg.size} exceeds limits.max_size ${maximum}`);
+      for (const required of loaded.rules.required_scope ?? []) {
+        if (!intersects(pkg.scope.write, required.when)) continue;
+        const missing = required.include.filter(path => !covered(path, pkg.scope.write));
+        if (missing.length)
+          throw new Error(
+            `project rules required_scope: [${pkg.id}] scope.write missing ${missing.join(', ')}`
+          );
       }
+      for (const required of loaded.rules.required_checks ?? [])
+        if (
+          intersects(pkg.scope.write, required.when) &&
+          !accept.some(check => check.cmd === required.check.cmd)
+        ) {
+          accept.push(required.check);
+          added++;
+        }
+    }
+    if (tiaEnabled) {
+      const tia = selectTiaTests(
+        pkg.scope.write,
+        accept,
+        plan.repo,
+        (graph ??= buildTestDependencyGraph(plan.repo))
+      );
+      if (tia.tests.length) {
+        const relTests = tia.tests.map(t => t.replace(/^wetamp\//, ''));
+        const cmd = `cd wetamp && bun test --timeout 300000 ${relTests.join(' ')}`;
+        if (!accept.some(check => check.cmd === cmd)) {
+          accept.push({ cmd, timeout_s: 1200 });
+          added++;
+          tiaEntries.push({
+            pkg: pkg.id,
+            tests: relTests,
+            cmd,
+            total_affected: tia.totalAffected,
+            capped: tia.capped,
+          });
+        }
+      }
+    }
     return accept.length === pkg.accept.length ? pkg : { ...pkg, accept };
   });
   const applied = packages.every((pkg, index) => pkg === plan.packages[index])
     ? plan
     : { ...plan, packages };
-  snapshots.set(applied, loaded.raw);
+  const tia = tiaEntries.length ? tiaEntries : snapshots.get(plan)?.tia;
+  if (loaded || tia?.length)
+    snapshots.set(applied, { raw: loaded?.raw, tia: tia?.length ? tia : undefined });
   return { plan: applied, warnings, rejected: warnings.length > 0 && !override?.trim(), added };
 }
 export function freezePlanRules(plan: Plan, dir: string, frozenRoot = dir): void {
-  const raw = snapshots.get(plan),
+  const entry = snapshots.get(plan),
     source = join(frozenRoot, 'project-rules.json');
-  const snapshot: unknown = raw
-    ? { sha256: createHash('sha256').update(raw).digest('hex'), rules: JSON.parse(raw) as unknown }
-    : existsSync(source)
-      ? (JSON.parse(readFileSync(source, 'utf8')) as unknown)
-      : undefined;
+  const base: Record<string, unknown> | undefined = entry
+    ? {
+        ...(entry.raw
+          ? {
+              sha256: createHash('sha256').update(entry.raw).digest('hex'),
+              rules: JSON.parse(entry.raw) as unknown,
+            }
+          : {}),
+        ...(entry.tia?.length ? { tia: entry.tia } : {}),
+      }
+    : undefined;
+  const snapshot: unknown =
+    base && Object.keys(base).length
+      ? base
+      : existsSync(source)
+        ? (JSON.parse(readFileSync(source, 'utf8')) as unknown)
+        : undefined;
   if (snapshot)
     writeFileSync(join(dir, 'project-rules.json'), JSON.stringify(snapshot, null, 2) + '\n');
 }
