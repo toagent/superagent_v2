@@ -1148,7 +1148,17 @@ export function buildWorkflow(
               retry: { on_error: 'transient' },
               model: '@sa-coder',
               ...execution(`repair-${p.id}`),
-              ...hotResume(p),
+              ...(tiers.routing.coder.escalate_on_repair === true &&
+              executionRoute(
+                tiers,
+                plan.console ?? 'claude',
+                plan.mode,
+                executions[`repair-${p.id}`],
+                [],
+                state
+              ).candidates.length > 1
+                ? { context: 'fresh' }
+                : hotResume(p)),
               with: {
                 pkg: p.id,
                 brief: brief(p),

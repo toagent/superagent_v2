@@ -10,11 +10,11 @@
     },
     "coder_budget_usd": { "claude": 20 },
     "effort": {
-      "G0": "medium",
+      "G0": "low",
       "coder": {
         "first": "medium",
         "repair": "high",
-        "by_size": { "S": "low", "M": "medium", "L": "high" },
+        "by_size": { "S": "medium", "M": "medium", "L": "high" },
         "thorough": "high"
       },
       "reviewer": {

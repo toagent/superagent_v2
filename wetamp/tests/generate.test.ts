@@ -88,7 +88,7 @@ test('single-package repair and review fixes use named session sources', () => {
   const milestone = milestones(fixture).find(m => m.packages.length === 1)!;
   const pkg = milestone.packages[0].id;
   expect(nodes.find(n => n.id === `repair-${pkg}`)).toMatchObject({
-    context: { resume: `code-${pkg}` },
+    context: 'fresh',
   });
   expect(nodes.find(n => n.id === `fix-${milestone.id}`)).toMatchObject({
     context: { resume: `code-${pkg}` },

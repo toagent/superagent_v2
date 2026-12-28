@@ -144,7 +144,7 @@ test('single:gemini pins a separate agy alias and lets single-package repair res
     });
     expect(generatedNodes.find(node => node.id === 'repair-core')).toMatchObject({
       model: '@sa-agy-coder',
-      context: { resume: 'code-core' },
+      context: 'fresh',
       output_format: native.find(node => node.id === 'repair-core')?.output_format,
     });
     expect(() => validatePlan({ ...plan, gemini_review: true }, [dir])).toThrow('gemini_review');
