@@ -107,6 +107,22 @@ test('required scope rejects missing companion files even with an override', () 
   expect(applyPlanRules(unrelated).rejected).toBe(false);
 });
 
+test('root package infers tests only with project rules', () => {
+  const s = setup();
+  writeFileSync(join(s.repo, 'package.json'), '{}');
+  mkdirSync(join(s.repo, 'src'));
+  mkdirSync(join(s.repo, 'tests'));
+  writeFileSync(join(s.repo, 'src/core.ts'), 'export const x = 1');
+  writeFileSync(join(s.repo, 'tests/core.test.ts'), "import { x } from '../src/core'");
+  const plan = s.plan();
+  plan.packages[0].scope.write = ['src/core.ts'];
+  expect(applyPlanRules(plan).added).toBe(0);
+  s.rules({});
+  expect(applyPlanRules(plan).plan.packages[0].accept.at(-1)?.cmd).toBe(
+    'bun test --timeout 300000 tests/core.test.ts'
+  );
+});
+
 test('graph TIA appends affected wetamp tests, excludes scenarios, freezes snapshot, and skips docs', () => {
   const s = setup(),
     repo = join(import.meta.dir, '../..'),
@@ -148,6 +164,7 @@ test('graph TIA deduplicates accept, caps high fan-out by priority, excludes sce
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, body);
   };
+  w('wetamp/package.json', '{}');
   w('wetamp/src/core.ts', 'export const x = 1;\n');
   w('wetamp/src/mid.ts', "export { x } from './core';\n");
   w('wetamp/tests/core.test.ts', "import { x } from '../src/core'; void x;\n");

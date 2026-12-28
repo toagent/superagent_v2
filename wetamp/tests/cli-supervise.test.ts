@@ -1,3 +1,4 @@
+import * as relayQuotaModule from '../src/relay-quota';
 import type { RunView } from '../src/archon';
 
 import { describe, expect, spyOn, test } from 'bun:test';
@@ -1576,6 +1577,24 @@ describe('run auto-shard parallel', () => {
     });
     return { s, plan };
   };
+
+  test('shares preflight and quota across a sharded run', () => {
+    const { plan } = setupSharded();
+    const quota = spyOn(relayQuotaModule, 'relayQuota').mockReturnValue({ quota: 'batch' });
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = captured(() => main(['run', plan]));
+      expect(res.code, res.out).toBe(0);
+      expect(JSON.parse(res.out)).toMatchObject({ sharded: true, quota: 'batch' });
+      expect(quota).toHaveBeenCalledTimes(1);
+      expect(
+        warn.mock.calls.filter(args => String(args[0]).includes('superagent.disk_observed'))
+      ).toHaveLength(1);
+    } finally {
+      quota.mockRestore();
+      warn.mockRestore();
+    }
+  });
 
   test('shards independent non-overlapping packages into separate worktrees and honors bypass', () => {
     const { s, plan } = setupSharded();

@@ -1190,8 +1190,8 @@ export function quickPlan(a: Args): string {
   return path;
 }
 
-function preflight(): void {
-  if (installMode() === 'worker')
+function preflight(mode: ReturnType<typeof installMode>): void {
+  if (mode === 'worker')
     throw new Error('preflight: mode=worker; run requires the controller install');
   const { sa } = home();
   const fs = statfsSync(sa);
@@ -1316,8 +1316,14 @@ function startRun(planPath: string, a: Args): number {
     return path;
   });
   const receipts: Record<string, unknown>[] = [];
-  for (const shardPath of shardPaths) {
-    const res = startSingleRun(shardPath, a, allow_overlap);
+  for (const [index, shardPath] of shardPaths.entries()) {
+    const res = startSingleRun(
+      shardPath,
+      a,
+      allow_overlap,
+      index === 0,
+      index === shardPaths.length - 1
+    );
     if (res.exit !== 0) {
       const launched_run_ids = receipts
         .map(r => r.run_id)
@@ -1329,6 +1335,7 @@ function startRun(planPath: string, a: Args): number {
   }
   print({
     ...receipts[0],
+    quota: receipts.at(-1)?.quota,
     sharded: true,
     shard_count: receipts.length,
     run_ids: receipts.map(r => r.run_id),
@@ -1341,7 +1348,13 @@ function startRun(planPath: string, a: Args): number {
   return 0;
 }
 
-function startSingleRun(planPath: string, a: Args, allow_overlap?: string): RunResult {
+function startSingleRun(
+  planPath: string,
+  a: Args,
+  allow_overlap?: string,
+  first = true,
+  last = true
+): RunResult {
   const run = newRunId();
   let phase: 'preflight' | 'admission' | 'engine' = 'preflight';
   let release: (() => void) | undefined;
@@ -1350,8 +1363,10 @@ function startSingleRun(planPath: string, a: Args, allow_overlap?: string): RunR
   let plan_lint: ReturnType<typeof lintPlan> | undefined;
   let adopt_candidates: AdoptCandidate[] = [];
   try {
-    mode = installMode();
-    preflight();
+    if (first) {
+      mode = installMode();
+      preflight(mode);
+    } else mode = 'controller';
     const rulesChecked = checkedPlan(planPath, a.flags['lint-override']),
       plan = rulesChecked.plan,
       adoptId = a.flags.adopt?.trim();
@@ -1712,9 +1727,9 @@ function startSingleRun(planPath: string, a: Args, allow_overlap?: string): RunR
           const matches = recent.filter(r => r.reason === reason).sort((x, y) => y.at.localeCompare(x.at));
           return matches.length >= 2 ? [{ reason, count: matches.length, last_run: matches[0].run, action: matches[0].action }] : [];
         });
-        const quota = relayQuota(gen.dir, 'start');
+        const quota: ReturnType<typeof relayQuota> = last ? relayQuota(gen.dir, 'start') : {};
         const notice = routeNotice(routing, false);
-        if (notice) quota.quota = [quota.quota, notice].filter(Boolean).join(' · ');
+        if (last && notice) quota.quota = [quota.quota, notice].filter(Boolean).join(' · ');
         const output = {
           run_id: run,
           archon_run_id: l.archon_run_id,
