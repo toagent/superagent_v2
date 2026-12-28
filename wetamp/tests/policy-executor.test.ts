@@ -1025,6 +1025,7 @@ test('runtime scales coding effort and injects env for all three providers', asy
     review: false,
   };
   s.tiers.routing.coder.models.push('gemini-4-neon-high');
+  s.tiers.policy.effort.coder = loadTiers().policy.effort.coder;
   writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
   const mk = (id: string, milestone: string, o: Partial<typeof b> = {}) => ({
     ...b,
@@ -1061,13 +1062,11 @@ test('runtime scales coding effort and injects env for all three providers', asy
     ['claude', 'single:claude', 'medium', '-'],
     ['agy', 'single:gemini', '-', 'general'],
   ] as const) {
-    expect(await probe(p, 'code-s', mode)).toBe(
-      `S/0/medium/${hi === '-' ? '-' : 'medium'}/${role}`
-    );
+    expect(await probe(p, 'code-s', mode)).toBe(`S/0/low/${hi === '-' ? '-' : 'low'}/${role}`);
     expect(await probe(p, 'code-w', mode)).toBe(`S/1/high/${hi}/${role}`);
   }
   for (const [n, w] of [
-    ['repair-s', 'S/0/medium/medium/-'],
+    ['repair-s', 'S/0/high/high/-'],
     ['code-m', 'M/0/medium/medium/-'],
     ['repair-m', 'M/0/high/high/-'],
     ['code-l', 'L/0/high/high/-'],
@@ -1479,4 +1478,78 @@ test('tiers reviewer R1 is medium and sa-review aligns readonly/blocker contract
   expect(doc).toContain('严禁在评审会话中复跑测试或构建');
   expect(doc).toContain('第 1 轮存在 open 的 blocker → `FAIL`');
   expect(doc).not.toContain('G2 时存在 open 的 high');
+});
+
+test('repair and fix cascade past priorCoderModels, keep tail fallback, and respect escalate_on_repair and offline', async () => {
+  const runRepair = async (
+    escalate: boolean,
+    models: string[],
+    opts: { weighted?: boolean; offline?: string[]; failFirst?: boolean; nodeId?: string } = {}
+  ) => {
+    const s = runtimeFixture();
+    s.tiers.routing.coder = {
+      models,
+      escalate_on_repair: escalate,
+      ...(opts.weighted ? { share: { codex: 100 } } : {}),
+    };
+    if (opts.weighted) s.tiers.routing.coder_auto_fallback = true;
+    const table = executionTable(s.plan, s.tiers);
+    if (opts.weighted)
+      table['repair-core'].coder = { seed: 's1', provider: 'codex', model: models[0] };
+    writeFileSync(join(s.root, 'execution.json'), JSON.stringify(table));
+    writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
+    if (opts.offline)
+      writeFileSync(join(s.root, 'model-routing.json'), JSON.stringify({ offline: opts.offline }));
+    if (opts.nodeId?.startsWith('fix-'))
+      writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), '{"risk":"G1"}');
+    writePolicyAttempts(s.artifacts, [
+      { id: 'prev', node: 'code-core', provider: 'codex', model: models[0], status: 'completed' },
+    ]);
+    const calls: string[] = [];
+    const make = () =>
+      fake(({ model }) => {
+        calls.push(model!);
+        return opts.failFirst && calls.length === 1
+          ? { type: 'result', isError: true, failure: { class: 'overloaded', evidence: 'busy' } }
+          : success;
+      }).sendQuery;
+    const wrapped = wrapPolicyProvider(
+      fake(({ model }) => {
+        calls.push(model!);
+        return opts.failFirst && calls.length === 1
+          ? { type: 'result', isError: true, failure: { class: 'overloaded', evidence: 'busy' } }
+          : success;
+      }),
+      'codex',
+      () => make()
+    );
+    await inRuntime(s.root, () =>
+      collect(
+        wrapped.sendQuery('p', s.root, undefined, {
+          model: models[0],
+          env: { SA_POLICY_PATH: s.policyPath },
+          nodeConfig: { nodeId: opts.nodeId ?? 'repair-core' },
+        })
+      )
+    );
+    return calls;
+  };
+  expect(await runRepair(true, [pool[0].model, pool[1].model])).toEqual([pool[1].model]);
+  expect(await runRepair(true, [pool[0].model, pool[1].model], { failFirst: true })).toEqual([
+    pool[1].model,
+    pool[0].model,
+  ]);
+  expect(await runRepair(true, [pool[0].model, pool[2].model], { weighted: true })).toEqual([
+    pool[2].model,
+  ]);
+  expect(
+    await runRepair(true, [pool[0].model, pool[2].model], { weighted: true, offline: ['claude'] })
+  ).toEqual([pool[0].model]);
+  expect(await runRepair(true, [pool[0].model, pool[1].model], { nodeId: 'fix-m1-r2' })).toEqual([
+    pool[1].model,
+  ]);
+  expect(await runRepair(false, [pool[0].model, pool[1].model])).toEqual([pool[0].model]);
+  expect(await runRepair(false, [pool[0].model, pool[1].model], { nodeId: 'fix-m1-r2' })).toEqual([
+    pool[0].model,
+  ]);
 });

@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
+import { isEffortRung } from '@archon/provider-contract';
 import type { Pkg } from './plan';
 import { QUERY_TIMEOUT_MS } from './archon';
 import {
@@ -192,6 +193,17 @@ export function providerOf(model: string): Alias['provider'] {
   throw new Error(`unknown vendor for model ${model}`);
 }
 
+export interface CoderSizeRule {
+  models?: string[];
+  share?: CoderShare;
+}
+export interface CoderEffortPolicy {
+  first: string;
+  repair: string;
+  by_size?: Partial<Record<Pkg['size'], string>>;
+  thorough?: string;
+}
+
 export interface Tiers {
   tiers: Record<string, { pools: Record<string, string[]> }>;
   routing: {
@@ -202,6 +214,8 @@ export interface Tiers {
       models: string[];
       share?: CoderShare;
       by_kind?: Partial<Record<NonNullable<Pkg['kind']>, { share: CoderShare }>>;
+      by_size?: Partial<Record<Pkg['size'], CoderSizeRule>>;
+      escalate_on_repair?: boolean;
     };
     /** 启用全局加权。仅配置 by_kind 时按对应包启用。 */
     coder_auto_fallback?: true;
@@ -232,7 +246,7 @@ export interface Tiers {
     /** 按角色、风险与轮次的推理深度；generate 写到每个 AI 节点的 effort:，覆盖别名的 high（F-17）。 */
     effort: {
       G0: string;
-      coder: { first: string; repair: string };
+      coder: CoderEffortPolicy;
       reviewer: Record<string, string>;
       G2_reviewer: Record<string, string>;
     };
@@ -327,7 +341,31 @@ export function validateTiers(t: Tiers): Tiers {
     modelList(models, `commander.by_console.${c}`, actual => actual === provider);
     modelList(reviewers, `reviewer.by_console.${c}`, actual => c !== 'gemini' || actual !== 'agy');
   }
+  const coderEffort = obj(obj(t.policy.effort).coder);
+  if (!isEffortRung(coderEffort.first) || !isEffortRung(coderEffort.repair)) throw new Error('tiers.policy.effort.coder: expected valid first and repair effort');
+  if (coderEffort.thorough !== undefined && !isEffortRung(coderEffort.thorough)) throw new Error('tiers.policy.effort.coder.thorough: expected valid effort');
+  if (coderEffort.by_size !== undefined) {
+    if (!coderEffort.by_size || typeof coderEffort.by_size !== 'object' || Array.isArray(coderEffort.by_size)) throw new Error('tiers.policy.effort.coder.by_size: expected size-to-effort map');
+    for (const [size, rung] of Object.entries(coderEffort.by_size as Record<string, unknown>))
+      if (!['S', 'M', 'L'].includes(size) || !isEffortRung(rung)) throw new Error(`tiers.policy.effort.coder.by_size.${size}: expected valid effort`);
+  }
   modelList(t.routing.coder.models, 'coder.models');
+  if (t.routing.coder.escalate_on_repair !== undefined && typeof t.routing.coder.escalate_on_repair !== 'boolean') throw new Error('tiers.routing.coder.escalate_on_repair: expected a boolean');
+  if (t.routing.coder.by_size !== undefined) {
+    const bySize: unknown = t.routing.coder.by_size;
+    if (!bySize || typeof bySize !== 'object' || Array.isArray(bySize) || !Object.keys(bySize).length) throw new Error('tiers.routing.coder.by_size: expected a nonempty S/M/L map');
+    for (const [size, raw] of Object.entries(bySize)) {
+      if (!['S', 'M', 'L'].includes(size) || !raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`tiers.routing.coder.by_size.${size}: expected a size routing object`);
+      const entry = raw as { models?: unknown; share?: unknown };
+      if (entry.models === undefined && entry.share === undefined) throw new Error(`tiers.routing.coder.by_size.${size}: expected models or share`);
+      if (entry.models !== undefined) modelList(entry.models, `coder.by_size.${size}.models`);
+      if (entry.share !== undefined) {
+        const entries = entry.share && typeof entry.share === 'object' && !Array.isArray(entry.share) ? Object.entries(entry.share as Record<string, unknown>) : [];
+        if (!entries.length || entries.some(([v, n]) => !CONSOLES.includes(v as Console) || typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 100) || Math.abs(entries.reduce((s, [, n]) => s + (n as number), 0) - 100) > 0.01 + 1e-12)
+          throw new Error(`tiers.routing.coder.by_size.${size}.share: expected valid vendor shares totaling 100`);
+      }
+    }
+  }
   for (const [risk, models] of Object.entries(t.routing.reviewer.by_risk ?? {}))
     modelList(models, `reviewer.by_risk.${risk}`);
   if (t.routing.gemini !== undefined)
@@ -393,16 +431,34 @@ export const routeNotice = (s: RouteState, includeUnknownBudget = true): string 
   [includeUnknownBudget || s.budget.degraded ? s.budget.notice : '', claudeHealthNotice(s.claude)]
     .filter(Boolean)
     .join(' · ');
+function effectiveCoderRule(tiers: Tiers, kind?: Pkg['kind'], size?: Pkg['size']) {
+  const { models, share: global, by_kind, by_size } = tiers.routing.coder;
+  const kindRule = kind ? by_kind?.[kind] : undefined;
+  if (kind && kindRule)
+    return {
+      models,
+      configured: kindRule.share,
+      share_source: `kind:${kind}`,
+      hasSizeModels: false,
+    };
+  const sizeRule = size ? by_size?.[size] : undefined;
+  return {
+    models: sizeRule?.models ?? models,
+    configured: sizeRule?.share ?? global,
+    share_source: size && sizeRule?.share ? `size:${size}` : 'global',
+    hasSizeModels: Boolean(sizeRule?.models),
+  };
+}
+
 export function coderDistribution(
   tiers: Tiers,
   state: RouteState,
   executable = state.executable ??
     (vendor => Boolean(Bun.which(vendor === 'gemini' ? 'agy' : vendor))),
-  kind?: Pkg['kind']
+  kind?: Pkg['kind'],
+  size?: Pkg['size']
 ) {
-  const { models, share: global, by_kind } = tiers.routing.coder;
-  const kindShare = kind && by_kind?.[kind]?.share;
-  const configured = kindShare ?? global;
+  const { models, configured, share_source } = effectiveCoderRule(tiers, kind, size);
   const vendors = new Set(models.map(model => vendorOf(providerOf(model))));
   const share = Object.fromEntries(
     CONSOLES.map(vendor => [
@@ -436,13 +492,22 @@ export function coderDistribution(
     effective,
     unavailable,
     source: configured ? 'user' : 'equal',
-    share_source: kindShare ? `kind:${kind}` : 'global',
+    share_source,
   };
 }
 
-export const usesCoderWeights = (tiers: Tiers, kind?: Pkg['kind'], mode = 'auto'): boolean =>
+export const usesCoderWeights = (
+  tiers: Tiers,
+  kind?: Pkg['kind'],
+  mode = 'auto',
+  size?: Pkg['size']
+): boolean =>
   mode === 'auto' &&
-  Boolean(tiers.routing.coder_auto_fallback ?? (kind && tiers.routing.coder.by_kind?.[kind]));
+  Boolean(
+    tiers.routing.coder_auto_fallback ??
+    (kind && tiers.routing.coder.by_kind?.[kind]) ??
+    (size && tiers.routing.coder.by_size?.[size]?.share)
+  );
 
 const HEALTHY_ROUTE: RouteState = {
   budget: { degraded: false, notice: '' },
@@ -462,7 +527,8 @@ export function resolveRoute(
   allowEmpty = false,
   seed?: string,
   preferred?: Alias['provider'],
-  kind?: Pkg['kind']
+  kind?: Pkg['kind'],
+  size?: Pkg['size']
 ): Route {
   if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
@@ -472,8 +538,9 @@ export function resolveRoute(
   const claudeDegraded = (mode === 'auto' && state.budget.degraded) ||
     (['auto', 'strict'].includes(mode) && (state.claude.state !== 'up' || offline.includes('claude')));
   // Codex 下线时内置默认池也按池内顺序跨厂商，与用户手改 coder 的语义一致。
-  const weighted = coding && usesCoderWeights(t, kind, mode);
-  const orderedCoderFallback = weighted || (coding && mode === 'auto' && offline.includes('codex'));
+  const coderRule = coding ? effectiveCoderRule(t, kind, size) : undefined;
+  const weighted = coding && usesCoderWeights(t, kind, mode, size);
+  const orderedCoderFallback = weighted || (coding && mode === 'auto' && (offline.includes('codex') || Boolean(coderRule?.hasSizeModels)));
   if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
   if (mode === 'single:chatgpt') console = 'codex';
@@ -485,7 +552,7 @@ export function resolveRoute(
   const models =
     role === 'command' ? t.routing.commander.by_console[console] : role === 'review'
       ? ((console === 'gemini' ? undefined : t.routing.reviewer.by_risk?.[risk]) ?? t.routing.reviewer.by_console[console])
-      : (neonCoder ? t.routing.gemini?.code : undefined) ?? t.routing.coder.models;
+      : (neonCoder ? t.routing.gemini?.code : undefined) ?? coderRule?.models ?? t.routing.coder.models;
   const effort = effortFor(t, role === 'command' ? 'code' : role, risk, round);
   const candidates = [...new Set(models)]
     .map(model => ({ model, provider: providerOf(model), effort }))
@@ -495,7 +562,7 @@ export function resolveRoute(
     )
     .filter(a => !offline.includes(vendorOf(a.provider)));
   if (weighted && seed !== undefined) {
-    const distribution = coderDistribution(t, state, undefined, kind);
+    const distribution = coderDistribution(t, state, undefined, kind, size);
     const { effective, unavailable } = distribution;
     const eligible = CONSOLES.filter(v => effective[v] > 0);
     const boundVendor = preferred && vendorOf(preferred);

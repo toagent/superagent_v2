@@ -11,7 +11,12 @@
     "coder_budget_usd": { "claude": 20 },
     "effort": {
       "G0": "medium",
-      "coder": { "first": "medium", "repair": "medium" },
+      "coder": {
+        "first": "medium",
+        "repair": "high",
+        "by_size": { "S": "low", "M": "medium", "L": "high" },
+        "thorough": "high"
+      },
       "reviewer": {
         "R1": "medium",
         "R2": "medium",
@@ -193,7 +198,8 @@
         "claude-opus-4-8",
         "gemini-4-neon-high",
         "gemini-4-neon-xhigh"
-      ]
+      ],
+      "escalate_on_repair": true
     },
     "reviewer": {
       "by_risk": {
