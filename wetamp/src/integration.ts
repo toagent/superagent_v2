@@ -186,6 +186,7 @@ const gitResult = (cwd: string, args: string[]) => {
   const started = Date.now();
   const run = () =>
     Bun.spawnSync(['git', '-C', cwd, ...args], {
+      env: process.env,
       stdout: 'pipe',
       stderr: 'pipe',
       timeout: QUERY_TIMEOUT_MS,
@@ -378,7 +379,7 @@ const tryFastDisjointMerge = (
     return undefined;
   }
   if (!merged.clean) return undefined;
-  const committed = gitResult(repo, [
+  const commitArgs = [
     'commit-tree',
     merged.treeSha,
     '-p',
@@ -387,7 +388,16 @@ const tryFastDisjointMerge = (
     targetTip,
     '-m',
     `Merge ${branch} (${targetTip.slice(0, 9)}) into ${run.task}`,
-  ]);
+  ];
+  let committed = gitResult(repo, commitArgs);
+  if (committed.exitCode !== 0)
+    committed = gitResult(repo, [
+      '-c',
+      'user.name=superagent',
+      '-c',
+      'user.email=superagent@local',
+      ...commitArgs,
+    ]);
   const mergedHead = committed.exitCode === 0 ? committed.stdout.toString().trim() : '';
   return OID_RE.test(mergedHead) ? { source: head, merged: mergedHead } : undefined;
 };

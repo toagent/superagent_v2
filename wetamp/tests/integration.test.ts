@@ -630,6 +630,26 @@ test('fastDisjointTrain publishes disjoint parallel runs in one lock pass and al
   expect(readFileSync(join(f.target, 'first.txt'), 'utf8')).toBe('first\n');
   expect(readFileSync(join(f.target, 'second.txt'), 'utf8')).toBe('second\n');
   expect(sh('git rev-parse HEAD', second).trim()).toBe(res.receipt.integrated);
+  const author = (sha: string) => sh(`git log -1 --format='%an <%ae>' ${sha}`, f.target).trim();
+  expect(author(res.receipt.integrated)).toBe('t <t@l>');
+  const third = join(f.root, 'run-3');
+  sh(`git worktree add -qb sa/run-3 '${third}' ${expected.target_tip}`, f.target);
+  commit(third, 'third.txt', 'third\n');
+  sh('git config --unset-all user.name && git config --unset-all user.email', f.target);
+  const cfg = join(f.root, 'empty.gitconfig');
+  writeFileSync(cfg, '');
+  const noId = Object.fromEntries(
+    'GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL'
+      .split(' ')
+      .map(k => [k, undefined] as const)
+  );
+  const env = { ...noId, HOME: f.root, XDG_CONFIG_HOME: f.root, GIT_CONFIG_GLOBAL: cfg };
+  const fallback = withEnv({ ...env, GIT_CONFIG_NOSYSTEM: '1' }, () =>
+    publish({ ...f.run(third), fastDisjointTrain: true }, expected)
+  );
+  if (fallback.status !== 'published') throw new Error(`expected published: ${fallback.status}`);
+  expect(readFileSync(join(f.target, 'third.txt'), 'utf8')).toBe('third\n');
+  expect(author(fallback.receipt.integrated)).toBe('superagent <superagent@local>');
   expect(sh('git status --porcelain', f.target)).toBe('');
 });
 

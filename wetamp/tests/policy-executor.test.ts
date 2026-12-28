@@ -1026,6 +1026,7 @@ test('runtime scales coding effort and injects env for all three providers', asy
   };
   s.tiers.routing.coder.models.push('gemini-4-neon-high');
   s.tiers.policy.effort.coder = loadTiers().policy.effort.coder;
+  s.tiers.policy.effort.G0 = loadTiers().policy.effort.G0;
   writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
   const mk = (id: string, milestone: string, o: Partial<typeof b> = {}) => ({
     ...b,
@@ -1041,9 +1042,11 @@ test('runtime scales coding effort and injects env for all three providers', asy
     mk('l', 'm3', { size: 'L' }),
     mk('w', 'm4', { scope: { write: ['src/auth/k.ts'] } }),
     mk('g', 'm5', { risk: 'G2' }),
+    mk('g0', 'm6', { risk: 'G0' }),
   ];
   for (const r of ['r1', 'r2'])
     writeFileSync(join(s.artifacts, `diff-m1-${r}.json`), '{"risk":"G1"}');
+  writeFileSync(join(s.artifacts, 'diff-m6-r1.json'), '{"risk":"G0"}');
   const probe = async (p: 'codex' | 'claude' | 'agy', nodeId: string, mode?: string) => {
     s.plan.mode = mode;
     writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
@@ -1062,6 +1065,7 @@ test('runtime scales coding effort and injects env for all three providers', asy
     ['claude', 'single:claude', 'medium', '-'],
     ['agy', 'single:gemini', '-', 'general'],
   ] as const) {
+    expect(await probe(p, 'code-g0', mode)).toBe(`S/0/low/${hi === '-' ? '-' : 'low'}/${role}`);
     expect(await probe(p, 'code-s', mode)).toBe(
       `S/0/medium/${hi === '-' ? '-' : 'medium'}/${role}`
     );
@@ -1069,11 +1073,13 @@ test('runtime scales coding effort and injects env for all three providers', asy
   }
   for (const [n, w] of [
     ['repair-s', 'S/0/high/high/-'],
+    ['repair-g0', 'S/0/high/high/-'],
     ['code-m', 'M/0/medium/medium/-'],
     ['repair-m', 'M/0/high/high/-'],
     ['code-l', 'L/0/high/high/-'],
     ['code-g', 'S/1/high/high/-'],
     ['fix-m1-r2', 'S/0/high/high/-'],
+    ['fix-m6-r2', 'S/0/high/high/-'],
   ] as const)
     expect(await probe('codex', n, 'single:chatgpt')).toBe(w);
   writePolicyAttempts(s.artifacts, [

@@ -325,11 +325,12 @@ export function codingEffortFor(
   role: ExecutionDescriptor['role'],
   scaling: PackageScaling,
   isFix = false,
-  coderPolicy?: Tiers['policy']['effort']['coder']
+  coderPolicy?: Tiers['policy']['effort']['coder'],
+  g0Effort?: string
 ): string | undefined {
   if (role !== 'code' && role !== 'repair') return undefined;
   if (isFix || role === 'repair') return coderPolicy?.repair ?? 'high';
-  if (scaling.allG0 && scaling.pkgSize === 'S') return coderPolicy?.first ?? 'low';
+  if (scaling.allG0 && scaling.pkgSize === 'S') return g0Effort ?? 'low';
   if (scaling.thorough) return coderPolicy?.thorough ?? 'high';
   return coderPolicy?.by_size?.[scaling.pkgSize] ?? DEFAULT_CODER_BY_SIZE[scaling.pkgSize];
 }

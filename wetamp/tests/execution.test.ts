@@ -231,5 +231,19 @@ test('package scaling resolves max size, thoroughness, and coding effort', () =>
       repair: 'medium',
     }),
   ]).toEqual(['minimal', 'xhigh', 'xhigh', 'medium']);
+  const prod = {
+    first: 'medium',
+    repair: 'high',
+    by_size: { S: 'medium', M: 'medium', L: 'high' },
+    thorough: 'high',
+  };
+  const g0S = { pkgSize: 'S' as const, thorough: false, allG0: true };
+  expect([
+    codingEffortFor('code', g0S, false, prod, 'low'),
+    codingEffortFor('code', g0S, false, prod),
+    codingEffortFor('code', { pkgSize: 'S', thorough: false }, false, prod, 'low'),
+    codingEffortFor('repair', g0S, false, prod, 'low'),
+    codingEffortFor('code', g0S, true, prod, 'low'),
+  ]).toEqual(['low', 'low', 'medium', 'high', 'high']);
   expect(describeExecution(tiers, 'code', 'G1', 1, 'm1', [pkgs[0], pkgs[1]]).size).toBe('L');
 });

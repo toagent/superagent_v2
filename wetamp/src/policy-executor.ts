@@ -341,7 +341,8 @@ function runtimeExecution(
     route.role,
     scaling,
     contract.startsWith('fix-'),
-    policy.effort.coder
+    policy.effort.coder,
+    policy.effort.G0
   );
   const applyEffort = (candidate: Alias): Alias =>
     scaledEffort ? { ...candidate, effort: scaledEffort } : candidate;
