@@ -21,6 +21,7 @@ function createFixtureRepo(root: string): void {
     '.superagent/rules.json': '{"required_checks":[]}\n',
     'packages/foo/package.json': '{"name":"@archon/foo","exports":{"./bar":"./src/bar.ts"}}\n',
     'packages/foo/src/bar.ts': 'export const BAR = 1;\n',
+    'packages/foo/tests/foo.test.ts': 'export const fooTest = 1;\n',
     'wetamp/package.json': '{"name":"@wetamp/fixture"}\n',
     'wetamp/tsconfig.json': '{"extends":"../tsconfig.json"}\n',
     'wetamp/tiers.json': '{"tiers":[]}\n',
@@ -66,6 +67,10 @@ test('R1: 依赖图解析 shebang/ESM/CJS/@archon/字面量路径与 TIA 受影�
   expect(g1.affectedTests(['docs/readme.md'])).toEqual([]);
   expect(g1.affectedTests(['bun.lock'])).toEqual(g1.testFiles);
   expect(g1.affectedTests(['wetamp/tsconfig.json'], { excludeHeavyMutations: true })).not.toContain('wetamp/tests/scenarios/mutations-heavy.test.ts');
+  const wetampPkgAffected = g1.affectedTests(['wetamp/package.json']);
+  expect(wetampPkgAffected).toContain('wetamp/tests/a.test.ts');
+  expect(wetampPkgAffected).not.toContain('packages/foo/tests/foo.test.ts');
+  expect(g1.affectedTests(['packages/foo/package.json'])).toEqual(['packages/foo/tests/foo.test.ts']);
 
   const merkleBefore = g1.testMerkleRoot('wetamp/tests/a.test.ts'), tcBefore = g1.typecheckMerkleRoot();
   writeFileSync(join(repo, 'docs/readme.md'), '# doc updated\n');
@@ -89,6 +94,9 @@ test('R1: 真实仓库 <250ms 构建依赖图、engine/index 推导正确且模�
   expect(impacted).toContain('wetamp/tests/cli-supervise.test.ts');
   expect(impacted).toContain('wetamp/tests/engine-promote.test.ts');
   expect(impacted.some(f => /mutations-[^/]+\.test\.ts$/.test(f))).toBe(false);
+  const wetampPkg = g.affectedTests(['wetamp/package.json']);
+  expect(wetampPkg).toContain('wetamp/tests/test-graph.test.ts');
+  expect(wetampPkg.some(f => f.startsWith('packages/'))).toBe(false);
   expect(g.affectedTests(['README.md'])).toEqual([]);
 });
 

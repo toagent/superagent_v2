@@ -154,29 +154,30 @@ function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestG
 export function buildTestDependencyGraph(repoRoot: string): TestDependencyGraph {
   const root = resolve(repoRoot), realRoot = tryRealpath(root), files: string[] = [];
   walkDir(root, '', files);
-  const nodes = new Map<string, TestGraphNode>(), archonExports = loadArchonExports(root), queue: { rel: string; text: string }[] = [];
+  const nodes = new Map<string, TestGraphNode>(), archonExports = loadArchonExports(root), queue: { rel: string; readText: () => string }[] = [];
   const registerFile = (rel: string): void => {
     if (nodes.has(rel)) return;
-    const buf = readFileSync(join(root, rel)), ext = extname(rel);
-    const imports: string[] = [], importedBy: string[] = [];
+    const abs = join(root, rel), ext = extname(rel), imports: string[] = [], importedBy: string[] = [];
+    let hash: string | null = null;
     nodes.set(rel, {
-      relPath: rel, sha256: sha256(buf),
+      relPath: rel,
+      get sha256() { return (hash ??= sha256(readFileSync(abs))); },
       get imports() { linkDependencies(); return imports; },
       get importedBy() { linkDependencies(); return importedBy; },
     });
-    if (CODE_LOADERS[ext] !== undefined || ext === '.sh') queue.push({ rel, text: buf.toString('utf8') });
+    if (CODE_LOADERS[ext] !== undefined || ext === '.sh') queue.push({ rel, readText: () => { const buf = readFileSync(abs); hash ??= sha256(buf); return buf.toString('utf8'); } });
   };
   for (const rel of [...new Set(files)].sort()) registerFile(rel);
 
-  // 文件内容在建图时冻结，只有查询依赖边时才解析导入。
+  // 文件内容与哈希按需读取并缓存，只有查询依赖边时才解析导入。
   let linked = false;
   function linkDependencies(): void {
     if (linked) return;
     linked = true;
-    for (const { rel, text } of queue) {
+    for (const { rel, readText } of queue) {
       const node = nodes.get(rel);
       if (!node) continue;
-      const deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
+      const text = readText(), deps = new Set<string>(), loader = CODE_LOADERS[extname(rel)];
       const addDep = (t: string) => {
         if (t === rel) return;
         if (!nodes.has(t) && t.startsWith('packages/') && isFilePath(join(root, t))) registerFile(t);
@@ -242,14 +243,17 @@ export function buildTestDependencyGraph(repoRoot: string): TestDependencyGraph 
   const affectedTests = (changedPaths: string[], options?: AffectedTestsOptions): string[] => {
     const normPaths = changedPaths.map(normalizeRelPath).filter(Boolean);
     const filterHeavy = (list: string[]) => (options?.excludeHeavyMutations ? list.filter(f => !HEAVY_MUTATION_RE.test(f)) : list);
-    if (normPaths.some(p => GLOBAL_CONFIG_RE.test(p))) return filterHeavy([...testFiles]);
-    const seen = new Set<string>(), bfs: string[] = [], impacted: string[] = [];
-    for (const p of normPaths) if (nodes.has(p) && !seen.has(p)) { seen.add(p); bfs.push(p); }
+    if (normPaths.some(p => GLOBAL_CONFIG_RE.test(p) && !p.includes('/'))) return filterHeavy([...testFiles]);
+    const seen = new Set<string>(), bfs: string[] = [], impacted = new Set<string>();
+    for (const p of normPaths) {
+      if (GLOBAL_CONFIG_RE.test(p)) { const prefix = `${posix.dirname(p)}/`; for (const f of testFiles) if (f.startsWith(prefix)) impacted.add(f); }
+      if (nodes.has(p) && !seen.has(p)) { seen.add(p); bfs.push(p); }
+    }
     for (const cur of bfs) {
-      if (testFileSet.has(cur)) impacted.push(cur);
+      if (testFileSet.has(cur)) impacted.add(cur);
       for (const parent of nodes.get(cur)?.importedBy ?? []) if (!seen.has(parent)) { seen.add(parent); bfs.push(parent); }
     }
-    return filterHeavy(impacted.sort());
+    return filterHeavy([...impacted].sort());
   };
   return { repoRoot: root, nodes, testFiles, lockSha, normalizeRelPath, testInputs, testMerkleRoot, typecheckMerkleRoot, affectedTests };
 }
