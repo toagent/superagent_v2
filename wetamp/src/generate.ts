@@ -558,7 +558,6 @@ export function buildWorkflow(
     const resolveContract = executionContract(resolveId);
     const resolveDecision = `${resolveId}-decision`;
     const syncReady = `${syncId}-ready`;
-    const integrationReady = `integration-ready-${m.id}`;
     const publishId = `publish-${m.id}`;
     const syncHandle = output<SyncOutput>(syncId);
     const readyHandle = output<SyncOutput>(syncReady);
@@ -824,67 +823,64 @@ export function buildWorkflow(
         nodes: resyncNodes,
       },
     });
-    integrationNodes.push(
-      {
-        id: integrationReady,
-        depends_on: [resyncGroup, syncReady],
-        trigger_rule: 'none_failed_min_one_success',
-        script: [
-          "const status = process.env.INPUTS_STATUS ?? '';",
-          "if (!['resolved', 'merged', 'noop'].includes(status)) throw new Error('integration candidate is not approved');",
-        ].join('\n'),
-        runtime: 'bun',
-        with: { status: ref.required(readyHandle, 'status') },
-      },
-      {
-        id: publishId,
-        depends_on: [integrationReady],
-        ...(delivery && !fake
-          ? {
-              script: integrationScript(m.id, publishId),
-              runtime: 'bun',
-              with: {
-                ...gateHashes,
-                resync_gate_sha256: ref.optional(
-                  conditionalOutput<{ artifact_sha256: string }>(resyncGroup),
-                  'artifact_sha256',
-                  ''
+    const approval = [
+      "const status = process.env.INPUTS_STATUS ?? '';",
+      "if (!['resolved', 'merged', 'noop'].includes(status)) throw new Error('integration candidate is not approved');",
+    ];
+    integrationNodes.push({
+      id: publishId,
+      depends_on: [resyncGroup, syncReady],
+      trigger_rule: 'none_failed_min_one_success',
+      ...(delivery && !fake
+        ? {
+            script: [...approval, integrationScript(m.id, publishId)].join('\n'),
+            runtime: 'bun',
+            with: {
+              status: ref.required(readyHandle, 'status'),
+              ...gateHashes,
+              resync_gate_sha256: ref.optional(
+                conditionalOutput<{ artifact_sha256: string }>(resyncGroup),
+                'artifact_sha256',
+                ''
+              ),
+              resync_round: ref.optional(
+                conditionalOutput<{ rounds: number }>(resyncGroup),
+                'rounds',
+                0
+              ),
+              target_tip: ref.required(readyHandle, 'target_tip'),
+              review_explicit: explicitReview ? '1' : '0',
+              review_outer: ref.optional(
+                conditionalOutput<{ review_required: boolean }>(
+                  outerReviewNode ?? `gate-${m.id}-r1`
                 ),
-                resync_round: ref.optional(
-                  conditionalOutput<{ rounds: number }>(resyncGroup),
-                  'rounds',
-                  0
-                ),
-                target_tip: ref.required(readyHandle, 'target_tip'),
-                review_explicit: explicitReview ? '1' : '0',
-                review_outer: ref.optional(
-                  conditionalOutput<{ review_required: boolean }>(
-                    outerReviewNode ?? `gate-${m.id}-r1`
-                  ),
-                  'review_required',
-                  false
-                ),
-                review_resync: ref.optional(
-                  conditionalOutput<{ review_required: boolean }>(resyncGroup),
-                  'review_required',
-                  false
-                ),
-              },
-            }
-          : {
-              script: [
-                "const tip = process.env.INPUTS_TARGET_TIP ?? '';",
-                "const output = { status: 'published', receipt: { task: 'fake', source: tip, target: { checkout: 'fake', branch: 'fake' }, target_tip: tip, contract: 'fake', evidence: 'fake', integrated: tip, commits: [], status: 'published' } };",
-                `await Bun.write(process.env.ARTIFACTS_DIR + '/${publishId}.json', JSON.stringify(output));`,
-                'process.stdout.write(JSON.stringify(output));',
-              ].join('\n'),
-              runtime: 'bun',
-              with: { target_tip: ref.required(readyHandle, 'target_tip') },
-            }),
-        timeout: integrationNodeTimeout(),
-        output_format: publishOutputFormat,
-      }
-    );
+                'review_required',
+                false
+              ),
+              review_resync: ref.optional(
+                conditionalOutput<{ review_required: boolean }>(resyncGroup),
+                'review_required',
+                false
+              ),
+            },
+          }
+        : {
+            script: [
+              ...approval,
+              "const tip = process.env.INPUTS_TARGET_TIP ?? '';",
+              "const output = { status: 'published', receipt: { task: 'fake', source: tip, target: { checkout: 'fake', branch: 'fake' }, target_tip: tip, contract: 'fake', evidence: 'fake', integrated: tip, commits: [], status: 'published' } };",
+              `await Bun.write(process.env.ARTIFACTS_DIR + '/${publishId}.json', JSON.stringify(output));`,
+              'process.stdout.write(JSON.stringify(output));',
+            ].join('\n'),
+            runtime: 'bun',
+            with: {
+              status: ref.required(readyHandle, 'status'),
+              target_tip: ref.required(readyHandle, 'target_tip'),
+            },
+          }),
+      timeout: integrationNodeTimeout(),
+      output_format: publishOutputFormat,
+    });
     return {
       id: `integrate-${m.id}`,
       ...approved,

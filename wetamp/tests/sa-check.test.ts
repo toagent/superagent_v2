@@ -2183,7 +2183,9 @@ function auxiliaryFixture(
   writeFileSync(archon, '#!/bin/sh\necho \'{"events":[]}\'\n', { mode: 0o755 });
   const script = join(root, 'sa-check.ts');
   const hookScript = `(trap '' TERM; echo $BASHPID > '${trackedPid}'; echo hook-descendant >&2; while :; do sleep 1; done) &\nexit 0\n`;
-  // Runtime sibling import of sa-check.ts; type-only imports are erased and need no copy.
+  for (const file of ['sa-junit.ts', 'sa-decision.ts', 'failure-class.ts']) {
+    cpSync(join(SCRIPT, '..', file), join(root, file));
+  }
   writeFileSync(
     join(root, 'policy-attempts.ts'),
     readFileSync(join(import.meta.dir, '../src/spi/policy-attempts.ts'))

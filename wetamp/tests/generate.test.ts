@@ -1724,11 +1724,11 @@ describe('buildWorkflow', () => {
       'resync-m1',
       'resync-m1-ready',
       ...resyncRounds,
-      'integration-ready-m1',
       'publish-m1',
     ]);
     expect(integration.loop_group.nodes.find(n => n.id === 'publish-m1')?.depends_on).toEqual([
-      'integration-ready-m1',
+      ...resyncRounds,
+      'resync-m1-ready',
     ]);
     const deliveryNodes = nodesOf(
       buildWorkflow(
@@ -1754,7 +1754,6 @@ describe('buildWorkflow', () => {
       'resolve-resync-m1-decision',
       'resync-m1-ready',
       ...resyncRounds,
-      'integration-ready-m1',
       'publish-m1',
     ]);
     expect(
