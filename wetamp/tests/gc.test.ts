@@ -1266,3 +1266,15 @@ test('test-cas gc removes expired json entries and preserves keys, temps, timing
   expect(existsSync(expired)).toBe(false);
   for (const keep of [fresh, key, keyTmp, tmpFile, timings, link, outside]) expect(existsSync(keep)).toBe(true);
 });
+
+// prettier-ignore
+test('engine verify gc removes stale checkout containing nested 0o555 readonly subtrees', () => {
+  const root = tmp(), stale = join(root, 'engine/verify/deadbee'), nested = join(stale, 'attempt-1/wetamp/node_modules/pkg'), old = new Date(Date.now() - 25 * 60 * 60_000);
+  process.env.SUPERAGENT_HOME = root;
+  mkdirSync(nested, { recursive: true }); writeFileSync(join(nested, 'index.js'), 'x');
+  for (const p of [join(nested, 'index.js'), nested, join(stale, 'attempt-1/wetamp/node_modules'), join(stale, 'attempt-1/wetamp'), join(stale, 'attempt-1'), stale]) utimesSync(p, old, old);
+  chmodSync(join(nested, 'index.js'), 0o444);
+  for (const p of [nested, join(stale, 'attempt-1/wetamp/node_modules'), join(stale, 'attempt-1'), stale]) chmodSync(p, 0o555);
+  expect(collectEngineVerify(false)).toEqual([expect.objectContaining({ run_id: 'deadbee', object: 'engine_verify', action: 'removed' })]);
+  expect(existsSync(stale)).toBe(false);
+});

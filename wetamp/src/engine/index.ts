@@ -443,7 +443,31 @@ function prepareSnapshot(sha: string, retryingFailedCandidate: boolean): string 
   return snapshot;
 }
 
-function dependencyManifestFingerprint(dir: string): string {
+export function removeTreeForce(target: string): void {
+  const opts = { recursive: true, force: true, maxRetries: 3, retryDelay: 10 };
+  try {
+    rmSync(target, opts);
+    if (!existsSync(target)) return;
+  } catch {
+    // Retry after restoring owner write permissions on read-only cloned subtrees.
+  }
+  if (existsSync(target)) {
+    Bun.spawnSync(['/bin/chmod', '-R', 'u+w', target], { stdout: 'ignore', stderr: 'ignore' });
+    rmSync(target, opts);
+  }
+}
+
+const DEPENDENCY_MANIFEST_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+  'overrides',
+  'trustedDependencies',
+  'workspaces',
+] as const;
+
+export function dependencyManifestFingerprint(dir: string): string {
   const packageDirs = existsSync(join(dir, 'packages'))
     ? readdirSync(join(dir, 'packages'), { withFileTypes: true })
         .filter(e => e.isDirectory())
@@ -460,13 +484,26 @@ function dependencyManifestFingerprint(dir: string): string {
   for (const rel of paths) {
     hash.update(rel).update('\0');
     const path = join(dir, rel);
-    if (existsSync(path)) hash.update(readFileSync(path));
+    if (existsSync(path)) {
+      const raw = readFileSync(path);
+      if (rel === 'package.json' || rel.endsWith('/package.json')) {
+        try {
+          const parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+          const picked: Record<string, unknown> = {};
+          for (const field of DEPENDENCY_MANIFEST_FIELDS)
+            if (field in parsed) picked[field] = parsed[field];
+          hash.update(JSON.stringify(picked));
+        } catch {
+          hash.update(raw);
+        }
+      } else hash.update(raw);
+    }
     hash.update('\0');
   }
   return hash.digest('hex');
 }
 
-function cloneNodeModules(source: string, target: string): boolean {
+export function cloneNodeModules(source: string, target: string): boolean {
   const sourceWetampModules = join(source, 'wetamp/node_modules');
   if (
     process.platform !== 'darwin' ||
@@ -490,6 +527,7 @@ function cloneNodeModules(source: string, target: string): boolean {
     .map(prefix => `${prefix ? `${prefix}/` : ''}node_modules`)
     .filter(rel => existsSync(join(source, rel)));
   const created: string[] = [];
+  let ok = false;
   try {
     for (const rel of dirs) {
       const from = join(source, rel),
@@ -502,27 +540,30 @@ function cloneNodeModules(source: string, target: string): boolean {
       });
       if (copied.exitCode !== 0) return false;
       created.push(to);
+      if ((lstatSync(to).mode & 0o200) === 0) {
+        const ch = Bun.spawnSync(['/bin/chmod', '-R', 'u+w', to], {
+          stdout: 'ignore',
+          stderr: 'pipe',
+        });
+        if (ch.exitCode !== 0) return false;
+      }
     }
     const wetampModules = join(target, 'wetamp/node_modules');
-    return (
+    ok =
       existsSync(join(wetampModules, 'typescript')) ||
       existsSync(join(wetampModules, 'ajv')) ||
-      existsSync(join(wetampModules, '.bin/tsc'))
-    );
+      existsSync(join(wetampModules, '.bin/tsc'));
+    return ok;
   } finally {
-    if (
-      !existsSync(join(target, 'wetamp/node_modules/typescript')) &&
-      !existsSync(join(target, 'wetamp/node_modules/ajv')) &&
-      !existsSync(join(target, 'wetamp/node_modules/.bin/tsc'))
-    )
-      for (const path of created.reverse())
-        rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+    if (!ok) for (const path of created.reverse()) removeTreeForce(path);
   }
 }
 
 function installCheckoutDependencies(targetDir: string, logFd?: number, timeoutMs?: number): void {
-  const reference = currentEngineSnapshot() ?? sourceRoot();
-  if (cloneNodeModules(reference, targetDir)) return;
+  const candidates = [
+    ...new Set([sourceRoot(), currentEngineSnapshot()].filter((p): p is string => Boolean(p))),
+  ];
+  if (candidates.some(reference => cloneNodeModules(reference, targetDir))) return;
   const install =
     logFd === undefined
       ? Bun.spawnSync([process.execPath, 'install', '--frozen-lockfile'], {
@@ -762,7 +803,7 @@ const cleanupVerify = (record: EngineVerifyRecord, cleanup?: (worktree: string) 
   const checkout = record.checkout ?? (record.attempt ? undefined : join(verifyRoot(), record.sha));
   if (!checkout) return;
   if (cleanup) cleanup(checkout);
-  else rmSync(checkout, { recursive: true, force: true });
+  else removeTreeForce(checkout);
 };
 
 export function recordVerifyGroup(
@@ -1100,7 +1141,7 @@ export function runVerify(inputSha: string, inputBase: string, dependencies: Ver
     if (!groupLingering) {
       try {
         if (prepared && dependencies.cleanup) dependencies.cleanup(worktree);
-        else if (prepared || existsSync(worktree)) rmSync(worktree, { recursive: true, force: true });
+        else if (prepared || existsSync(worktree)) removeTreeForce(worktree);
         for (const report of [...batchReports, ...rerunReports]) { rmSync(report, { force: true }); rmSync(`${report}.log`, { force: true }); rmSync(`${report}.ready`, { force: true }); }
         rmSync(tmpRoot, { recursive: true, force: true });
       } catch (error) { result.status = 'failed'; result.error = `cleanup: ${error instanceof Error ? error.message : String(error)}`; }

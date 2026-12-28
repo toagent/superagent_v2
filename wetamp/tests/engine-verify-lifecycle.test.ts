@@ -1,11 +1,19 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 // prettier-ignore
 import { lock } from '../src/archon';
 // prettier-ignore
-import { VERIFY_SHARD_CONCURRENCY, autoVerify, executeVerifyBatches, finishVerifyGroup, recordVerifyGroup, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
+import { VERIFY_SHARD_CONCURRENCY, autoVerify, cloneNodeModules, dependencyManifestFingerprint, executeVerifyBatches, finishVerifyGroup, recordVerifyGroup, removeTreeForce, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
 import { gitRepo, sh, tmp } from './helpers';
 const saved = { ...process.env };
 afterEach(() => {
@@ -327,3 +335,27 @@ test('runVerify skips CAS-hit tests with zero subprocesses and runs only uncache
   expect(runVerify(sha2, f.base, { prepare })).toMatchObject({ status: 'passed', failed_files: [] });
   expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual(['beta']);
 }, 30_000);
+// prettier-ignore
+test('readonly CoW clone restores owner write perms, semantic manifest ignores metadata, and runVerify cleans readonly checkout', () => {
+  const f = fixture(), src = join(f.root, 'ro-src'), dst = join(f.root, 'ro-dst');
+  mkdirSync(join(src, 'wetamp/node_modules/typescript'), { recursive: true }); mkdirSync(join(dst, 'wetamp'), { recursive: true });
+  writeFileSync(join(src, 'wetamp/node_modules/typescript/index.js'), 'export {};\n');
+  writeFileSync(join(src, 'wetamp/package.json'), JSON.stringify({ name: 'w', description: 'a', dependencies: { a: '1' } }));
+  writeFileSync(join(dst, 'wetamp/package.json'), JSON.stringify({ name: 'w', description: 'b', dependencies: { a: '1' } }));
+  expect(dependencyManifestFingerprint(src)).toBe(dependencyManifestFingerprint(dst));
+  chmodSync(join(src, 'wetamp/node_modules/typescript/index.js'), 0o444); chmodSync(join(src, 'wetamp/node_modules/typescript'), 0o555); chmodSync(join(src, 'wetamp/node_modules'), 0o555);
+  try {
+    if (process.platform === 'darwin') {
+      expect(cloneNodeModules(src, dst)).toBe(true);
+      expect([lstatSync(join(dst, 'wetamp/node_modules')).mode & 0o200, lstatSync(join(dst, 'wetamp/node_modules/typescript')).mode & 0o200]).toEqual([0o200, 0o200]);
+    }
+    writeFileSync(join(dst, 'wetamp/package.json'), JSON.stringify({ name: 'w', dependencies: { a: '2' } }));
+    expect(dependencyManifestFingerprint(src)).not.toBe(dependencyManifestFingerprint(dst));
+    let worktree = '';
+    const verified = runVerify(f.sha, f.base, {
+      prepare: dir => { worktree = dir; mkdirSync(join(dir, 'wetamp/node_modules/pkg'), { recursive: true }); writeFileSync(join(dir, 'wetamp/node_modules/pkg/a.js'), 'x'); chmodSync(join(dir, 'wetamp/node_modules/pkg/a.js'), 0o444); chmodSync(join(dir, 'wetamp/node_modules/pkg'), 0o555); chmodSync(join(dir, 'wetamp/node_modules'), 0o555); },
+      execute: (_w, _a, report) => (writeFileSync(report, '<testsuites><testsuite tests="0"/></testsuites>'), { exit: 0, duration_ms: 1 }),
+    });
+    expect({ status: verified.status, gone: !existsSync(worktree) }).toEqual({ status: 'passed', gone: true });
+  } finally { removeTreeForce(src); removeTreeForce(dst); }
+});

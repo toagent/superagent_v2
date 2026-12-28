@@ -27,7 +27,7 @@ import {
   type Ledger,
 } from './cli';
 import type { Plan } from './plan';
-import { makeWritable, runningEngineSnapshot } from './engine';
+import { makeWritable, removeTreeForce, runningEngineSnapshot } from './engine';
 import { inspectProcess } from './launcher';
 import { alive, parseJobRecord } from './jobs';
 import { createRequire } from 'node:module';
@@ -713,10 +713,7 @@ export function collectEngineVerify(dryRun: boolean, now = Date.now()): GcAction
         else if (now - latestMtimeMs(path, st) <= ENGINE_VERIFY_RETENTION_MS)
           reason = 'engine verify younger than 24 hours';
         else {
-          if (!dryRun) {
-            if (st.isDirectory()) makeWritable(path);
-            rmSync(path, { recursive: true, force: true });
-          }
+          if (!dryRun) removeTreeForce(path);
           action = dryRun ? 'would_remove' : 'removed';
           reason = 'stale engine verify older than 24 hours';
         }

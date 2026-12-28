@@ -1,6 +1,7 @@
 {
   "name": "@archon/provider-contract",
   "version": "0.11.0",
+  "description": "Archon provider contract types",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
