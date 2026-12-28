@@ -98,6 +98,9 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   plan.packages[1].requirements = [{ id: 'api', text: 'Write api.txt', verified_by: [0] }];
   plan.packages[1].non_goals = ['Keep $1 and {{hint}} literal'];
   plan.packages[1].scope.write = ['src/client/view.ts', 'docs/guide.md'];
+  plan.packages[1].accept = [
+    { cmd: 'test -f api.txt && test -n "$SA_CONTEXT_TEST_ENV"', timeout_s: 30 },
+  ];
   cpSync(join(WETAMP, 'templates/.archon'), join(gen, '.archon'), { recursive: true });
   cpSync(
     join(WETAMP, 'src/spi/policy-attempts.ts'),
@@ -158,7 +161,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
       process.execPath,
       '--no-env-file',
       '-e',
-      `import { projectEnvironment, environmentIdentity } from ${JSON.stringify(join(gen, '.archon/scripts/sa-check.ts'))}; console.log(JSON.stringify({context: environmentIdentity(projectEnvironment(process.env)), cache: environmentIdentity(projectEnvironment(process.env))}));`,
+      `import { contextChecksFromGen, projectEnvironment, environmentIdentity } from ${JSON.stringify(join(gen, '.archon/scripts/sa-check.ts'))}; const checks = contextChecksFromGen(${JSON.stringify(gen)}); console.log(JSON.stringify({context: environmentIdentity(projectEnvironment(process.env), checks), cache: environmentIdentity(projectEnvironment(process.env), checks)}));`,
     ],
     { cwd: repo, env: diffEnv, stdout: 'pipe', stderr: 'pipe' }
   );
@@ -169,7 +172,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
       process.execPath,
       '--no-env-file',
       '-e',
-      `import { environmentIdentity, projectEnvironment } from ${JSON.stringify(join(gen, '.archon/scripts/sa-check.ts'))}; console.log(environmentIdentity(projectEnvironment(process.env)));`,
+      `import { contextChecksFromGen, environmentIdentity, projectEnvironment } from ${JSON.stringify(join(gen, '.archon/scripts/sa-check.ts'))}; console.log(environmentIdentity(projectEnvironment(process.env), contextChecksFromGen(${JSON.stringify(gen)})));`,
     ],
     { cwd: repo, env: reviewEnv, stdout: 'pipe', stderr: 'pipe' }
   );

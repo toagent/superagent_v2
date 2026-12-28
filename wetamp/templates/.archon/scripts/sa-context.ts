@@ -18,6 +18,7 @@ import { capabilityGuidance, resolveCapabilities, withoutSkills } from './capabi
 import { selectPrinciples } from './principles';
 import {
   artifactJsonPath,
+  contextChecksFromGen,
   readAttempt,
   netLineInputsPath,
   environmentIdentity,
@@ -852,6 +853,7 @@ if (import.meta.main) {
             | 'unknown')
         : 'unknown';
       const head = git.stdout.toString().trim();
+      const contextChecks = contextChecksFromGen(gen);
       // A completed fix or publish can advance HEAD beyond the frozen candidate.
       const completedReview =
         review &&
@@ -885,7 +887,7 @@ if (import.meta.main) {
               acceptance,
               patch: acceptance.patch,
               delta: acceptance.delta,
-              environment: environmentIdentity(projectEnvironment(process.env)),
+              environment: environmentIdentity(projectEnvironment(process.env), contextChecks),
             });
             const path = freezeContext(artifacts, context);
             writeFileSync(reviewPointer, JSON.stringify({ path, attempt: Number(attempt) }));
@@ -894,7 +896,7 @@ if (import.meta.main) {
         if (context === 'unknown' || context.node !== review || context.refs.head !== head)
           throw new Error('context: stale review refs');
         if (context.carry_over === 'unknown') throw new Error('context: missing carry-over');
-        const environment = environmentIdentity(projectEnvironment(process.env));
+        const environment = environmentIdentity(projectEnvironment(process.env), contextChecks);
         if (context.environment !== environment) {
           // Rebuild reference data from its owners; preserve the immutable old snapshot.
           // Acceptance remains the original evidence, never a synthetic green result.
@@ -956,7 +958,7 @@ if (import.meta.main) {
                 cwd: process.cwd(),
                 base: git.stdout.toString().trim(),
                 head: git.stdout.toString().trim(),
-                environment: environmentIdentity(projectEnvironment(process.env)),
+                environment: environmentIdentity(projectEnvironment(process.env), contextChecks),
               });
         if (pkg) {
           const path = freezeContext(artifacts, context);

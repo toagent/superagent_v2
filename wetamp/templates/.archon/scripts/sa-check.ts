@@ -658,6 +658,16 @@ const planEnvChecks = (): readonly Pick<Check, 'cmd'>[] => {
     return [];
   }
 };
+export const contextChecksFromGen = (genDir?: string): readonly Pick<Check, 'cmd'>[] => {
+  const planPath = genDir ? join(genDir, 'plan.json') : env('PLAN');
+  if (!planPath) return [];
+  try {
+    const p = JSON.parse(readFileSync(planPath, 'utf8')) as Plan;
+    return [...p.packages.flatMap(k => k.accept), ...environmentChecks(p)];
+  } catch {
+    return [];
+  }
+};
 export const projectEnvironment = (values: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
     Object.entries(values).filter(
@@ -2070,9 +2080,7 @@ function finish(
         delta: out.delta ?? '',
         environment: environmentIdentity(
           projectEnvironment(process.env),
-          plan()
-            .packages.filter(k => env('PKGS').split(',').includes(k.id))
-            .flatMap(k => k.accept)
+          contextChecksFromGen(gen)
         ),
       });
       const blastRadius =
