@@ -19,8 +19,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type * as TestGraphModule from './test-graph';
 import type { MemoryReading } from '../../../src/memory-pressure';
 // 只引类型：Bun 转译时擦除，复制到 gen 目录后不依赖 src/
 import type { Check, Plan, Pkg } from '../../../src/plan';
@@ -898,6 +901,53 @@ async function recordFlaky(
   );
 }
 
+type TestGraphApi = typeof TestGraphModule;
+interface GlobalCasState {
+  graph?: TestGraphModule.TestDependencyGraph;
+}
+let cachedTestGraphApi: TestGraphApi | null | undefined;
+function tryLoadTestGraph(): TestGraphApi | null {
+  if (cachedTestGraphApi !== undefined) return cachedTestGraphApi;
+  try {
+    cachedTestGraphApi = createRequire(import.meta.url)('./test-graph') as TestGraphApi;
+  } catch {
+    cachedTestGraphApi = null;
+  }
+  return cachedTestGraphApi;
+}
+
+function resolveL2CasDir(tg: TestGraphApi): string | null {
+  const direct = process.env.SUPERAGENT_TEST_CAS_DIR?.trim();
+  if (direct) return resolve(direct);
+  const home = process.env.SUPERAGENT_HOME?.trim();
+  if (
+    process.env.NODE_ENV === 'test' &&
+    home &&
+    resolve(home) === resolve(join(homedir(), '.superagent'))
+  )
+    return null;
+  return tg.resolveGlobalTestCasDir(process.env);
+}
+
+const isCleanSameTree = (cwd: string | undefined, expectedTree: string): boolean => {
+  if (!expectedTree) return false;
+  const st = auxiliary(
+    cwd ? ['git', '-C', cwd, 'status', '--porcelain'] : ['git', 'status', '--porcelain']
+  );
+  if (st.exitCode !== 0 || st.stdout.toString().trim()) return false;
+  const rev = auxiliary(
+    cwd ? ['git', '-C', cwd, 'rev-parse', 'HEAD^{tree}'] : ['git', 'rev-parse', 'HEAD^{tree}']
+  );
+  return rev.exitCode === 0 && rev.stdout.toString().trim() === expectedTree;
+};
+
+const writeL1Cache = (path: string, entry: CachedCommandResult): void => {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmpPath = `${path}.${String(process.pid)}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(entry));
+  renameSync(tmpPath, path);
+};
+
 async function run(
   checks: Check[],
   log: string,
@@ -908,7 +958,8 @@ async function run(
   retryFailure = true,
   artifactTag = env('TAG'),
   rerun: readonly string[] = [],
-  beforeCacheWrite?: () => void
+  beforeCacheWrite?: () => void,
+  globalCas?: GlobalCasState
 ): Promise<string[]> {
   const failed: string[] = [];
   const commandEnv =
@@ -928,6 +979,33 @@ async function run(
     envKey,
     environmentFor
   );
+  const repoRoot = cwd ?? process.cwd();
+  const casEnv: NodeJS.ProcessEnv = { ...commandEnv, SA_ACCEPTANCE_ENV_KEY: envKey };
+  const resolveCasForCheck = (
+    check: Check,
+    hasHitPath: boolean
+  ): { tg: TestGraphApi; casDir: string; graph: TestGraphModule.TestDependencyGraph } | null => {
+    if (
+      !globalCas ||
+      !hasHitPath ||
+      !tree ||
+      !envKey ||
+      check.cache === false ||
+      rerun.includes(check.cmd) ||
+      Boolean(check.report) ||
+      Boolean(check.base_expect_fail?.length) ||
+      Boolean(check.known_failures?.length) ||
+      Boolean(check.resource)
+    )
+      return null;
+    const tg = tryLoadTestGraph();
+    if (!tg) return null;
+    const casDir = resolveL2CasDir(tg);
+    if (!casDir || !tg.parseCacheableCheckCommand(check.cmd, repoRoot)) return null;
+    if (!isCleanSameTree(cwd, tree)) return null;
+    globalCas.graph ??= tg.buildTestDependencyGraph(repoRoot);
+    return { tg, casDir, graph: globalCas.graph };
+  };
   for (const c of checks) {
     if (c.requires_prior_pass && failed.length) {
       const at = new Date().toISOString();
@@ -974,6 +1052,58 @@ async function run(
           summary: saved.summary,
           ...(saved.structured ? { structured: saved.structured } : {}),
         });
+        continue;
+      }
+    }
+    const casCtx = resolveCasForCheck(c, Boolean(hit));
+    if (casCtx) {
+      const l2 = casCtx.tg.lookupCommandCas(casCtx.graph, c.cmd, {
+        casDir: casCtx.casDir,
+        env: casEnv,
+      });
+      if (l2?.hit) {
+        const at = new Date().toISOString();
+        const l2Attempt = {
+          started_at: at,
+          ended_at: at,
+          exit: 0 as const,
+          duration_ms: 0,
+          log,
+          tests: 0,
+          failures: 0,
+          skipped: 0,
+        };
+        const l2Summary = { pass: 1, fail: 0, skip: 0, retry: 0 };
+        appendFileSync(
+          log,
+          `$ ${c.cmd}\n# reused pass from global-cas (original ${String(l2.duration_ms)}ms)\n\n`
+        );
+        results.push({
+          check: c,
+          pass: true,
+          exit: 0,
+          evidence: log,
+          duration_ms: 0,
+          started_at: at,
+          ended_at: at,
+          attempts: [l2Attempt],
+          summary: l2Summary,
+        });
+        beforeCacheWrite?.();
+        if (hit && isCleanSameTree(cwd, tree))
+          writeL1Cache(hit, {
+            tag: artifactTag || env('TAG'),
+            failure: null,
+            pass: true,
+            exit: 0,
+            duration_ms: 0,
+            stdout: '',
+            stderr: '',
+            started_at: at,
+            ended_at: at,
+            attempts: [l2Attempt],
+            summary: l2Summary,
+          });
         continue;
       }
     }
@@ -1206,26 +1336,25 @@ async function run(
     }
     if (hit && passed && !flaky) {
       beforeCacheWrite?.();
-      mkdirSync(dirname(hit), { recursive: true });
-      const tmpPath = `${hit}.${String(process.pid)}.tmp`;
-      writeFileSync(
-        tmpPath,
-        JSON.stringify({
-          tag: artifactTag || env('TAG'),
-          failure: null,
-          pass: passed,
-          exit: code,
-          duration_ms: duration,
-          stdout: p.stdout.toString(),
-          stderr: p.stderr.toString(),
-          structured,
-          started_at: new Date(t0).toISOString(),
-          ended_at: new Date().toISOString(),
-          attempts,
-          summary: { pass: 1, fail: 0, skip: 0, retry: 0 },
-        })
-      );
-      renameSync(tmpPath, hit);
+      writeL1Cache(hit, {
+        tag: artifactTag || env('TAG'),
+        failure: null,
+        pass: passed,
+        exit: code,
+        duration_ms: duration,
+        stdout: p.stdout.toString(),
+        stderr: p.stderr.toString(),
+        structured,
+        started_at: new Date(t0).toISOString(),
+        ended_at: new Date().toISOString(),
+        attempts,
+        summary: { pass: 1, fail: 0, skip: 0, retry: 0 },
+      });
+      if (casCtx && code === 0 && isCleanSameTree(cwd, tree))
+        casCtx.tg.recordCommandCas(casCtx.graph, c.cmd, duration, {
+          casDir: casCtx.casDir,
+          env: casEnv,
+        });
     }
   }
   return failed;
@@ -1536,82 +1665,6 @@ export function reusableAcceptance(prior: Accept | undefined, head: string): boo
   return prior?.ok === true && prior.workspace_clean === true && prior.head === head && prior.contract_hash === acceptanceContractHash() && checks.every(c => c.cache !== false) && completeCommandResults(prior, checks);
 }
 
-// prettier-ignore
-function reusableNodeAcceptance(prior: Accept | undefined, head: string): boolean {
-  const checks = plan()
-    .packages.filter(k => env('PKGS').split(',').includes(k.id))
-    .flatMap(k => k.accept);
-  return (
-    prior?.ok === true &&
-    prior.workspace_clean === true &&
-    prior.head === head &&
-    prior.contract_hash === acceptanceContractHash() &&
-    completeCommandResults(prior, checks)
-  );
-}
-
-function cleanSyncContractMatches(evidence: Accept, base: string): boolean {
-  if (!evidence.contract_hash) return false;
-  if (evidence.contract_hash === acceptanceContractHash()) return true;
-  const tip = env('TARGET_TIP');
-  if (!base || !evidence.head || (tip && tip !== base)) return false;
-  const priorBase = auxiliary(['git', 'merge-base', evidence.head, base]);
-  const prev = priorBase.exitCode === 0 ? priorBase.stdout.toString().trim() : '';
-  return (
-    !!prev &&
-    (evidence.contract_hash === acceptanceContractHash(prev, prev) ||
-      evidence.contract_hash === acceptanceContractHash(prev, ''))
-  );
-}
-
-function reusableCleanSyncAcceptance(
-  evidence: Accept | undefined,
-  head: string,
-  base: string,
-  hash: string,
-  tag: string,
-  risk: string | null,
-  checks: readonly Check[],
-  covered: readonly Pkg[],
-  baseChanges: readonly { paths: string[] }[]
-): boolean {
-  if (
-    !tag.startsWith('diff-') ||
-    tag.startsWith('diff-resync-') ||
-    risk === 'G2' ||
-    !hash ||
-    evidence?.ok !== true ||
-    evidence.workspace_clean !== true ||
-    evidence.diff_hash !== hash ||
-    !evidence.head ||
-    evidence.head === head ||
-    !cleanSyncContractMatches(evidence, base) ||
-    !checks.every(c => c.cache !== false) ||
-    !completeCommandResults(evidence, checks)
-  )
-    return false;
-  if (auxiliary(['git', 'merge-base', '--is-ancestor', evidence.head, head]).exitCode !== 0)
-    return false;
-  const upstream = auxiliary([
-    'git',
-    'diff',
-    '--no-ext-diff',
-    '--no-textconv',
-    '--name-only',
-    '-z',
-    evidence.head,
-    head,
-    '--',
-  ]);
-  if (upstream.exitCode !== 0) return false;
-  const changed = new Set(baseChanges.flatMap(c => c.paths));
-  const patterns = covered.flatMap(k => [...k.scope.write, ...(k.scope.read_hint ?? [])]);
-  const touches = (p: string): boolean =>
-    changed.has(p) ||
-    patterns.some(w => p === w || p.startsWith(w.replace(/\/*$/, '/')) || glob(w, p));
-  return !upstream.stdout.toString().split('\0').filter(Boolean).some(touches);
-}
-
 function readAcceptance(path: string): Accept | undefined {
   if (!path) return undefined;
   try {
@@ -1765,23 +1818,6 @@ async function acceptOnce(
         )
       : fullScope;
   const scope = { ...reviewScope, out_of_scope: fullScope.out_of_scope };
-  const evidence = dirty || retrying ? undefined : readAcceptance(env('ACCEPTANCE_EVIDENCE'));
-  const prior =
-    evidence &&
-    (reusableNodeAcceptance(evidence, head) ||
-      reusableCleanSyncAcceptance(
-        evidence,
-        head,
-        base,
-        hash,
-        tag,
-        scope.risk,
-        checks,
-        covered,
-        baseChanges
-      ))
-      ? evidence
-      : undefined;
   const rerun =
     retrying && Array.isArray(previous.failures)
       ? previous.failures.map(failure => failure.command)
@@ -1796,7 +1832,6 @@ async function acceptOnce(
     parsedCoder = undefined;
   }
   const skipVerification =
-    !prior &&
     !failed.length &&
     !!parsedCoder &&
     !dirty &&
@@ -1805,7 +1840,7 @@ async function acceptOnce(
     (noChanges === true ||
       (parsedCoder.error_class === 'plan_invalid' &&
         classifyCoderReport(parsedCoder).reason === 'coder_needs'));
-  if (!prior && !failed.length && !skipVerification)
+  if (!failed.length && !skipVerification)
     try {
       failed = await run(
         checks,
@@ -1816,17 +1851,15 @@ async function acceptOnce(
         commandResults,
         true,
         tag,
-        rerun
+        rerun,
+        undefined,
+        dirty ? undefined : {}
       );
     } catch (error) {
       if (!(error instanceof ResourceWaitTimeout)) throw error;
       resourceWaitTimedOut = true;
       failed = [error.command];
     }
-  if (prior?.command_results) {
-    commandResults.push(...prior.command_results);
-    appendFileSync(log, `# reused stable acceptance from ${env('ACCEPTANCE_EVIDENCE')}\n`);
-  }
   const ok = failed.length === 0 && !dirty;
   const reviewRounds = env('MILESTONE') || env('ARCHON') ? maxRounds() : undefined;
   // Generated diff artifact names are the engine's structured channel, not vendor prose.
@@ -4276,7 +4309,8 @@ async function warmAccept() {
   );
   const warmLog = join(artifacts, 'warm-accept.log'),
     failures: CheckFailure[] = [],
-    results: CommandResult[] = [];
+    results: CommandResult[] = [],
+    globalCas: GlobalCasState = {};
   let priorSkipped = false,
     warmed = 0,
     skipped = 0;
@@ -4311,7 +4345,8 @@ async function warmAccept() {
       [],
       () => {
         assertUnchangedClean(base);
-      }
+      },
+      globalCas
     );
     if (failed.length) {
       emit({ ok: false, warmed, skipped, failed });
