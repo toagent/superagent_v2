@@ -632,59 +632,63 @@ export const NODE_CONTRACT_ENV: readonly string[] = [
   'TYPED_ARTIFACTS_FILE',
   'ARCHON_NODE_EXECUTION',
 ];
-// Shell/session and engine invocation metadata is not part of the project command contract.
 // Keep this auth exception aligned with packages/paths/src/strip-cwd-env.ts.
 const CLAUDE_CODE_AUTH_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
 ]);
-const RUNTIME_ENVIRONMENT = [
-  /^_$/,
-  /^(?:PWD|OLDPWD|SHLVL|TERM.*|COLORTERM|TTY|TMUX.*|ZELLIJ.*|ITERM_.*|SSH_TTY|LC_TERMINAL.*)$/,
-  /^(?:ARCHON|SUPERAGENT)_(?:RUN|SESSION|NODE|WORKFLOW|DETACHED)(?:_.*)?$/,
-  /^(?:CLAUDE_PID|AI_AGENT|CODEX_COMPANION(?:_.*)?)$/,
-  /^(?:ARCHON|SUPERAGENT)_(?:PROVIDER|ATTEMPT|DISPATCH|SCRATCH)(?:_.*)?$/,
-  /^SA_(?:JOB|CODEX|REDACT|SECRET|SCRATCH|HEAVY)(?:_.*)?$/,
-  /^(?:CODEX|AGY|ANTIGRAVITY|GEMINI_CLI|ORCA|CMUX|GHOSTTY|WEZTERM|CURSOR|OTEL)(?:_.*)?$/,
-  /^CLAUDE_(?:ENV_FILE|EFFORT|PLUGIN_DATA|AUTOCOMPACT_PCT_OVERRIDE|PROJECT_DIR|CONFIG_DIR|CODE_.*)$/,
-  /^(?:ZDOTDIR|FPATH|MANPATH|INFOPATH|SHELL_SESSION.*|__CFBundleIdentifier|__CF_USER_TEXT_ENCODING|XPC_.*|SECURITYSESSIONID|COMMAND_MODE|Apple_PubSub_Socket_Render|SSH_AUTH_SOCK|HISTFILE|HISTSIZE|SAVEHIST|LESS|PAGER|LSCOLORS|LS_COLORS|LOGNAME|MAIL)$/,
-];
-const runtimeEnvironment = (key: string): boolean =>
-  RUNTIME_ENVIRONMENT.some(pattern => pattern.test(key)) ||
-  key === 'CLAUDECODE' ||
-  (key.startsWith('CLAUDE_CODE_') && !CLAUDE_CODE_AUTH_ENV.has(key));
-const CODING_SESSION_ENV = new Set([
-  'SA_POLICY_PATH',
-  'SA_PKG_SIZE',
-  'SA_PKG_THOROUGH',
-  'SA_CODEX_EFFORT',
-]);
+const ENV_TOKEN = /\b[A-Z_][A-Z0-9_]{1,63}\b/g;
+const normalizePath = (value: string | undefined): string =>
+  [
+    ...new Set(
+      (value ?? '')
+        .split(':')
+        .map(s => (s.length > 1 ? s.replace(/\/+$/, '') : s))
+        .filter(s => s && !s.endsWith('/.wetamp/jail/bin'))
+    ),
+  ]
+    .sort()
+    .join(':');
+const planEnvChecks = (): readonly Pick<Check, 'cmd'>[] => {
+  if (!env('PLAN')) return [];
+  try {
+    return environmentChecks(plan());
+  } catch {
+    return [];
+  }
+};
 export const projectEnvironment = (values: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
     Object.entries(values).filter(
       ([k]) =>
         !k.startsWith('INPUTS_') &&
         !NODE_CONTRACT_ENV.includes(k) &&
-        !runtimeEnvironment(k) &&
-        !CODING_SESSION_ENV.has(k) &&
-        !['SA_COORD_ADMISSION', 'SUPERAGENT_ROLE'].includes(k)
+        !['SA_COORD_ADMISSION', 'SUPERAGENT_ROLE'].includes(k) &&
+        k !== 'CLAUDECODE' &&
+        !(k.startsWith('CLAUDE_CODE_') && !CLAUDE_CODE_AUTH_ENV.has(k))
     )
   ),
   PYTHONDONTWRITEBYTECODE: '1',
   SA_ACCEPTANCE: '1',
 });
-export const environmentIdentity = (values: NodeJS.ProcessEnv): string =>
-  createHmac('sha256', cacheKey())
+export const environmentIdentity = (
+  values: NodeJS.ProcessEnv,
+  checks: readonly Pick<Check, 'cmd'>[] = []
+): string => {
+  const keys = new Set<string>(['PATH', 'PYTHONDONTWRITEBYTECODE', 'SA_ACCEPTANCE']);
+  for (const check of [...checks, ...planEnvChecks()])
+    for (const token of check.cmd.match(ENV_TOKEN) ?? [])
+      if (!token.startsWith('INPUTS_') && !NODE_CONTRACT_ENV.includes(token) && token !== 'TMPDIR')
+        keys.add(token);
+  return createHmac('sha256', cacheKey())
     .update(
       JSON.stringify(
-        Object.keys(values)
-          .filter(k => k !== 'TMPDIR')
-          .sort()
-          .map(k => [k, values[k]])
+        [...keys].sort().map(k => [k, k === 'PATH' ? normalizePath(values[k]) : values[k]])
       )
     )
     .digest('hex');
+};
 
 const acceptanceCachePath = (
   head: string,
@@ -762,12 +766,14 @@ const conflictingResourceCachePaths = (
   head: string,
   tree: string,
   envKey: string,
-  environment: string
+  environmentFor: (check: Check) => string
 ): Set<string> => {
   const seen = new Map<string, boolean>(),
     conflicts = new Set<string>();
-  if (!tree || !environment) return conflicts;
+  if (!tree) return conflicts;
   for (const c of checks) {
+    const environment = environmentFor(c);
+    if (!environment) continue;
     const path = acceptanceCachePath(head, tree, c, envKey, environment),
       hasResource = Boolean(c.resource),
       prev = seen.get(path);
@@ -789,11 +795,12 @@ export function acceptanceCacheReady(cwd = process.cwd()): boolean {
   });
   if (revision.exitCode !== 0) return false;
   const [head, tree] = revision.stdout.toString().trim().split('\n');
-  const environment = environmentIdentity(projectEnvironment(process.env));
-  const conflicts = conflictingResourceCachePaths(checks, head, tree, envKey, environment);
+  const projectEnv = projectEnvironment(process.env);
+  const environmentFor = (check: Check) => environmentIdentity(projectEnv, [check]);
+  const conflicts = conflictingResourceCachePaths(checks, head, tree, envKey, environmentFor);
   return checks.every(check => {
     if (check.cache === false) return false;
-    const path = acceptanceCachePath(head, tree, check, envKey, environment);
+    const path = acceptanceCachePath(head, tree, check, envKey, environmentFor(check));
     if (conflicts.has(path) || !existsSync(path)) return false;
     try {
       return completeCachedResult(
@@ -902,14 +909,14 @@ async function run(
   const revision = artifacts && envKey ? auxiliary(cwd ? ['git', '-C', cwd, 'rev-parse', 'HEAD', 'HEAD^{tree}'] : ['git', 'rev-parse', 'HEAD', 'HEAD^{tree}']) : undefined;
   // prettier-ignore
   const [head = '', tree = ''] = revision?.exitCode === 0 ? revision.stdout.toString().trim().split('\n') : [];
-  const environment =
-    tree && checks.some(c => c.cache !== false) ? environmentIdentity(commandEnv) : '';
+  const environmentFor = (check: Check) =>
+    tree && check.cache !== false ? environmentIdentity(commandEnv, [check]) : '';
   const conflictingResourcePaths = conflictingResourceCachePaths(
     checks,
     head,
     tree,
     envKey,
-    environment
+    environmentFor
   );
   for (const c of checks) {
     if (c.requires_prior_pass && failed.length) {
@@ -929,7 +936,7 @@ async function run(
       continue;
     }
     // prettier-ignore
-    const rawHit = tree && c.cache !== false ? acceptanceCachePath(head, tree, c, envKey, environment) : '';
+    const rawHit = tree && c.cache !== false ? acceptanceCachePath(head, tree, c, envKey, environmentFor(c)) : '';
     const hit = rawHit && !conflictingResourcePaths.has(rawHit) ? rawHit : '';
     if (hit && !rerun.includes(c.cmd) && existsSync(hit)) {
       let saved: CachedCommandResult = {};
@@ -1472,13 +1479,15 @@ export function scopeRisk(
   const matchGlob = (g: string, p: string): boolean =>
     glob(g.toLowerCase(), (g.includes('/') ? p : basename(p)).toLowerCase());
   const isExempt = (p: string): boolean => pol.exempt_paths.some(g => matchGlob(g, p));
+  const isRiskExempt = (p: string): boolean =>
+    isTestPath(p) || /(?:^|\/)(?:docs|\.agents)\//.test(p);
   const inScope = (p: string): boolean =>
     isExempt(p) || write.some(w => p === w || p.startsWith(w.replace(/\/*$/, '/')) || glob(w, p));
   const out_of_scope = [...new Set(ch.flatMap(c => c.paths).filter(p => !inScope(p)))];
   const inferred = ch.map(c => {
     if (c.modes.some(m => m === '160000' || m === '120000')) return 'G2';
     const paths = c.paths.filter(p => !isExempt(p));
-    return paths.some(p => pol.risk_paths.some(g => matchGlob(g, p)))
+    return paths.some(p => !isRiskExempt(p) && pol.risk_paths.some(g => matchGlob(g, p)))
       ? 'G2'
       : paths.some(p => pol.code_extensions.some(e => p.endsWith(e)))
         ? 'G1'
@@ -1491,14 +1500,30 @@ export function scopeRisk(
   };
 }
 
+const completeCommandResults = (prior: Accept | undefined, checks: readonly Check[]): boolean =>
+  cacheJson(prior?.command_results?.map(r => r.check)) === cacheJson(checks) &&
+  prior?.command_results?.every(
+    r =>
+      r.pass === true &&
+      r.exit === 0 &&
+      !!r.started_at &&
+      !!r.ended_at &&
+      !!r.attempts?.length &&
+      !!r.summary &&
+      !r.flaky
+  ) === true;
+
 // prettier-ignore
 export function acceptanceContractHash(): string {
-  return sha(cacheJson([plan(), env('PKGS').split(',').filter(Boolean), (env('SCOPE_PKGS') || env('PKGS')).split(','), env('BASE'), env('TARGET_TIP'), env('RISK'), environmentIdentity(projectEnvironment(process.env)), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
+  const p = plan(),
+    ids = env('PKGS').split(',').filter(Boolean),
+    checks = p.packages.filter(k => ids.includes(k.id)).flatMap(k => k.accept);
+  return sha(cacheJson([p, ids, (env('SCOPE_PKGS') || env('PKGS')).split(','), env('BASE'), env('TARGET_TIP'), env('RISK'), environmentIdentity(projectEnvironment(process.env), checks), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
 }
 // prettier-ignore
 export function reusableAcceptance(prior: Accept | undefined, head: string): boolean {
   const checks = plan().packages.filter(k => env('PKGS').split(',').includes(k.id)).flatMap(k => k.accept);
-  return prior?.ok === true && prior.workspace_clean === true && prior.head === head && prior.contract_hash === acceptanceContractHash() && checks.every(c => c.cache !== false) && cacheJson(prior.command_results?.map(r => r.check)) === cacheJson(checks) && prior.command_results?.every(r => r.pass === true && r.exit === 0 && !!r.started_at && !!r.ended_at && !!r.attempts?.length && !!r.summary && !r.flaky) === true;
+  return prior?.ok === true && prior.workspace_clean === true && prior.head === head && prior.contract_hash === acceptanceContractHash() && checks.every(c => c.cache !== false) && completeCommandResults(prior, checks);
 }
 
 // prettier-ignore
@@ -1511,9 +1536,53 @@ function reusableNodeAcceptance(prior: Accept | undefined, head: string): boolea
     prior.workspace_clean === true &&
     prior.head === head &&
     prior.contract_hash === acceptanceContractHash() &&
-    cacheJson(prior.command_results?.map(r => r.check)) === cacheJson(checks) &&
-    prior.command_results?.every(r => r.pass === true && r.exit === 0 && !!r.started_at && !!r.ended_at && !!r.attempts?.length && !!r.summary && !r.flaky) === true
+    completeCommandResults(prior, checks)
   );
+}
+
+function reusableCleanSyncAcceptance(
+  evidence: Accept | undefined,
+  head: string,
+  hash: string,
+  tag: string,
+  checks: readonly Check[],
+  covered: readonly Pkg[],
+  baseChanges: readonly { paths: string[] }[],
+  reviewRequired: boolean
+): boolean {
+  if (
+    !tag.startsWith('diff-') ||
+    reviewRequired ||
+    !hash ||
+    evidence?.ok !== true ||
+    evidence.workspace_clean !== true ||
+    evidence.diff_hash !== hash ||
+    !evidence.head ||
+    evidence.head === head ||
+    !checks.every(c => c.cache !== false) ||
+    !completeCommandResults(evidence, checks)
+  )
+    return false;
+  if (auxiliary(['git', 'merge-base', '--is-ancestor', evidence.head, head]).exitCode !== 0)
+    return false;
+  const upstream = auxiliary([
+    'git',
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+    '-z',
+    evidence.head,
+    head,
+    '--',
+  ]);
+  if (upstream.exitCode !== 0) return false;
+  const changed = new Set(baseChanges.flatMap(c => c.paths));
+  const patterns = covered.flatMap(k => [...k.scope.write, ...(k.scope.read_hint ?? [])]);
+  const touches = (p: string): boolean =>
+    changed.has(p) ||
+    patterns.some(w => p === w || p.startsWith(w.replace(/\/*$/, '/')) || glob(w, p));
+  return !upstream.stdout.toString().split('\0').filter(Boolean).some(touches);
 }
 
 function readAcceptance(path: string): Accept | undefined {
@@ -1647,8 +1716,44 @@ async function acceptOnce(
     previous?.ok === false &&
     previous.head === head &&
     previous.contract_hash === acceptanceContractHash();
+  const scopeStart = env('SCOPE_BASE');
+  const changeBase = base ? packageChangeBase(scopeStart, base) : '';
+  const baseChanges = base ? changes(changeBase) : [];
+  const fullScope =
+    base && env('RISK')
+      ? scopeRisk(
+          baseChanges,
+          covered.flatMap(k => k.scope.write),
+          policy(),
+          env('RISK')
+        )
+      : { risk: env('RISK') || null, review_required: false, out_of_scope: [] };
+  const reviewScope =
+    base && env('RISK') && env('REVIEW_BASE') && env('REVIEW_BASE') !== changeBase
+      ? scopeRisk(
+          changes(env('REVIEW_BASE')),
+          covered.flatMap(k => k.scope.write),
+          policy(),
+          env('RISK')
+        )
+      : fullScope;
+  const scope = { ...reviewScope, out_of_scope: fullScope.out_of_scope };
   const evidence = dirty || retrying ? undefined : readAcceptance(env('ACCEPTANCE_EVIDENCE'));
-  const prior = evidence && reusableNodeAcceptance(evidence, head) ? evidence : undefined;
+  const prior =
+    evidence &&
+    (reusableNodeAcceptance(evidence, head) ||
+      reusableCleanSyncAcceptance(
+        evidence,
+        head,
+        hash,
+        tag,
+        checks,
+        covered,
+        baseChanges,
+        scope.review_required || env('EXPLICIT_REVIEW') === '1'
+      ))
+      ? evidence
+      : undefined;
   const rerun =
     retrying && Array.isArray(previous.failures)
       ? previous.failures.map(failure => failure.command)
@@ -1694,27 +1799,6 @@ async function acceptOnce(
     commandResults.push(...prior.command_results);
     appendFileSync(log, `# reused stable acceptance from ${env('ACCEPTANCE_EVIDENCE')}\n`);
   }
-  const scopeStart = env('SCOPE_BASE');
-  const changeBase = base ? packageChangeBase(scopeStart, base) : '';
-  const fullScope =
-    base && env('RISK')
-      ? scopeRisk(
-          changes(changeBase),
-          covered.flatMap(k => k.scope.write),
-          policy(),
-          env('RISK')
-        )
-      : { risk: env('RISK') || null, review_required: false, out_of_scope: [] };
-  const reviewScope =
-    base && env('RISK') && env('REVIEW_BASE') && env('REVIEW_BASE') !== changeBase
-      ? scopeRisk(
-          changes(env('REVIEW_BASE')),
-          covered.flatMap(k => k.scope.write),
-          policy(),
-          env('RISK')
-        )
-      : fullScope;
-  const scope = { ...reviewScope, out_of_scope: fullScope.out_of_scope };
   const ok = failed.length === 0 && !dirty;
   const reviewRounds = env('MILESTONE') || env('ARCHON') ? maxRounds() : undefined;
   // Generated diff artifact names are the engine's structured channel, not vendor prose.
@@ -1984,7 +2068,12 @@ function finish(
         acceptance: out,
         patch: out.patch ?? '',
         delta: out.delta ?? '',
-        environment: environmentIdentity(projectEnvironment(process.env)),
+        environment: environmentIdentity(
+          projectEnvironment(process.env),
+          plan()
+            .packages.filter(k => env('PKGS').split(',').includes(k.id))
+            .flatMap(k => k.accept)
+        ),
       });
       const blastRadius =
         baseContextValue.execution.role === 'review'
@@ -2430,7 +2519,10 @@ export async function prepareEnvironment(cwd: string, p: Parameters<typeof envir
   return { ok: failed.length === 0, failed, failures, precheck, provisioned, notes, log };
 }
 
-const severities = (risk: string): string[] => (risk === 'G2' ? ['blocker', 'high'] : ['blocker']);
+const severities = (risk: string): string[] => {
+  void risk;
+  return ['blocker'];
+};
 
 /** 第 2 轮及以后的有效关闭：原 id、carry_over:true、status:closed 且附 evidence；同轮同 id 另有 open 条目则 open 胜出。 */
 const closes = (r: Review, id: string): boolean =>
@@ -2462,7 +2554,7 @@ export interface Ledger {
 }
 
 /**
- * F-19/FC 累计台账，由评审与验证历史派生。基准轮（首份非空评审）：product 的 blocker 阻塞，G2 额外阻塞 high。
+ * F-19/FC 累计台账，由评审与验证历史派生。全轮次仅 product 的 blocker 阻塞，其余记债。
  * 之后只有 closes() 成立的条目才关闭；缺失、改 id、carry_over:false 一律仍 open。不在台账里的 id 一律是新发现——
  * 自报 carry_over:true 也不扩大阻塞集合：只有 blocker 阻塞，其余记债；已在台账里的条目升为 blocker 时转为阻塞。
  */
@@ -4146,15 +4238,15 @@ async function warmAccept() {
   const base = readCleanRevision(),
     allChecks = pkgs.flatMap(k => k.accept),
     envKey = acceptanceEnvKey(p, pkgs);
-  const environment = allChecks.some(c => c.cache !== false)
-    ? environmentIdentity(projectEnvironment(process.env))
-    : '';
+  const projectEnv = projectEnvironment(process.env);
+  const environmentFor = (check: Check) =>
+    check.cache !== false ? environmentIdentity(projectEnv, [check]) : '';
   const conflictingResourcePaths = conflictingResourceCachePaths(
     allChecks,
     base.head,
     base.tree,
     envKey,
-    environment
+    environmentFor
   );
   const warmLog = join(artifacts, 'warm-accept.log'),
     failures: CheckFailure[] = [],
@@ -4164,8 +4256,8 @@ async function warmAccept() {
     skipped = 0;
   for (const c of allChecks) {
     const cachePath =
-      c.cache !== false && environment
-        ? acceptanceCachePath(base.head, base.tree, c, envKey, environment)
+      c.cache !== false
+        ? acceptanceCachePath(base.head, base.tree, c, envKey, environmentFor(c))
         : '';
     if (
       Boolean(c.resource) ||

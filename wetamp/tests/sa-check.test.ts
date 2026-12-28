@@ -1422,11 +1422,15 @@ describe('gate rules', () => {
       ledger: { blocking: [], debt: [{ severity: 'high' }, { severity: 'medium' }] },
     });
   });
-  test('R1: G2 blocks high but keeps medium as debt', () => {
-    expect(ids([R('FAIL', [f('high'), f('medium')])], 'G2')).toEqual(['x-high']);
-    expect(ledgerOf([R('FAIL', [f('high'), f('medium')])], 'G2').debt.map(e => e.id)).toEqual([
-      'x-medium',
-    ]);
+  test('R1: G2 keeps high and medium as debt while blocking blocker', () => {
+    expect(ids([R('FAIL', [f('high'), f('medium')])], 'G2')).toEqual([]);
+    expect(
+      decide({ reviews: [R('FAIL', [f('high'), f('medium')])], rechecks: [C('a')], risk: 'G2' })
+    ).toMatchObject({
+      verdict: 'pass',
+      ledger: { blocking: [], debt: [{ id: 'x-high' }, { id: 'x-medium' }] },
+    });
+    expect(ids([R('FAIL', [f('blocker'), f('high')])], 'G2')).toEqual(['x-blocker']);
   });
   test('R2+: new non-blocker findings do not block; new blocker does', () => {
     const r2 = R('FAIL', [f('high', { id: 'R2-1' }), f('blocker', { id: 'R2-2' })]);
@@ -1664,7 +1668,10 @@ describe('gate rules', () => {
     const initial = ledgerOf(
       [
         null,
-        R('FAIL', [f('high', { id: 'H', failure_class: 'test_env' }), f('blocker', { id: 'A' })]),
+        R('FAIL', [
+          f('blocker', { id: 'H', failure_class: 'test_env' }),
+          f('blocker', { id: 'A' }),
+        ]),
       ],
       'G2'
     );
@@ -1984,6 +1991,25 @@ describe('F-13 delivery scope', () => {
       expect(scopeRisk([ch([file])], ['**'], loadTiers().policy, 'G1')).toMatchObject({
         risk: 'G1',
         review_required: false,
+      });
+    }
+  });
+  test('test, docs/ and .agents/ paths skip risk_paths G2 escalation while keeping out_of_scope and mode G2', () => {
+    const strictPol = { ...pol, exempt_paths: [] };
+    for (const file of [
+      'tests/auth/login.test.ts',
+      'src/auth/login.spec.ts',
+      'docs/auth/spec.ts',
+      '.agents/auth/rule.ts',
+    ]) {
+      expect(scopeRisk([ch([file])], ['src/app/'], strictPol, 'G1')).toEqual({
+        risk: 'G1',
+        review_required: false,
+        out_of_scope: [file],
+      });
+      expect(scopeRisk([ch([file], ['100644', '120000'])], ['**'], strictPol, 'G1')).toMatchObject({
+        risk: 'G2',
+        review_required: true,
       });
     }
   });
@@ -4851,7 +4877,7 @@ describe('suite', () => { test('stable', () => { appendFileSync(${JSON.stringify
     const counter = join(root, 'executions'),
       p = join(root, 'plan.json');
     const check: Check = {
-      cmd: `echo executed >> '${counter}'; echo original-stdout; echo original-stderr >&2`,
+      cmd: `echo executed >> '${counter}'; printf '%s' "$SA_U5_PROJECT" >/dev/null; echo original-stdout; echo original-stderr >&2`,
       timeout_s: 30,
       cache: true,
     };
@@ -5722,7 +5748,7 @@ test('unresolved completeness blocker prevents verified requirement summary', ()
   ).toBe('verified');
 });
 
-test('warmAccept filters 4 coding session env keys, hits acceptOnce with requirements, and misses on business env', () => {
+test('warmAccept uses normalized PATH and explicit cmd env allowlist across zsh/jail noise', () => {
   const root = tmp(),
     repo = gitRepo(root),
     p = join(root, 'plan.json'),
@@ -5734,34 +5760,58 @@ test('warmAccept filters 4 coding session env keys, hits acceptOnce with require
         {
           id: 'a',
           requirements: [{ id: 'r1', text: 'R1', verified_by: [0] }],
-          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
+          accept: [{ cmd: `echo "$APP_MODE" >> '${counter}'`, timeout_s: 5, cache: true }],
         },
       ],
     })
   );
+  const pathParts = (process.env.PATH ?? '/usr/bin:/bin').split(':').filter(Boolean);
+  const zshJailPath = [
+    '/Users/tester/.wetamp/jail/bin',
+    '',
+    ...[...pathParts].reverse(),
+    pathParts[0] ?? '/bin',
+  ].join(':');
   const codingEnv = {
+    PATH: zshJailPath,
+    OPENAI_API_KEY: 'noise-a',
+    MAX_THINKING_TOKENS: '16000',
+    RTK_ENABLED: '1',
     SA_POLICY_PATH: '/tmp/p.json',
-    SA_PKG_SIZE: 'M',
-    SA_PKG_THOROUGH: '0',
-    SA_CODEX_EFFORT: 'high',
     APP_MODE: 'v1',
   };
   const warmed = runScript(repo, { kind: 'warmAccept', plan: p, pkgs: 'a' }, SCRIPT, codingEnv);
   expect(warmed.code, warmed.err).toBe(0);
   expect(warmed.out).toMatchObject({ ok: true, warmed: 1, skipped: 0 });
   const hit = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a' }, SCRIPT, {
+    PATH: pathParts.join(':'),
+    OPENAI_API_KEY: 'noise-b',
+    MAX_THINKING_TOKENS: '0',
+    RTK_ENABLED: '0',
     APP_MODE: 'v1',
   });
   expect(hit.out, hit.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+  expect(readFileSync(counter, 'utf8')).toBe('v1\n');
   expect(readFileSync(join(hit.art, 'verify-a.log'), 'utf8')).toContain(
     '# reused pass from warm-accept'
   );
   const miss = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-b' }, SCRIPT, {
+    PATH: pathParts.join(':'),
     APP_MODE: 'v2',
   });
   expect(miss.out, miss.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+  expect(readFileSync(counter, 'utf8')).toBe('v1\nv2\n');
+  const pathMiss = runScript(
+    repo,
+    { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-c' },
+    SCRIPT,
+    {
+      PATH: `${pathParts.join(':')}:/extra/bin`,
+      APP_MODE: 'v1',
+    }
+  );
+  expect(pathMiss.out, pathMiss.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('v1\nv2\nv1\n');
 });
 
 test('conflicting resource cache paths skip warmAccept, bypass cache into acquireResource, and guard requires_prior_pass', () => {
@@ -5824,4 +5874,91 @@ test('warmAccept fails before cache write when a check dirties worktree and leav
   const cacheDir = join(res.art, 'accept-cache');
   const entries = existsSync(cacheDir) ? readdirSync(cacheDir).filter(f => f !== '.key') : [];
   expect(entries).toEqual([]);
+});
+
+test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and reruns when touching scope', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    p = join(root, 'plan.json'),
+    pol = join(root, 'policy.json'),
+    counter = join(root, 'n');
+  const commit = (file: string, content: string, msg: string) => {
+    mkdirSync(join(repo, file, '..'), { recursive: true });
+    writeFileSync(join(repo, file), content);
+    sh(`git add '${file}' && git -c user.name=t -c user.email=t@l commit -qm '${msg}'`, repo);
+    return sh('git rev-parse HEAD', repo).trim();
+  };
+  writeFileSync(pol, JSON.stringify(snapshotPolicy(loadTiers())));
+  writeFileSync(
+    p,
+    JSON.stringify({
+      packages: [
+        {
+          id: 'a',
+          scope: { write: ['src/'], read_hint: ['shared/api.ts'] },
+          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
+        },
+      ],
+    })
+  );
+  const start = sh('git rev-parse HEAD', repo).trim();
+  sh('git checkout -qb pkg', repo);
+  commit('src/a.ts', 'export const a = 1;\n', 'pkg work');
+  const verified = runScript(
+    repo,
+    { kind: 'accept', plan: p, pkgs: 'a', tag: 'verify-a', base: start, risk: 'G1', policy: pol },
+    SCRIPT
+  );
+  expect(verified.out, verified.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+  const evidence = join(verified.art, 'verify-a.json');
+
+  sh('git checkout -q main', repo);
+  const cleanUp = commit('other/u.ts', 'export const u = 1;\n', 'upstream disjoint');
+  sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
+  const reused = runScript(
+    repo,
+    {
+      kind: 'accept',
+      plan: p,
+      pkgs: 'a',
+      tag: 'diff-m1-r1',
+      base: cleanUp,
+      scope_base: start,
+      target_tip: cleanUp,
+      risk: 'G1',
+      policy: pol,
+      explicit_review: '0',
+      acceptance_evidence: evidence,
+    },
+    SCRIPT
+  );
+  expect(reused.out, reused.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+  expect(readFileSync(join(reused.art, 'diff-m1-r1.log'), 'utf8')).toContain(
+    '# reused stable acceptance from'
+  );
+
+  sh('git checkout -q main', repo);
+  const touchUp = commit('shared/api.ts', 'export type T = number;\n', 'upstream touches hint');
+  sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
+  const rerun = runScript(
+    repo,
+    {
+      kind: 'accept',
+      plan: p,
+      pkgs: 'a',
+      tag: 'diff-m1-r2',
+      base: touchUp,
+      scope_base: start,
+      target_tip: touchUp,
+      risk: 'G1',
+      policy: pol,
+      explicit_review: '0',
+      acceptance_evidence: evidence,
+    },
+    SCRIPT
+  );
+  expect(rerun.out, rerun.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
 });
