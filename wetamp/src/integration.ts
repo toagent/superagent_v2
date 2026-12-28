@@ -152,6 +152,8 @@ export interface PublishRun {
   fence: () => void;
   /** Optional transport allowlist inherited by hooks on the ref mutation. */
   gitAllowProtocol?: string;
+  /** Enable in-memory disjoint merge fast-forward when target advanced (defaults to Boolean(process.env.INPUTS_RUN)). */
+  fastDisjointTrain?: boolean;
 }
 
 export interface PublishExpected {
@@ -308,6 +310,189 @@ const normalizedChange = (diff: Buffer): string => {
   return kept.join('\n');
 };
 
+const OID_RE = /^[0-9a-f]{40,64}$/;
+
+export type InMemoryMergeTreeResult =
+  | { clean: true; treeSha: string }
+  | { clean: false; files: string[] };
+
+export function inMemoryMergeTree(
+  repo: string,
+  baseOrHead: string,
+  otherRef: string
+): InMemoryMergeTreeResult {
+  const args = [
+    'merge-tree',
+    '--write-tree',
+    '--no-messages',
+    '--name-only',
+    '-z',
+    baseOrHead,
+    otherRef,
+  ];
+  const result = gitResult(repo, args);
+  const parts = result.stdout.toString().split('\0').filter(Boolean);
+  const treeSha = parts[0] ?? '';
+  if (result.exitCode === 0 && OID_RE.test(treeSha)) return { clean: true, treeSha };
+  if (result.exitCode === 1 && OID_RE.test(treeSha) && parts.length > 1)
+    return { clean: false, files: [...new Set(parts.slice(1))] };
+  throw gitFailure(args, result);
+}
+
+const hasCommit = (cwd: string, oid: string): boolean =>
+  gitResult(cwd, ['cat-file', '-e', `${oid}^{commit}`]).exitCode === 0;
+
+const changedFiles = (cwd: string, base: string, tip: string): string[] =>
+  git(cwd, 'diff', '--name-only', '-z', base, tip).split('\0').filter(Boolean);
+
+const tryFastDisjointMerge = (
+  repo: string,
+  ref: string,
+  branch: string,
+  targetTip: string,
+  expectedTip: string,
+  run: PublishRun
+): { source: string; merged: string } | undefined => {
+  const head = git(run.worktree, 'rev-parse', 'HEAD');
+  if (
+    head === expectedTip ||
+    gitResult(repo, ['merge-base', '--is-ancestor', expectedTip, targetTip]).exitCode !== 0 ||
+    gitResult(run.worktree, ['merge-base', '--is-ancestor', expectedTip, head]).exitCode !== 0
+  )
+    return undefined;
+  if (!hasCommit(run.worktree, targetTip)) {
+    const f = gitResult(run.worktree, ['fetch', '--quiet', '--no-tags', repo, ref]);
+    if (f.exitCode !== 0 || !hasCommit(run.worktree, targetTip)) return undefined;
+  }
+  if (!hasCommit(repo, head)) {
+    const f = gitResult(repo, ['fetch', '--quiet', '--no-tags', run.worktree, 'HEAD']);
+    if (f.exitCode !== 0 || !hasCommit(repo, head)) return undefined;
+  }
+  const upstream = new Set(changedFiles(repo, expectedTip, targetTip));
+  if (changedFiles(run.worktree, expectedTip, head).some(file => upstream.has(file)))
+    return undefined;
+  let merged: InMemoryMergeTreeResult;
+  try {
+    merged = inMemoryMergeTree(repo, head, targetTip);
+  } catch {
+    return undefined;
+  }
+  if (!merged.clean) return undefined;
+  const committed = gitResult(repo, [
+    'commit-tree',
+    merged.treeSha,
+    '-p',
+    head,
+    '-p',
+    targetTip,
+    '-m',
+    `Merge ${branch} (${targetTip.slice(0, 9)}) into ${run.task}`,
+  ]);
+  const mergedHead = committed.exitCode === 0 ? committed.stdout.toString().trim() : '';
+  return OID_RE.test(mergedHead) ? { source: head, merged: mergedHead } : undefined;
+};
+
+export interface MergeTrainLane {
+  id: string;
+  head: string;
+}
+export interface RejectedTrainLane extends MergeTrainLane {
+  files: string[];
+}
+export interface BisectMergeTrainPlan {
+  accepted: MergeTrainLane[];
+  rejected: RejectedTrainLane[];
+  treeSha: string;
+  tip: string;
+  splits: number;
+}
+
+export function planBisectMergeTrain(
+  repo: string,
+  targetTip: string,
+  lanes: readonly MergeTrainLane[]
+): BisectMergeTrainPlan {
+  const baseTree = git(repo, 'rev-parse', `${targetTip}^{tree}`);
+  if (!lanes.length)
+    return { accepted: [], rejected: [], treeSha: baseTree, tip: targetTip, splits: 0 };
+  type Step = { ok: true; tip: string; treeSha: string } | { ok: false; files: string[] };
+  const cache = new Map<string, Step>();
+  const mergeOne = (base: string, lane: MergeTrainLane): Step => {
+    const key = `${base}:${lane.head}`,
+      hit = cache.get(key);
+    if (hit) return hit;
+    const merged = inMemoryMergeTree(repo, base, lane.head);
+    const step: Step = merged.clean
+      ? {
+          ok: true,
+          treeSha: merged.treeSha,
+          tip: git(
+            repo,
+            '-c',
+            'user.name=superagent',
+            '-c',
+            'user.email=superagent@local',
+            'commit-tree',
+            merged.treeSha,
+            '-p',
+            base,
+            '-p',
+            lane.head,
+            '-m',
+            `train: ${lane.id}`
+          ),
+        }
+      : { ok: false, files: merged.files };
+    cache.set(key, step);
+    return step;
+  };
+  const tryBatch = (base: string, tree: string, batch: readonly MergeTrainLane[]): Step => {
+    let tip = base,
+      treeSha = tree;
+    for (const lane of batch) {
+      const step = mergeOne(tip, lane);
+      if (!step.ok) return step;
+      tip = step.tip;
+      treeSha = step.treeSha;
+    }
+    return { ok: true, tip, treeSha };
+  };
+  let splits = 0;
+  const bisect = (
+    base: string,
+    tree: string,
+    batch: readonly MergeTrainLane[]
+  ): {
+    accepted: MergeTrainLane[];
+    rejected: RejectedTrainLane[];
+    tip: string;
+    treeSha: string;
+  } => {
+    if (!batch.length) return { accepted: [], rejected: [], tip: base, treeSha: tree };
+    const attempt = tryBatch(base, tree, batch);
+    if (attempt.ok)
+      return { accepted: [...batch], rejected: [], tip: attempt.tip, treeSha: attempt.treeSha };
+    if (batch.length === 1)
+      return {
+        accepted: [],
+        rejected: [{ ...batch[0], files: attempt.files }],
+        tip: base,
+        treeSha: tree,
+      };
+    splits++;
+    const mid = Math.ceil(batch.length / 2);
+    const left = bisect(base, tree, batch.slice(0, mid));
+    const right = bisect(left.tip, left.treeSha, batch.slice(mid));
+    return {
+      accepted: [...left.accepted, ...right.accepted],
+      rejected: [...left.rejected, ...right.rejected],
+      tip: right.tip,
+      treeSha: right.treeSha,
+    };
+  };
+  return { ...bisect(targetTip, baseTree, lanes), splits };
+}
+
 const conflicts = (worktree: string): string[] =>
   git(worktree, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
 
@@ -326,7 +511,13 @@ export function sync(
       head: before,
     };
 
-  const mergeArgs = [...mergirafMergeConfig(), 'merge', '--no-edit', targetTip];
+  const mergiraf = mergirafMergeConfig();
+  if (!mergiraf.length && !checkoutChanges(worktree).length) {
+    const probe = inMemoryMergeTree(worktree, before, targetTip);
+    if (!probe.clean) return { status: 'conflict', target_tip: targetTip, files: probe.files };
+  }
+
+  const mergeArgs = [...mergiraf, 'merge', '--no-edit', targetTip];
   const merged = gitResult(worktree, mergeArgs);
   if (merged.exitCode !== 0) {
     const mergeHead = gitResult(worktree, ['rev-parse', '--quiet', '--verify', 'MERGE_HEAD']);
@@ -382,25 +573,50 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
     const initialSwitch = switched();
     if (initialSwitch) return initialSwitch;
     const targetTip = git(repo, 'rev-parse', ref);
-    if (targetTip !== expected.target_tip) return { status: 'advanced', target_tip: targetTip };
-    const checkout = require_checkout
-      ? repo
-      : targetCheckout(git(repo, 'worktree', 'list', '--porcelain', '-z'), target.branch);
-    if (
-      !require_checkout &&
-      checkout &&
-      (realpathSync(checkout) !== repo || git(repo, 'symbolic-ref', 'HEAD') !== ref)
-    )
-      return {
-        status: 'rejected',
-        reason: 'target_checkout_changed',
-        evidence: `target branch is checked out at ${checkout}`,
-      };
-    if (checkout) {
-      const paths = checkoutChanges(checkout);
-      if (paths.length) return { status: 'dirty', paths };
+    let checkout: string | undefined;
+    let sourceHead = '';
+    let head = '';
+    let fastMerged = false;
+    if (targetTip !== expected.target_tip) {
+      const fastEnabled =
+        (run.fastDisjointTrain ?? Boolean(process.env.INPUTS_RUN)) && !run.review.required;
+      if (!fastEnabled) return { status: 'advanced', target_tip: targetTip };
+      checkout = require_checkout
+        ? repo
+        : targetCheckout(git(repo, 'worktree', 'list', '--porcelain', '-z'), target.branch);
+      const targetChanged =
+        !require_checkout &&
+        checkout &&
+        (realpathSync(checkout) !== repo || git(repo, 'symbolic-ref', 'HEAD') !== ref);
+      const merged =
+        !targetChanged && !(checkout && checkoutChanges(checkout).length)
+          ? tryFastDisjointMerge(repo, ref, target.branch, targetTip, expected.target_tip, run)
+          : undefined;
+      if (!merged) return { status: 'advanced', target_tip: targetTip };
+      sourceHead = merged.source;
+      head = merged.merged;
+      fastMerged = true;
+    } else {
+      checkout = require_checkout
+        ? repo
+        : targetCheckout(git(repo, 'worktree', 'list', '--porcelain', '-z'), target.branch);
+      if (
+        !require_checkout &&
+        checkout &&
+        (realpathSync(checkout) !== repo || git(repo, 'symbolic-ref', 'HEAD') !== ref)
+      )
+        return {
+          status: 'rejected',
+          reason: 'target_checkout_changed',
+          evidence: `target branch is checked out at ${checkout}`,
+        };
+      if (checkout) {
+        const paths = checkoutChanges(checkout);
+        if (paths.length) return { status: 'dirty', paths };
+      }
+      sourceHead = git(run.worktree, 'rev-parse', 'HEAD');
+      head = sourceHead;
     }
-    const head = git(run.worktree, 'rev-parse', 'HEAD');
     const ancestor = Bun.spawnSync(
       ['git', '-C', repo, 'merge-base', '--is-ancestor', targetTip, head],
       { stdout: 'pipe', stderr: 'pipe', timeout: QUERY_TIMEOUT_MS }
@@ -414,10 +630,10 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
             ? `${head} is not a descendant of ${targetTip}`
             : ancestor.stderr.toString().trim(),
       };
-    const currentDiff = diffBytes(run.worktree, targetTip, 'HEAD');
-    const currentDiffHash = diffHash(currentDiff);
     let reviewPath = 'not_required';
     if (run.review.required) {
+      const currentDiff = diffBytes(run.worktree, targetTip, 'HEAD');
+      const currentDiffHash = diffHash(currentDiff);
       reviewPath = 'diff_hash';
       if (run.review.reviewed_diff_hash !== currentDiffHash) {
         if (!run.review.reviewed_head.trim())
@@ -456,7 +672,7 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
       commits.length === 30 ? Number(git(repo, 'rev-list', '--count', range)) : commits.length;
     const receipt: PublishReceipt = {
       task: run.task,
-      source: head,
+      source: sourceHead,
       target,
       target_tip: targetTip,
       contract: run.contract,
@@ -504,6 +720,11 @@ export function publish(run: PublishRun, expected: PublishExpected): PublishResu
           'target ref does not match the published head'
         );
       renameSync(pending, run.receipt);
+      if (fastMerged && !checkoutChanges(run.worktree).length) {
+        if (!hasCommit(run.worktree, head))
+          gitResult(run.worktree, ['fetch', '--quiet', '--no-tags', repo, ref]);
+        gitResult(run.worktree, ['merge', '--ff-only', head]);
+      }
     } else writeReceipt(run.receipt, receipt);
     return { status: 'published', receipt };
   } finally {
