@@ -384,11 +384,7 @@ export function shardPlanComponents(
   const coalesced = coalescePlanPackages(plan, netLinesBudget);
   if (coalesced.packages.length <= 1) return [plan];
   const ordered = milestones(coalesced).flatMap(m => m.packages);
-  const ms = (p: Pkg): string => p.milestone ?? 'm1';
   const idxOf = new Map(ordered.map((p, i) => [p.id, i]));
-  const msOf = new Map(ordered.map(p => [p.id, ms(p)]));
-  const msEdges = new Set<string>();
-  const edgeKey = (a: string, b: string): string => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
   const parent = ordered.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const union = (a: number, b: number): void => {
@@ -401,19 +397,12 @@ export function shardPlanComponents(
     for (const dep of p.deps ?? []) {
       const j = idxOf.get(dep);
       if (j !== undefined) union(i, j);
-      const depMs = msOf.get(dep);
-      if (depMs && depMs !== ms(p)) msEdges.add(edgeKey(ms(p), depMs));
     }
   }
   for (let i = 0; i < ordered.length; i++) {
     for (let j = i + 1; j < ordered.length; j++) {
       if (find(i) === find(j)) continue;
-      const a = ordered[i],
-        b = ordered[j];
-      if (
-        (ms(a) !== ms(b) && msEdges.has(edgeKey(ms(a), ms(b)))) ||
-        overlappingScopePaths(a.scope.write, b.scope.write).length > 0
-      )
+      if (overlappingScopePaths(ordered[i].scope.write, ordered[j].scope.write).length > 0)
         union(i, j);
     }
   }
