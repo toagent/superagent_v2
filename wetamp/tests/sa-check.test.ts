@@ -5964,7 +5964,7 @@ test('L2 Global Test CAS: warmAccept and acceptOnce reuse bun test and type-chec
   );
 
   sh('git checkout -q main', repo);
-  const cleanUp = commit('other/u.ts', 'export const u = 1;\n', 'upstream disjoint');
+  const cleanUp = commit('other/u.md', 'Upstream documentation\n', 'upstream disjoint');
   sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
   const diffRes = runScript(
     repo,
