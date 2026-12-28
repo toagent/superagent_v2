@@ -5966,43 +5966,40 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
 test('contextChecksFromGen aligns RoleContext environment across sa-check and sa-context while keeping per-check cache isolation', () => {
   const gen = tmp(),
     art = join(gen, 'art'),
-    planPath = join(gen, 'plan.json');
-  const pkgACheck: Check = { cmd: 'test -n "$PKG_A_VAR"', timeout_s: 5 };
+    planPath = join(gen, 'plan.json'),
+    chk = (v: string): Check => ({ cmd: `test -n "$${v}"`, timeout_s: 5 });
+  const pkgA = chk('PKG_A_VAR');
   writeFileSync(
     planPath,
     JSON.stringify({
-      environment: [{ cmd: 'test -n "$PLAN_ENV_VAR"', timeout_s: 5 }],
+      environment: [chk('PLAN_ENV_VAR')],
       packages: [
-        { id: 'a', accept: [pkgACheck] },
-        {
-          id: 'b',
-          accept: [{ cmd: 'test -n "$PKG_B_VAR"', timeout_s: 5 }],
-          environment: [{ cmd: 'test -n "$PKG_B_ENV"', timeout_s: 5 }],
-        },
+        { id: 'a', accept: [pkgA] },
+        { id: 'b', accept: [chk('PKG_B_VAR')], environment: [chk('PKG_B_ENV')] },
       ],
     })
   );
   const evalId = (extra: Record<string, string | undefined>, checksExpr: string) => {
-    const env = { ...process.env, ARTIFACTS_DIR: art, ...extra };
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      ARTIFACTS_DIR: art,
+      ...extra,
+    };
     if (extra.INPUTS_PLAN === undefined) delete env.INPUTS_PLAN;
     const code = `import { contextChecksFromGen, environmentIdentity, projectEnvironment } from ${JSON.stringify(SCRIPT)}; console.log(environmentIdentity(projectEnvironment(process.env), ${checksExpr}));`;
-    const res = Bun.spawnSync([process.execPath, '--no-env-file', '-e', code], {
-      env,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    const res = Bun.spawnSync([process.execPath, '--no-env-file', '-e', code], { env });
     expect(res.exitCode, res.stderr.toString()).toBe(0);
     return res.stdout.toString().trim();
   };
   const base = { PLAN_ENV_VAR: '1', PKG_A_VAR: '1', PKG_B_VAR: '1', PKG_B_ENV: '1', NOISE: 'a' };
-  const allExpr = `contextChecksFromGen(${JSON.stringify(gen)})`;
-  const fromCheck = evalId({ ...base, INPUTS_PLAN: planPath }, allExpr);
-  expect(evalId({ ...base, INPUTS_PLAN: undefined }, allExpr)).toBe(fromCheck);
-  expect(evalId({ ...base, INPUTS_PLAN: undefined, NOISE: 'b' }, allExpr)).toBe(fromCheck);
+  const all = `contextChecksFromGen(${JSON.stringify(gen)})`,
+    one = `[${JSON.stringify(pkgA)}]`;
+  const fromCheck = evalId({ ...base, INPUTS_PLAN: planPath }, all);
+  expect(evalId({ ...base, INPUTS_PLAN: undefined }, all)).toBe(fromCheck);
+  expect(evalId({ ...base, INPUTS_PLAN: undefined, NOISE: 'b' }, all)).toBe(fromCheck);
   for (const drift of [{ PLAN_ENV_VAR: '2' }, { PKG_B_VAR: '2' }, { PKG_B_ENV: '2' }])
-    expect(evalId({ ...base, INPUTS_PLAN: undefined, ...drift }, allExpr)).not.toBe(fromCheck);
-  const singleExpr = `[${JSON.stringify(pkgACheck)}]`;
-  expect(evalId({ ...base, INPUTS_PLAN: planPath, PKG_B_VAR: '2' }, singleExpr)).toBe(
-    evalId({ ...base, INPUTS_PLAN: planPath }, singleExpr)
+    expect(evalId({ ...base, INPUTS_PLAN: undefined, ...drift }, all)).not.toBe(fromCheck);
+  expect(evalId({ ...base, INPUTS_PLAN: planPath, PKG_B_VAR: '2' }, one)).toBe(
+    evalId({ ...base, INPUTS_PLAN: planPath }, one)
   );
 });
