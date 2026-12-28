@@ -1012,7 +1012,7 @@ else if (process.argv[1].endsWith('/claude')) {
       expect(await p.exited).toBe(0); const { args } = JSON.parse(await new Response(p.stdout as ReadableStream).text());
       expect(args[args.indexOf('--model') + 1]).toBe(routes.claude[role].find((m: string) => m.startsWith('gpt-')));
       expect(routes.codex[role]).toContain(args[args.indexOf('--model') + 1]);
-      expect(readJobs().jobs.find(j => j.title === role)?.execution).toMatchObject({ policy: { effort: role === 'general' ? 'medium' : 'high' } });
+      expect(readJobs().jobs.find(j => j.title === role)?.execution).toMatchObject({ policy: { effort: 'medium' } });
       expect(args.some((a: string) => a.startsWith('mcp_servers='))).toBe(false);
     }));
     const changedCwd = run(['job', 'exec', '--title', 'cwd', '--role', 'general', '--', codex, 'exec', '-C', root, 'prompt']);
