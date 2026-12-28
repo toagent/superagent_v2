@@ -473,6 +473,7 @@ function runtimeExecution(
     },
     options: candidate => {
       if (!isEffortRung(candidate.effort)) throw new Error('policy: unsupported effort');
+      const isClaude = candidate.provider === 'claude';
       // prettier-ignore
       const assistantConfig = candidate.provider === 'codex'
         ? { codexBinaryPath: join(dir, 'codex-worker'), webSearchMode: 'disabled' }
@@ -486,6 +487,12 @@ function runtimeExecution(
           SA_PKG_SIZE: scaling.pkgSize,
           SA_PKG_THOROUGH: scaling.thorough ? '1' : '0',
           SA_CODEX_EFFORT: candidate.effort,
+          ...(isClaude
+            ? {
+                MAX_THINKING_TOKENS:
+                  options.env?.MAX_THINKING_TOKENS ?? (route.role === 'review' ? '4096' : '8192'),
+              }
+            : {}),
           ...(candidate.provider === 'agy'
             ? { SUPERAGENT_ROLE: route.role === 'review' ? 'reviewer' : 'general' }
             : {}),
@@ -499,7 +506,21 @@ function runtimeExecution(
           sandbox: undefined,
           mcp: undefined,
           ...executionNode(route, candidate),
-          ...(preserveCandidateOrder && candidate.provider === 'claude'
+          ...(isClaude
+            ? {
+                denied_tools: [
+                  'Agent',
+                  'Task',
+                  'WebSearch',
+                  'WebFetch',
+                  ...(route.role === 'review'
+                    ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+                    : []),
+                ],
+                effort: candidate.effort === 'low' ? 'low' : 'medium',
+              }
+            : {}),
+          ...(preserveCandidateOrder && isClaude
             ? { maxBudgetUsd: policy.coder_budget_usd.claude }
             : {}),
           ...(gemini ? { allowed_tools: [] } : {}),

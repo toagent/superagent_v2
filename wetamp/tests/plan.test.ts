@@ -557,7 +557,8 @@ describe('shardPlanComponents', () => {
       pkg('c', { milestone: 'm3', size: 'L', scope: w('src/c.ts') }),
     ]);
     expect(shardPlanComponents(crossMs).map(s => s.packages.map(p => p.id))).toEqual([
-      ['a1', 'a2', 'b'],
+      ['a1', 'b'],
+      ['a2'],
       ['c'],
     ]);
     for (const [w1, w2] of [
@@ -572,5 +573,19 @@ describe('shardPlanComponents', () => {
       ]);
       expect(shardPlanComponents(p)).toEqual([p]);
     }
+  });
+
+  test('does not couple unrelated same-milestone packages on cross-milestone dep', () => {
+    const crossMs = plan([
+      pkg('a1', { milestone: 'm1', size: 'L', scope: w('src/a1.ts') }),
+      pkg('a2', { milestone: 'm1', size: 'L', scope: w('src/a2.ts') }),
+      pkg('b1', { milestone: 'm2', size: 'L', deps: ['a1'], scope: w('src/b1.ts') }),
+      pkg('b2', { milestone: 'm2', size: 'L', scope: w('src/b2.ts') }),
+    ]);
+    expect(shardPlanComponents(crossMs).map(s => s.packages.map(p => p.id))).toEqual([
+      ['a1', 'b1'],
+      ['a2'],
+      ['b2'],
+    ]);
   });
 });

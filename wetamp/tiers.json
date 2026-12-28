@@ -13,7 +13,7 @@
       "G0": "medium",
       "coder": { "first": "medium", "repair": "medium" },
       "reviewer": {
-        "R1": "high",
+        "R1": "medium",
         "R2": "medium",
         "R3": "medium",
         "R4": "medium",
