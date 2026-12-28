@@ -324,7 +324,7 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
         sample.findings = [
           {
             id: 'scenario-r1',
-            severity: 'high',
+            severity: 'blocker',
             file: f.spec.agents.code.path,
             line: 1,
             status: 'open',
@@ -339,7 +339,7 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
         sample.findings = [
           {
             id: 'scenario-r1',
-            severity: 'high',
+            severity: 'blocker',
             file: f.spec.agents.code.path,
             line: 1,
             status: 'closed',
@@ -366,7 +366,7 @@ function scriptedProvider(f: ScenarioFixture): IAgentProvider {
         } else {
           sample.status = closed ? 'PASS' : 'FAIL';
           // prettier-ignore
-          sample.findings = [{ id: 'scenario-resync-r1', severity: 'high', file: f.spec.agents.code.path,
+          sample.findings = [{ id: 'scenario-resync-r1', severity: 'blocker', file: f.spec.agents.code.path,
           line: 1, status: closed ? 'closed' : 'open', evidence: closed ? 'fixed in round two' : 'scripted finding',
           failure_class: 'product', command: null, carry_over: closed }];
         }
