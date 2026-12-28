@@ -2,7 +2,14 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { integrationLockPath, publish, sync, type PublishRun } from '../src/integration';
+import {
+  inMemoryMergeTree,
+  integrationLockPath,
+  planBisectMergeTrain,
+  publish,
+  sync,
+  type PublishRun,
+} from '../src/integration';
 import { mergirafMergeConfig } from '../src/mergiraf';
 import { diffHash } from '../templates/.archon/scripts/sa-check';
 import { gitRepo, sh, tmp } from './helpers';
@@ -584,4 +591,101 @@ test('publish rejects an occupied target and reports an unoccupied CAS race', ()
     )
   ).toEqual({ status: 'advanced', target_tip: head });
   expect(existsSync(raced.run().receipt)).toBe(false);
+});
+
+test('inMemoryMergeTree merges cleanly or reports conflicts without touching the worktree', () => {
+  const f = fixture();
+  const base = commit(f.target, 'shared.txt', 'base\n');
+  sync(f.worktree, f.targetSpec);
+  const left = commit(f.target, 'left.txt', 'left\n');
+  const right = commit(f.worktree, 'right.txt', 'right\n');
+  const clean = inMemoryMergeTree(f.target, left, right);
+  expect(clean.clean).toBe(true);
+  if (!clean.clean) throw new Error('expected clean');
+  expect(sh(`git ls-tree -r --name-only ${clean.treeSha}`, f.target).split('\n')).toEqual(
+    expect.arrayContaining(['left.txt', 'right.txt', 'shared.txt'])
+  );
+  const c1 = commit(f.target, 'shared.txt', 'target-edit\n');
+  const c2 = commit(f.worktree, 'shared.txt', 'run-edit\n');
+  expect(inMemoryMergeTree(f.target, c1, c2)).toEqual({ clean: false, files: ['shared.txt'] });
+  expect(sh('git status --porcelain', f.target)).toBe('');
+  expect(existsSync(join(f.target, '.git/MERGE_HEAD'))).toBe(false);
+  expect(base).not.toBe(c1);
+});
+
+test('fastDisjointTrain publishes disjoint parallel runs in one lock pass and aligns worktree', () => {
+  const f = fixture();
+  const second = join(f.root, 'run-2');
+  sh(`git worktree add -qb sa/run-2 '${second}' wetamp`, f.target);
+  const expected = f.expected();
+  const firstHead = commit(f.worktree, 'first.txt', 'first\n');
+  const secondHead = commit(second, 'second.txt', 'second\n');
+  expect(publish({ ...f.run(), fastDisjointTrain: true }, expected).status).toBe('published');
+  const res = publish({ ...f.run(second), fastDisjointTrain: true }, expected);
+  expect(res.status).toBe('published');
+  if (res.status !== 'published') throw new Error('expected published');
+  expect(res.receipt.source).toBe(secondHead);
+  expect(res.receipt.target_tip).toBe(firstHead);
+  expect(res.receipt.commits?.some(c => c.sha === secondHead.slice(0, 9))).toBe(true);
+  expect(readFileSync(join(f.target, 'first.txt'), 'utf8')).toBe('first\n');
+  expect(readFileSync(join(f.target, 'second.txt'), 'utf8')).toBe('second\n');
+  expect(sh('git rev-parse HEAD', second).trim()).toBe(res.receipt.integrated);
+  expect(sh('git status --porcelain', f.target)).toBe('');
+});
+
+test('fastDisjointTrain falls back to advanced on overlapping files or review.required', () => {
+  const f = fixture();
+  const second = join(f.root, 'run-2');
+  sh(`git worktree add -qb sa/run-2 '${second}' wetamp`, f.target);
+  const expected = f.expected();
+  const firstHead = commit(f.worktree, 'same.txt', 'first\n');
+  commit(second, 'same.txt', 'second\n');
+  expect(publish({ ...f.run(), fastDisjointTrain: true }, expected).status).toBe('published');
+  expect(publish({ ...f.run(second), fastDisjointTrain: true }, expected)).toEqual({
+    status: 'advanced',
+    target_tip: firstHead,
+  });
+  const third = join(f.root, 'run-3');
+  sh(`git worktree add -qb sa/run-3 '${third}' ${expected.target_tip}`, f.target);
+  const thirdHead = commit(third, 'disjoint.txt', 'ok\n');
+  expect(
+    publish(
+      {
+        ...f.run(third),
+        fastDisjointTrain: true,
+        review: { required: true, reviewed_head: thirdHead, reviewed_diff_hash: 'h' },
+      },
+      expected
+    )
+  ).toEqual({ status: 'advanced', target_tip: firstHead });
+});
+
+test('planBisectMergeTrain isolates a conflicting lane out of 8 and merges the remaining 7', () => {
+  const f = fixture();
+  const base = commit(f.target, 'shared.txt', 'base\n');
+  const tip = commit(f.target, 'shared.txt', 'main-change\n');
+  const lanes = Array.from({ length: 8 }, (_, idx) => {
+    const dir = join(f.root, `lane-${String(idx)}`);
+    sh(`git worktree add -qb sa/lane-${String(idx)} '${dir}' ${base}`, f.target);
+    const head =
+      idx === 4
+        ? commit(dir, 'shared.txt', 'bad-lane-conflict\n')
+        : commit(dir, `lane-${String(idx)}.txt`, `ok-${String(idx)}\n`);
+    return { id: `lane-${String(idx)}`, head };
+  });
+  const plan = planBisectMergeTrain(f.target, tip, lanes);
+  expect(plan.accepted.map(l => l.id)).toEqual([
+    'lane-0',
+    'lane-1',
+    'lane-2',
+    'lane-3',
+    'lane-5',
+    'lane-6',
+    'lane-7',
+  ]);
+  expect(plan.rejected).toEqual([{ id: 'lane-4', head: lanes[4]!.head, files: ['shared.txt'] }]);
+  expect(plan.splits).toBeLessThanOrEqual(4);
+  const files = sh(`git ls-tree -r --name-only ${plan.treeSha}`, f.target).split('\n');
+  for (const id of [0, 1, 2, 3, 5, 6, 7]) expect(files).toContain(`lane-${String(id)}.txt`);
+  expect(sh('git status --porcelain', f.target)).toBe('');
 });
