@@ -5939,6 +5939,29 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
     '# reused stable acceptance from'
   );
 
+  const resyncRerun = runScript(
+    repo,
+    {
+      kind: 'accept',
+      plan: p,
+      pkgs: 'a',
+      tag: 'diff-resync-m1-r1',
+      base: cleanUp,
+      scope_base: start,
+      target_tip: cleanUp,
+      risk: 'G1',
+      policy: pol,
+      explicit_review: '0',
+      acceptance_evidence: evidence,
+    },
+    SCRIPT
+  );
+  expect(resyncRerun.out, resyncRerun.err).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+  expect(readFileSync(join(resyncRerun.art, 'diff-resync-m1-r1.log'), 'utf8')).not.toContain(
+    '# reused stable acceptance from'
+  );
+
   sh('git checkout -q main', repo);
   const touchUp = commit('shared/api.ts', 'export type T = number;\n', 'upstream touches hint');
   sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
@@ -5960,7 +5983,7 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
     SCRIPT
   );
   expect(rerun.out, rerun.err).toMatchObject({ ok: true });
-  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\n');
 });
 
 test('clean-sync diff-* reuses acceptance under explicit_review=1 without skipping review and reruns on contract drift', () => {

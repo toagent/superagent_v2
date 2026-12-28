@@ -1570,12 +1570,15 @@ function reusableCleanSyncAcceptance(
   base: string,
   hash: string,
   tag: string,
+  risk: string | null,
   checks: readonly Check[],
   covered: readonly Pkg[],
   baseChanges: readonly { paths: string[] }[]
 ): boolean {
   if (
     !tag.startsWith('diff-') ||
+    tag.startsWith('diff-resync-') ||
+    risk === 'G2' ||
     !hash ||
     evidence?.ok !== true ||
     evidence.workspace_clean !== true ||
@@ -1766,7 +1769,17 @@ async function acceptOnce(
   const prior =
     evidence &&
     (reusableNodeAcceptance(evidence, head) ||
-      reusableCleanSyncAcceptance(evidence, head, base, hash, tag, checks, covered, baseChanges))
+      reusableCleanSyncAcceptance(
+        evidence,
+        head,
+        base,
+        hash,
+        tag,
+        scope.risk,
+        checks,
+        covered,
+        baseChanges
+      ))
       ? evidence
       : undefined;
   const rerun =
