@@ -1188,7 +1188,7 @@ describe('explicit continuation (supervise-tick, archon stub)', () => {
     }
   });
 
-  test.each(['gate-m1-rresync1', 'fix-resync-m1-r2', 'resync-base-m1'])(
+  test.each(['gate-m1-rresync1', 'fix-resync-m1-r2', 'resync-m1'])(
     'resync node %s retries the owning milestone',
     node => {
       const s = held(node, { [`${node}.json`]: gate('coder_partial') });

@@ -46,6 +46,7 @@ function setup(
   Object.assign(process.env, {
     SUPERAGENT_HOME: home,
     ARCHON_HOME: join(home, 'archon'),
+    SA_ARCHON_BIN: join(stub, 'archon'),
     SUPERAGENT_WRITE_ROOTS: root,
     SUPERAGENT_MEMORY: 'off',
     SUPERAGENT_RELAY_QUOTA: 'off',

@@ -7,12 +7,21 @@ import {
   readExecutionTable,
 } from './execution';
 import { assertBackgroundDispatchable, parseWorkflow } from '@archon/workflows/loader';
+import { isInlineScript } from '@archon/workflows/executor-shared';
+import { buildAiProfile, resolveModelSpec } from '@archon/workflows/model-validation';
+import {
+  isAgentNode,
+  isExecNode,
+  isIncludeDirective,
+  isLoopGroupNode,
+} from '@archon/workflows/schemas/dag-node';
 import { assertComposedGateDriveable } from '@archon/workflows/utils/workflow-requirements';
 // plan → $SUPERAGENT_HOME/gen/<run>/：Archon 工作流源（git 仓库）+ 工作包 brief。
 // 计划文本只进 brief 文件、经绝对路径传给节点：with:/command 正文是模板，`$` 无法转义。
+import * as fs from 'node:fs';
 import {
   chmodSync,
-  cpSync,
+  constants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -552,7 +561,7 @@ export function buildWorkflow(
   ): Node => {
     const explicitReview = m.review;
     const resyncMaxRounds = maxRounds;
-    const resyncBase = `resync-base-${m.id}`;
+    const resyncBaseFile = `$ARTIFACTS_DIR/.resync-base-${m.id}`;
     const syncId = `resync-${m.id}`;
     const resolveId = `resolve-${syncId}`;
     const resolveContract = executionContract(resolveId);
@@ -581,15 +590,11 @@ export function buildWorkflow(
     // Nested resync loop emits one latest gate artifact per iteration.
     const integrationNodes: Node[] = [
       {
-        id: resyncBase,
-        bash: 'git rev-parse HEAD',
-      },
-      {
         id: syncId,
-        depends_on: [resyncBase],
-        bash:
-          delivery && !fake
-            ? integrationCommand('sync', m.id, '', syncId)
+        bash: [
+          `git rev-parse HEAD > "${resyncBaseFile}" || exit $?`,
+          ...(delivery && !fake
+            ? [integrationCommand('sync', m.id, '', syncId)]
             : [
                 `tip=$(git rev-parse --verify '${plan.base_ref.replaceAll(
                   "'",
@@ -597,7 +602,8 @@ export function buildWorkflow(
                 )}^{commit}') || exit $?`,
                 'base=$(git merge-base HEAD "$tip") || exit $?',
                 `printf '{"status":"noop","target_tip":"%s","merge_base":"%s","head":"%s","generation":1}' "$tip" "$base" "$(git rev-parse HEAD)"`,
-              ].join('\n'),
+              ]),
+        ].join('\n'),
         timeout: integrationNodeTimeout(),
         output_format: syncOutputFormat,
       },
@@ -748,7 +754,7 @@ export function buildWorkflow(
           context_counter: attemptPath(gen, resyncReview),
           tag: resyncDiff,
           delta_remerge: '1',
-          delta_base: ref.value(output<string>(resyncBase)),
+          delta_base_file: resyncBaseFile,
           prev: `$LOOP_PREV.${resyncDiff}.output.diff_hash`,
           reviewed_diff_hash: `$LOOP_PREV.${resyncGate}.output.reviewed_diff_hash`,
           terminal: 'unless_resolved',
@@ -757,6 +763,18 @@ export function buildWorkflow(
           ...(delivery && !fake ? { resolution: ref.optionalValue(resolveHandle, '') } : {}),
         },
         {
+          script: [
+            "import { existsSync, readFileSync } from 'node:fs';",
+            "const file = process.env.INPUTS_DELTA_BASE_FILE ?? '';",
+            "const deltaBase = file && existsSync(file) ? readFileSync(file, 'utf8').trim() : '';",
+            `const child = Bun.spawn([process.execPath, '--no-env-file', ${JSON.stringify(
+              join(gen, '.archon/scripts/sa-check.ts')
+            )}], {`,
+            '  env: { ...process.env, INPUTS_DELTA_BASE: deltaBase },',
+            "  stdout: 'inherit', stderr: 'inherit',",
+            '});',
+            'process.exit(await child.exited);',
+          ].join('\n'),
           trigger_rule: 'all_done',
           output_format: resyncAcceptOutputFormat,
           ...acceptTimeout(m.packages, plan),
@@ -1573,6 +1591,65 @@ export function assertGeneratedWorkflow(definition: Node, background = true): vo
   }
 }
 
+export function validateGeneratedWorkflow(
+  dir: string,
+  workflow: string,
+  runConfig: {
+    aliases: Record<string, { provider: string; model: string; effort?: string }>;
+    env?: Record<string, string>;
+  },
+  defaultProvider: string,
+  background = true
+): void {
+  const filename = `${workflow}.yaml`;
+  const parsed = parseWorkflow(
+    readFileSync(join(dir, '.archon', 'workflows', workflow, filename), 'utf8'),
+    filename,
+    { get: () => undefined, list: () => [] },
+    new Set(Object.keys(runConfig.env ?? {}))
+  );
+  if (parsed.workflow === null)
+    throw new Error(`generated workflow invalid: ${parsed.error.error}`);
+  try {
+    if (background) {
+      assertBackgroundDispatchable(parsed.workflow);
+      assertComposedGateDriveable(parsed.workflow.nodes as never);
+    }
+    const profile = buildAiProfile(defaultProvider, {
+      runAliases: runConfig.aliases as NonNullable<
+        Parameters<typeof buildAiProfile>[1]
+      >['runAliases'],
+    });
+    const checkNodes = (nodes: typeof parsed.workflow.nodes): void => {
+      for (const node of nodes) {
+        if (isIncludeDirective(node)) continue;
+        if (isLoopGroupNode(node)) {
+          checkNodes(node.loop_group.nodes);
+          continue;
+        }
+        if (isAgentNode(node)) {
+          if (
+            node.source.kind === 'command' &&
+            !existsSync(join(dir, '.archon', 'commands', `${node.source.name}.md`))
+          )
+            throw new Error(`Command '${node.source.name}' not found`);
+          if (node.model !== undefined) resolveModelSpec(profile, node.model);
+        } else if (isExecNode(node) && node.runtime !== 'sh' && !isInlineScript(node.script)) {
+          const ext = node.runtime === 'uv' ? 'py' : 'ts';
+          if (!existsSync(join(dir, '.archon', 'scripts', `${node.script}.${ext}`)))
+            throw new Error(`Named script '${node.script}' not found`);
+        }
+      }
+    };
+    checkNodes(parsed.workflow.nodes);
+  } catch (error) {
+    throw new Error(
+      `generated workflow invalid: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
+  }
+}
+
 const CAP_TEXT: Record<Exclude<keyof Caps, 'read' | 'git' | 'mcp' | 'long_tests'>, string> = {
   network: '访问网络（curl/wget、包仓库）',
   web: '联网搜索与抓取网页（WebSearch/WebFetch）',
@@ -1723,14 +1800,35 @@ const git = (cwd: string, ...args: string[]): void => {
   if (p.exitCode !== 0) throw new Error(`git ${args[0]} in ${cwd}: ${tail(p.stderr.toString())}`);
 };
 
-function copyOwnerWritable(source: string, destination: string, recursive = false): void {
-  cpSync(source, destination, recursive ? { recursive: true } : undefined);
-  const makeWritable = (path: string): void => {
-    const stat = statSync(path);
-    chmodSync(path, stat.mode | 0o200);
-    if (stat.isDirectory()) for (const entry of readdirSync(path)) makeWritable(join(path, entry));
+const COW_FALLBACK_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EINVAL', 'EPERM']);
+
+export function copyOwnerWritable(source: string, destination: string, recursive = false): void {
+  const copyFile = (src: string, dst: string): void => {
+    try {
+      fs.copyFileSync(src, dst, constants.COPYFILE_FICLONE);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code && !COW_FALLBACK_CODES.has(code)) throw error;
+      fs.copyFileSync(src, dst);
+    }
+    const mode = statSync(dst).mode;
+    if ((mode & 0o200) === 0) chmodSync(dst, mode | 0o200);
   };
-  makeWritable(destination);
+  if (!recursive || !statSync(source).isDirectory()) {
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFile(source, destination);
+    return;
+  }
+  const walk = (srcDir: string, dstDir: string): void => {
+    mkdirSync(dstDir, { recursive: true });
+    for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+      const src = join(srcDir, entry.name),
+        dst = join(dstDir, entry.name);
+      if (entry.isDirectory()) walk(src, dst);
+      else copyFile(src, dst);
+    }
+  };
+  walk(source, destination);
 }
 
 export interface Gen {
@@ -2018,8 +2116,12 @@ export function generate(
   if (staged.exitCode === 1) git(dir, 'commit', '-qm', `superagent ${run}`);
   else if (staged.exitCode !== 0)
     throw new Error(`cannot inspect generated source index: ${String(staged.exitCode)}`);
-  const v = archon(['validate', 'workflows', workflow, '--cwd', dir]);
-  if (v.code !== 0) throw new Error(`generated workflow invalid: ${tail(v.out + v.err)}`);
+  if (process.env.SA_ARCHON_BIN) {
+    const v = archon(['validate', 'workflows', workflow, '--cwd', dir]);
+    if (v.code !== 0) throw new Error(`generated workflow invalid: ${tail(v.out + v.err)}`);
+  } else {
+    validateGeneratedWorkflow(dir, workflow, runConfig, lead.provider, !ms.some(m => m.human));
+  }
   if (cleanEngine() !== engine_commit)
     throw new Error('换版拒绝：引擎提交在生成期间变化，请重新 retry');
   const coder_routes = fake

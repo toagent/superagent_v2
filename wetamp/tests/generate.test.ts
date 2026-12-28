@@ -6,12 +6,14 @@ import { join } from 'node:path';
 import {
   assertGeneratedWorkflow,
   buildWorkflow,
+  copyOwnerWritable,
   engineHash,
   residentHash,
   generate,
   newRunId,
   renderBrief,
   selectPrinciples,
+  validateGeneratedWorkflow,
 } from '../src/generate';
 import {
   CONSOLES,
@@ -1720,7 +1722,6 @@ describe('buildWorkflow', () => {
     expect(integration.loop_group.nodes.some(n => n.approval)).toBe(false);
     expect(integration.loop_group.nodes.some(n => n.id.startsWith('target-dirty-'))).toBe(false);
     expect(integration.loop_group.nodes.map(n => n.id)).toEqual([
-      'resync-base-m1',
       'resync-m1',
       'resync-m1-ready',
       ...resyncRounds,
@@ -1747,7 +1748,6 @@ describe('buildWorkflow', () => {
       loop_group: { nodes: N[] };
     };
     expect(deliveryIntegration.loop_group.nodes.map(n => n.id)).toEqual([
-      'resync-base-m1',
       'resync-m1',
       'resolve-context-resync-m1',
       'resolve-resync-m1',
@@ -1756,9 +1756,9 @@ describe('buildWorkflow', () => {
       ...resyncRounds,
       'publish-m1',
     ]);
-    expect(
-      deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-m1')?.bash
-    ).not.toContain('INPUTS_FAIL_CONFLICT=1');
+    const resyncBash = deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-m1')?.bash;
+    expect(resyncBash).toContain('git rev-parse HEAD > "$ARTIFACTS_DIR/.resync-base-m1"');
+    expect(resyncBash).not.toContain('INPUTS_FAIL_CONFLICT=1');
     const resync = deliveryIntegration.loop_group.nodes.find(n => n.id === 'resync-review-m1')!;
     expect(resync.loop_group?.max_iterations).toBe(RESYNC_MAX_ROUNDS);
     expect(resync.when).toBe(
@@ -1773,7 +1773,7 @@ describe('buildWorkflow', () => {
     ]);
     expect(resync.loop_group?.nodes.find(n => n.id === 'diff-resync-m1')?.with).toMatchObject({
       delta_remerge: '1',
-      delta_base: '$resync-base-m1.output',
+      delta_base_file: '$ARTIFACTS_DIR/.resync-base-m1',
       context_node: 'review-resync-m1',
     });
     expect(
@@ -2353,8 +2353,13 @@ test.each(['stable', 'dirty-before', 'dirty-during', 'commit-during', 'invalid']
   'P4a generation provenance uses a verified git checkout: %s',
   sample => {
     const root = tmp(),
-      engine = gitRepo(tmp());
-    Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: join(root, 'archon') });
+      engine = gitRepo(tmp()),
+      savedBin = process.env.SA_ARCHON_BIN;
+    Object.assign(process.env, {
+      SUPERAGENT_HOME: root,
+      ARCHON_HOME: join(root, 'archon'),
+      SA_ARCHON_BIN: join(root, 'stub-archon'),
+    });
     const plan = loadPlan(fixturePlan(root, gitRepo(root)), [root]);
     const commit = sh('git rev-parse HEAD', engine).trim();
     const clean = coord.cleanEngine;
@@ -2385,6 +2390,8 @@ test.each(['stable', 'dirty-before', 'dirty-during', 'commit-during', 'invalid']
         if (sample === 'dirty-before') expect(existsSync(join(root, 'gen'))).toBe(false);
       }
     } finally {
+      if (savedBin === undefined) delete process.env.SA_ARCHON_BIN;
+      else process.env.SA_ARCHON_BIN = savedBin;
       validation.mockRestore();
       boundary.mockRestore();
     }
@@ -2396,7 +2403,8 @@ test(
   withCleanEngine(() => {
     const root = tmp(),
       snapshot = join(root, 'snapshot'),
-      source = join(snapshot, 'wetamp');
+      source = join(snapshot, 'wetamp'),
+      savedBin = process.env.SA_ARCHON_BIN;
     const sources = [
       [join(source, 'templates/.archon/commands/fixture.md'), 'command'],
       [join(source, 'templates/.archon/scripts/fixture.ts'), 'script'],
@@ -2413,7 +2421,11 @@ test(
     for (const path of ['templates/.archon/commands', 'templates/.archon/scripts'])
       fs.chmodSync(join(source, path), 0o555);
     const validation = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
-    Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: join(root, 'archon') });
+    Object.assign(process.env, {
+      SUPERAGENT_HOME: root,
+      ARCHON_HOME: join(root, 'archon'),
+      SA_ARCHON_BIN: join(root, 'stub-archon'),
+    });
     try {
       const plan = loadPlan(fixturePlan(root, gitRepo(root)), [root]);
       const absent = undefined;
@@ -2426,6 +2438,8 @@ test(
       ])
         expect(fs.statSync(join(gen.dir, path)).mode & 0o200).not.toBe(0);
     } finally {
+      if (savedBin === undefined) delete process.env.SA_ARCHON_BIN;
+      else process.env.SA_ARCHON_BIN = savedBin;
       for (const [path] of sources) fs.chmodSync(path, 0o644);
       for (const path of ['templates/.archon/commands', 'templates/.archon/scripts'])
         fs.chmodSync(join(source, path), 0o755);
@@ -3237,6 +3251,130 @@ test('generate coalesces <=L same-milestone packages only when not carried; buil
     }
   } finally {
     validation.mockRestore();
+    engine.mockRestore();
+  }
+});
+
+test('in-process workflow validation skips archon CLI without SA_ARCHON_BIN and delegates when set', () => {
+  const root = tmp(),
+    keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const,
+    saved = keys.map(k => process.env[k]);
+  const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
+  const cli = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
+  try {
+    Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: join(root, 'archon') });
+    delete process.env.SA_ARCHON_BIN;
+    const plan = loadPlan(fixturePlan(root, gitRepo(root)), [root]);
+    const gen = generate(plan, 'inproc-0001');
+    expect(cli).not.toHaveBeenCalled();
+    const runConfig = Bun.YAML.parse(readFileSync(gen.config, 'utf8')) as {
+      aliases: Record<string, { provider: string; model: string; effort?: string }>;
+      env?: Record<string, string>;
+    };
+    fs.unlinkSync(join(gen.dir, '.archon/commands/sa-code.md'));
+    expect(() => validateGeneratedWorkflow(gen.dir, gen.workflow, runConfig, 'claude')).toThrow(
+      'generated workflow invalid'
+    );
+    process.env.SA_ARCHON_BIN = join(root, 'stub-archon');
+    generate(plan, 'inproc-0002');
+    expect(cli).toHaveBeenCalledWith([
+      'validate',
+      'workflows',
+      'sa-inproc-0002',
+      '--cwd',
+      join(root, 'gen/inproc-0002'),
+    ]);
+  } finally {
+    keys.forEach((k, i) =>
+      saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])
+    );
+    cli.mockRestore();
+    engine.mockRestore();
+  }
+});
+
+test('copyOwnerWritable uses COPYFILE_FICLONE with fallback and keeps owner-writable permissions', () => {
+  const root = tmp(),
+    src = join(root, 'src'),
+    dst = join(root, 'dst');
+  fs.mkdirSync(join(src, 'sub'), { recursive: true });
+  fs.writeFileSync(join(src, 'sub/a.txt'), 'alpha');
+  fs.writeFileSync(join(src, 'run.sh'), '#!/bin/sh\necho ok\n');
+  fs.chmodSync(join(src, 'sub/a.txt'), 0o444);
+  fs.chmodSync(join(src, 'run.sh'), 0o555);
+  fs.chmodSync(join(src, 'sub'), 0o555);
+  const realCopy = fs.copyFileSync,
+    modes: (number | undefined)[] = [];
+  let tripped = false;
+  const spy = spyOn(fs, 'copyFileSync').mockImplementation((from, to, mode) => {
+    modes.push(mode);
+    if (!tripped && mode === fs.constants.COPYFILE_FICLONE) {
+      tripped = true;
+      throw Object.assign(new Error('clone unsupported'), { code: 'ENOTSUP' });
+    }
+    return realCopy(from, to, mode);
+  });
+  try {
+    copyOwnerWritable(src, dst, true);
+    expect(modes).toContain(fs.constants.COPYFILE_FICLONE);
+    expect(modes).toContain(undefined);
+    expect(readFileSync(join(dst, 'sub/a.txt'), 'utf8')).toBe('alpha');
+    expect(fs.statSync(join(dst, 'sub/a.txt')).mode & 0o200).not.toBe(0);
+    expect(fs.statSync(join(dst, 'run.sh')).mode & 0o300).toBe(0o300);
+    expect(fs.statSync(join(dst, 'sub')).mode & 0o200).not.toBe(0);
+  } finally {
+    spy.mockRestore();
+    fs.chmodSync(join(src, 'sub'), 0o755);
+    fs.chmodSync(join(src, 'sub/a.txt'), 0o644);
+    fs.chmodSync(join(src, 'run.sh'), 0o755);
+  }
+});
+
+test('generated resync records pre-merge HEAD and diff-resync passes it as INPUTS_DELTA_BASE', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    art = join(root, 'art'),
+    keys = ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'] as const,
+    saved = keys.map(k => process.env[k]);
+  const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
+  try {
+    Object.assign(process.env, { SUPERAGENT_HOME: root, ARCHON_HOME: join(root, 'archon') });
+    delete process.env.SA_ARCHON_BIN;
+    fs.mkdirSync(art, { recursive: true });
+    const gen = generate(loadPlan(fixturePlan(root, repo), [root]), 'resync-file');
+    const wf = Bun.YAML.parse(
+      readFileSync(join(gen.dir, '.archon/workflows', gen.workflow, `${gen.workflow}.yaml`), 'utf8')
+    );
+    const resyncNode = allNodesOf(wf).find(n => n.id === 'resync-m1')!,
+      diffNode = allNodesOf(wf).find(n => n.id === 'diff-resync-m1')!;
+    const beforeHead = sh('git rev-parse HEAD', repo).trim();
+    const rec = Bun.spawnSync(['bash', '-c', resyncNode.bash!], {
+      cwd: repo,
+      env: { ...process.env, ARTIFACTS_DIR: art },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(rec.exitCode, rec.stderr.toString()).toBe(0);
+    expect(readFileSync(join(art, '.resync-base-m1'), 'utf8').trim()).toBe(beforeHead);
+    expect(JSON.parse(rec.stdout.toString())).toMatchObject({ status: 'noop', head: beforeHead });
+    fs.writeFileSync(join(repo, 'core.txt'), 'post-resync\n');
+    sh('git add core.txt && git commit -qm after', repo);
+    fs.writeFileSync(
+      join(gen.dir, '.archon/scripts/sa-check.ts'),
+      'process.stdout.write(process.env.INPUTS_DELTA_BASE ?? "");'
+    );
+    const run = Bun.spawnSync([process.execPath, '--no-env-file', '-e', diffNode.script!], {
+      cwd: repo,
+      env: { ...process.env, INPUTS_DELTA_BASE_FILE: join(art, '.resync-base-m1') },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect(run.stdout.toString()).toBe(beforeHead);
+  } finally {
+    keys.forEach((k, i) =>
+      saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])
+    );
     engine.mockRestore();
   }
 });
