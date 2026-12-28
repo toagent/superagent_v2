@@ -360,6 +360,56 @@ const privatePath = (path: string) =>
         /key/i.test(part)
     );
 
+const BRIEF_KEYWORDS = new Set(
+  'abstract array async await blocker boolean break case catch class const continue debt declare default defer delete done elif else enum error error_class export extends false finally finding from func function http https impl implements import instanceof interface json match needs never none notes null number object package pass private protected public range readonly return select self static status string struct super switch this throw token trait true type typeof undefined unknown utf8 void where while with yield'.split(
+    ' '
+  )
+);
+
+const extractBriefSymbols = (briefs: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    if (name.length >= 4 && !BRIEF_KEYWORDS.has(name.toLowerCase())) seen.add(name);
+  };
+  const joined = briefs.join('\n');
+  for (const m of joined.matchAll(/`([^`\n]+)`/g)) {
+    const inner = m[1].trim();
+    const direct = /^([A-Za-z_$][A-Za-z0-9_$]{3,})(?:\(\))?$/.exec(inner);
+    if (direct) add(direct[1]);
+    const hash = /#([A-Za-z_$][A-Za-z0-9_$]{3,})$/.exec(inner);
+    if (hash) add(hash[1]);
+  }
+  for (const m of joined.matchAll(/`([^`\n]+)`/g))
+    for (const w of m[1].matchAll(/\b[A-Za-z_$][A-Za-z0-9_$]{3,}\b/g)) add(w[0]);
+  for (const w of joined.matchAll(/\b[A-Za-z_$][A-Za-z0-9_$]{3,}\b/g)) add(w[0]);
+  return [...seen];
+};
+
+const focusBriefWindows = (
+  lines: readonly string[],
+  symbols: readonly string[]
+): { ranges: [number, number][]; matched: string[] } | undefined => {
+  const matched: string[] = [];
+  const raw: [number, number][] = [];
+  for (const sym of symbols) {
+    const hit = findSymbolLine(lines, sym);
+    if (hit < 0) continue;
+    matched.push(sym);
+    raw.push([Math.max(1, hit + 1 - 5), Math.min(lines.length, hit + 1 + 55)]);
+    if (matched.length === 3) break;
+  }
+  if (!raw.length) return undefined;
+  raw.sort((a, b) => a[0] - b[0]);
+  if (raw[0][0] > 35) raw.unshift([1, 30]);
+  const ranges: [number, number][] = [];
+  for (const [s, e] of raw) {
+    const last = ranges.at(-1);
+    if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
+    else ranges.push([s, e]);
+  }
+  return { ranges, matched };
+};
+
 const findSymbolLine = (lines: readonly string[], symbol: string): number => {
   const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const declaration = new RegExp(
@@ -430,6 +480,7 @@ export function contextPack(
   const seenPrinciples = new Set<string>();
   const anchorEntries = new Set<string>();
   const scopeEntries = new Set<string>();
+  const briefTexts: string[] = [];
   for (const p of plan.packages.filter(p => packages.includes(p.id))) {
     let brief = readFileSync(join(gen, 'briefs', `${p.id}.md`), 'utf8');
     if (principles) {
@@ -440,6 +491,7 @@ export function contextPack(
       if (prefix && seenPrinciples.has(prefix)) brief = brief.slice(prefix.length);
       else if (prefix) seenPrinciples.add(prefix);
     }
+    briefTexts.push(brief);
     sections.push(`## 任务书 ${p.id}\n` + brief);
     const hint = join(gen, 'hints', `${p.id}.md`);
     if (existsSync(hint)) sections.push(`## hint ${p.id}\n` + readFileSync(hint, 'utf8'));
@@ -472,6 +524,7 @@ export function contextPack(
   const warm = warmAcceptSection(gen, artifacts, packages, context.execution.role);
   if (warm) sections.push(warm);
   const entries = new Set<string>([...anchorEntries, ...scopeEntries]);
+  const briefSymbols = extractBriefSymbols(briefTexts);
   let used = 0;
   for (const entry of entries) {
     const range = /:(\d+)-(\d+)$/.exec(entry);
@@ -527,6 +580,8 @@ export function contextPack(
     const lines = text ? text.split('\n') : [];
     if (text.endsWith('\n')) lines.pop();
     const symbolHit = symbol ? findSymbolLine(lines, symbol) : -1;
+    const focused =
+      !range && !symbol && lines.length > 400 ? focusBriefWindows(lines, briefSymbols) : undefined;
     const start = range ? Number(range[1]) : symbolHit >= 0 ? Math.max(1, symbolHit + 1 - 5) : 1;
     const end = range
       ? Number(range[2])
@@ -537,13 +592,22 @@ export function contextPack(
           : lines.length;
     if (start < 1 || (range && end < start))
       throw new Error(`context: invalid line range ${entry}`);
-    const source = lines.slice(start - 1, end).join('\n');
+    const source = focused
+      ? focused.ranges.map(([s, e]) => lines.slice(s - 1, e).join('\n')).join('\n...\n')
+      : lines.slice(start - 1, end).join('\n');
     const bytes = Buffer.byteLength(source);
     if (used + bytes > 48 * 1024) {
       sections.push(`${title}\n共 ${String(lines.length)} 行；不内联（48KB 上限）`);
       continue;
     }
     used += bytes;
+    if (focused) {
+      const span = focused.ranges.map(([s, e]) => `${String(s)}-${String(e)}`).join(', ');
+      sections.push(
+        `${title}\n共 ${String(lines.length)} 行；行 ${span}；符号 ${focused.matched.join(', ')}\n${source}`
+      );
+      continue;
+    }
     const suffix =
       symbolHit >= 0
         ? `；符号 ${symbol}`

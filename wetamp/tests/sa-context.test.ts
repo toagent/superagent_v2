@@ -107,7 +107,11 @@ test('settled package keeps the original context when its attempt is unchanged',
   expect(readFileSync(pack, 'utf8')).toBe('original pack');
 });
 
-const packWith = (patch: Record<string, unknown>, files: Record<string, string>): string => {
+const packWith = (
+  patch: Record<string, unknown>,
+  files: Record<string, string>,
+  brief = 'TASK'
+): string => {
   const gen = tmp(),
     worktree = tmp(),
     fixture = join(import.meta.dir, 'fixtures/plan-two-pkgs.json');
@@ -116,7 +120,7 @@ const packWith = (patch: Record<string, unknown>, files: Record<string, string>)
   mkdirSync(join(gen, 'briefs'));
   mkdirSync(join(worktree, 'src'));
   writeFileSync(join(gen, 'plan.json'), JSON.stringify(plan));
-  writeFileSync(join(gen, 'briefs/core.md'), 'TASK');
+  writeFileSync(join(gen, 'briefs/core.md'), brief);
   for (const [rel, body] of Object.entries(files)) writeFileSync(join(worktree, rel), body);
   return contextPack(gen, {
     node: 'code-core',
@@ -229,4 +233,54 @@ test('sa-context writes identical single-line warmAccept across standard, no-ski
   };
   runCase('repair-core', { INPUTS_CONTEXT_PACKAGES: '' }, 'core');
   runCase('fix-m1', { INPUTS_CONTEXT_PACKAGES: JSON.stringify(['core', 'api']) }, 'core,api');
+});
+
+test('contextPack focuses >400-line files on brief symbols with import header and falls back on zero hits', () => {
+  const big = Array.from({ length: 450 }, (_, i) =>
+    i === 0
+      ? "import { foo } from './foo';"
+      : i === 149
+        ? 'export function fourthAction() { return 4; }'
+        : i === 249
+          ? 'export function targetAction() { return 1; }'
+          : i === 269
+            ? 'export function nearHelper() { return 2; }'
+            : i === 409
+              ? 'export function thirdAction() { return 3; }'
+              : `// big ${i + 1}`
+  );
+  const plain = Array.from({ length: 420 }, (_, i) => `// plain ${i + 1}`);
+  const pack = packWith(
+    { scope: { write: ['src/big.ts'], read_hint: ['src/plain.ts'] } },
+    { 'src/big.ts': big.join('\n') + '\n', 'src/plain.ts': plain.join('\n') + '\n' },
+    '修改 `targetAction` 与 `nearHelper()`，顺便核对 thirdAction 和 fourthAction。'
+  );
+  for (const needle of [
+    '## 源码 src/big.ts\n共 450 行；行 1-30, 245-325, 405-450；符号 targetAction, nearHelper, thirdAction',
+    "import { foo } from './foo';",
+    'export function targetAction() { return 1; }',
+    'export function nearHelper() { return 2; }',
+    'export function thirdAction() { return 3; }',
+    '## 源码 src/plain.ts\n共 420 行；行 1-200；已截断：仅前 200 行',
+  ])
+    expect(pack).toContain(needle);
+  expect(pack).not.toContain('fourthAction()');
+  expect(pack).not.toContain('// big 100');
+});
+
+test('contextPack skips import header when first symbol window starts <=35 and enforces 48KB cap', () => {
+  const top = Array.from({ length: 420 }, (_, i) =>
+    i === 19 ? 'export function earlyFn() { return 1; }' : `// top ${i + 1}`
+  );
+  const giant = Array.from({ length: 420 }, (_, i) =>
+    i === 249 ? 'export function giantFn() {' : `// ${'x'.repeat(1200)} ${i + 1}`
+  );
+  const pack = packWith(
+    { scope: { write: ['src/top.ts'], read_hint: ['src/giant.ts'] } },
+    { 'src/top.ts': top.join('\n') + '\n', 'src/giant.ts': giant.join('\n') + '\n' },
+    '更新 `earlyFn` 与 `giantFn`。'
+  );
+  expect(pack).toContain('## 源码 src/top.ts\n共 420 行；行 15-75；符号 earlyFn');
+  expect(pack).not.toContain('// top 1\n');
+  expect(pack).toContain('## 源码 src/giant.ts\n共 420 行；不内联（48KB 上限）');
 });

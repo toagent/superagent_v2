@@ -5963,6 +5963,83 @@ test('clean-sync diff-* reuses prior acceptance when upstream is disjoint and re
   expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
 });
 
+test('clean-sync diff-* reuses acceptance under explicit_review=1 without skipping review and reruns on contract drift', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    p = join(root, 'plan.json'),
+    pol = join(root, 'policy.json'),
+    counter = join(root, 'n');
+  const commit = (file: string, content: string, msg: string) => {
+    mkdirSync(join(repo, file, '..'), { recursive: true });
+    writeFileSync(join(repo, file), content);
+    sh(`git add '${file}' && git -c user.name=t -c user.email=t@l commit -qm '${msg}'`, repo);
+    return sh('git rev-parse HEAD', repo).trim();
+  };
+  writeFileSync(pol, JSON.stringify(snapshotPolicy(loadTiers())));
+  writeFileSync(
+    p,
+    JSON.stringify({
+      packages: [
+        {
+          id: 'a',
+          scope: { write: ['src/'], read_hint: ['shared/api.ts'] },
+          accept: [{ cmd: `echo x >> '${counter}'`, timeout_s: 5, cache: true }],
+        },
+      ],
+    })
+  );
+  const start = sh('git rev-parse HEAD', repo).trim();
+  sh('git checkout -qb pkg', repo);
+  const pkgHead = commit('src/a.ts', 'export const a = 1;\n', 'pkg work');
+  const baseIn = { kind: 'accept', plan: p, pkgs: 'a', risk: 'G1', policy: pol };
+  const verified = runScript(
+    repo,
+    { ...baseIn, tag: 'verify-a', base: start, target_tip: start },
+    SCRIPT
+  );
+  expect(verified.out, verified.err).toMatchObject({ ok: true });
+  const evidence = join(verified.art, 'verify-a.json');
+  sh('git checkout -q main', repo);
+  const cleanUp = commit('other/u.ts', 'export const u = 1;\n', 'upstream disjoint');
+  sh('git checkout -q pkg && git -c user.name=t -c user.email=t@l merge --no-edit -q main', repo);
+  const diffIn = {
+    ...baseIn,
+    base: cleanUp,
+    scope_base: start,
+    target_tip: cleanUp,
+    explicit_review: '1',
+    checkpoint_head: pkgHead,
+    acceptance_evidence: evidence,
+  };
+  const reused = runScript(repo, { ...diffIn, tag: 'diff-m1-r1' }, SCRIPT);
+  expect(reused.out, reused.err).toMatchObject({
+    ok: true,
+    carried_hit: false,
+    review_eligible: true,
+  });
+  expect(readFileSync(counter, 'utf8')).toBe('x\n');
+  expect(readFileSync(join(reused.art, 'diff-m1-r1.log'), 'utf8')).toContain(
+    '# reused stable acceptance from'
+  );
+  expect(runScript(repo, { ...diffIn, tag: 'diff-m1-r2', risk: 'G2' }, SCRIPT).out).toMatchObject({
+    ok: true,
+  });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\n');
+  const drifted = join(root, 'drifted.json'),
+    art3 = join(root, 'art3');
+  mkdirSync(art3, { recursive: true });
+  writeFileSync(
+    drifted,
+    JSON.stringify({ ...JSON.parse(readFileSync(evidence, 'utf8')), contract_hash: '0'.repeat(64) })
+  );
+  expect(
+    runScript(repo, { ...diffIn, tag: 'diff-m1-r3', acceptance_evidence: drifted }, SCRIPT, {
+      ARTIFACTS_DIR: art3,
+    }).out
+  ).toMatchObject({ ok: true });
+  expect(readFileSync(counter, 'utf8')).toBe('x\nx\nx\n');
+});
+
 test('contextChecksFromGen aligns RoleContext environment across sa-check and sa-context while keeping per-check cache isolation', () => {
   const gen = tmp(),
     art = join(gen, 'art'),

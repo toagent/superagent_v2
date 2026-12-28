@@ -1524,11 +1524,11 @@ const completeCommandResults = (prior: Accept | undefined, checks: readonly Chec
   ) === true;
 
 // prettier-ignore
-export function acceptanceContractHash(): string {
+export function acceptanceContractHash(base = env('BASE'), targetTip = env('TARGET_TIP')): string {
   const p = plan(),
     ids = env('PKGS').split(',').filter(Boolean),
     checks = p.packages.filter(k => ids.includes(k.id)).flatMap(k => k.accept);
-  return sha(cacheJson([p, ids, (env('SCOPE_PKGS') || env('PKGS')).split(','), env('BASE'), env('TARGET_TIP'), env('RISK'), environmentIdentity(projectEnvironment(process.env), checks), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
+  return sha(cacheJson([p, ids, (env('SCOPE_PKGS') || env('PKGS')).split(','), base, targetTip, env('RISK'), environmentIdentity(projectEnvironment(process.env), checks), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
 }
 // prettier-ignore
 export function reusableAcceptance(prior: Accept | undefined, head: string): boolean {
@@ -1550,25 +1550,39 @@ function reusableNodeAcceptance(prior: Accept | undefined, head: string): boolea
   );
 }
 
+function cleanSyncContractMatches(evidence: Accept, base: string): boolean {
+  if (!evidence.contract_hash) return false;
+  if (evidence.contract_hash === acceptanceContractHash()) return true;
+  const tip = env('TARGET_TIP');
+  if (!base || !evidence.head || (tip && tip !== base)) return false;
+  const priorBase = auxiliary(['git', 'merge-base', evidence.head, base]);
+  const prev = priorBase.exitCode === 0 ? priorBase.stdout.toString().trim() : '';
+  return (
+    !!prev &&
+    (evidence.contract_hash === acceptanceContractHash(prev, prev) ||
+      evidence.contract_hash === acceptanceContractHash(prev, ''))
+  );
+}
+
 function reusableCleanSyncAcceptance(
   evidence: Accept | undefined,
   head: string,
+  base: string,
   hash: string,
   tag: string,
   checks: readonly Check[],
   covered: readonly Pkg[],
-  baseChanges: readonly { paths: string[] }[],
-  reviewRequired: boolean
+  baseChanges: readonly { paths: string[] }[]
 ): boolean {
   if (
     !tag.startsWith('diff-') ||
-    reviewRequired ||
     !hash ||
     evidence?.ok !== true ||
     evidence.workspace_clean !== true ||
     evidence.diff_hash !== hash ||
     !evidence.head ||
     evidence.head === head ||
+    !cleanSyncContractMatches(evidence, base) ||
     !checks.every(c => c.cache !== false) ||
     !completeCommandResults(evidence, checks)
   )
@@ -1752,16 +1766,7 @@ async function acceptOnce(
   const prior =
     evidence &&
     (reusableNodeAcceptance(evidence, head) ||
-      reusableCleanSyncAcceptance(
-        evidence,
-        head,
-        hash,
-        tag,
-        checks,
-        covered,
-        baseChanges,
-        scope.review_required || env('EXPLICIT_REVIEW') === '1'
-      ))
+      reusableCleanSyncAcceptance(evidence, head, base, hash, tag, checks, covered, baseChanges))
       ? evidence
       : undefined;
   const rerun =
