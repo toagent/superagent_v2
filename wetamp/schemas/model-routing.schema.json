@@ -12,7 +12,12 @@
     "coder": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [{ "required": ["models"] }, { "required": ["by_kind"] }],
+      "anyOf": [
+        { "required": ["models"] },
+        { "required": ["by_kind"] },
+        { "required": ["by_size"] },
+        { "required": ["escalate_on_repair"] }
+      ],
       "dependentRequired": { "share": ["models"] },
       "properties": {
         "models": { "$ref": "#/$defs/models" },
@@ -28,7 +33,24 @@
               "properties": { "share": { "$ref": "#/$defs/share" } }
             }
           }
-        }
+        },
+        "by_size": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[SML]$": {
+              "type": "object",
+              "additionalProperties": false,
+              "anyOf": [{ "required": ["models"] }, { "required": ["share"] }],
+              "properties": {
+                "models": { "$ref": "#/$defs/models" },
+                "share": { "$ref": "#/$defs/share" }
+              }
+            }
+          }
+        },
+        "escalate_on_repair": { "type": "boolean" }
       }
     },
     "reviewer": {
