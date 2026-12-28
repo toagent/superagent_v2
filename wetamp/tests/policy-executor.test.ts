@@ -1056,13 +1056,15 @@ test('runtime scales coding effort and injects env for all three providers', asy
     const e = seen!.env!;
     return `${e.SA_PKG_SIZE}/${e.SA_PKG_THOROUGH}/${e.SA_CODEX_EFFORT}/${seen!.nodeConfig?.effort ?? '-'}/${e.SUPERAGENT_ROLE ?? '-'}`;
   };
-  for (const [p, mode, ef, role] of [
-    ['codex', 'single:chatgpt', true, '-'],
-    ['claude', 'single:claude', true, '-'],
-    ['agy', 'single:gemini', false, 'general'],
+  for (const [p, mode, hi, role] of [
+    ['codex', 'single:chatgpt', 'high', '-'],
+    ['claude', 'single:claude', 'medium', '-'],
+    ['agy', 'single:gemini', '-', 'general'],
   ] as const) {
-    expect(await probe(p, 'code-s', mode)).toBe(`S/0/medium/${ef ? 'medium' : '-'}/${role}`);
-    expect(await probe(p, 'code-w', mode)).toBe(`S/1/high/${ef ? 'high' : '-'}/${role}`);
+    expect(await probe(p, 'code-s', mode)).toBe(
+      `S/0/medium/${hi === '-' ? '-' : 'medium'}/${role}`
+    );
+    expect(await probe(p, 'code-w', mode)).toBe(`S/1/high/${hi}/${role}`);
   }
   for (const [n, w] of [
     ['repair-s', 'S/0/medium/medium/-'],
@@ -1395,4 +1397,86 @@ test('claude second-layer repair enforces toolless execContext, token accounting
       )
     ).rejects.toThrow('external-abort');
   }
+});
+
+test('claude requests inject thinking caps, effort ceiling, and role denied_tools', async () => {
+  const s = runtimeFixture();
+  s.plan.console = 'codex';
+  s.tiers.routing.coder.models.push('gemini-4-neon-high');
+  s.tiers.routing.reviewer.by_risk = {};
+  s.tiers.policy.effort.G0 = 'low';
+  writeFileSync(s.policyPath, JSON.stringify(snapshotPolicy(s.tiers)));
+  writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), '{"risk":"G2"}');
+  const cap = async (
+    p: 'claude' | 'codex' | 'agy',
+    nodeId: string,
+    mode?: string,
+    extra?: Record<string, string>
+  ) => {
+    s.plan.mode = mode;
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    let seen: SendQueryOptions | undefined;
+    const f = fake(opts => ((seen = opts), success));
+    const env = {
+      ...(p === 'agy' ? agyReady(s.root) : {}),
+      SA_POLICY_PATH: s.policyPath,
+      ...extra,
+    };
+    await inRuntime(s.root, () =>
+      collect(
+        wrapPolicyProvider(f, p, () => f.sendQuery).sendQuery('p', s.root, undefined, {
+          env,
+          nodeConfig: { nodeId },
+        })
+      )
+    );
+    return seen!;
+  };
+  const baseDenied = ['Agent', 'Task', 'WebSearch', 'WebFetch'];
+  expect(await cap('claude', 'code-core', 'single:claude')).toMatchObject({
+    env: { MAX_THINKING_TOKENS: '8192' },
+    nodeConfig: { denied_tools: baseDenied },
+  });
+  expect(await cap('claude', 'fix-m1-r2', 'single:claude')).toMatchObject({
+    env: { MAX_THINKING_TOKENS: '8192' },
+    nodeConfig: { effort: 'medium', denied_tools: baseDenied },
+  });
+  expect(
+    (await cap('claude', 'code-core', 'single:claude', { MAX_THINKING_TOKENS: '2048' })).env
+      ?.MAX_THINKING_TOKENS
+  ).toBe('2048');
+  writePolicyAttempts(s.artifacts, [
+    { id: 'a1', node: 'code-core', provider: 'codex', model: pool[0].model, status: 'completed' },
+  ]);
+  expect(await cap('claude', 'review-m1-r1')).toMatchObject({
+    env: { MAX_THINKING_TOKENS: '4096' },
+    nodeConfig: {
+      effort: 'medium',
+      denied_tools: [...baseDenied, 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
+    },
+  });
+  s.plan.packages[0].risk = 'G0';
+  writeFileSync(join(s.artifacts, 'diff-m1-r1.json'), '{"risk":"G0"}');
+  expect((await cap('claude', 'review-m1-r1')).nodeConfig?.effort).toBe('low');
+  for (const [p, mode] of [
+    ['codex', 'single:chatgpt'],
+    ['agy', 'single:gemini'],
+  ] as const) {
+    const o = await cap(p, 'code-core', mode);
+    expect([o.env?.MAX_THINKING_TOKENS, o.nodeConfig?.denied_tools]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  }
+});
+
+test('tiers reviewer R1 is medium and sa-review aligns readonly/blocker contract', () => {
+  expect(loadTiers().policy.effort.reviewer.R1).toBe('medium');
+  const doc = readFileSync(
+    join(import.meta.dir, '../templates/.archon/commands/sa-review.md'),
+    'utf8'
+  );
+  expect(doc).toContain('严禁在评审会话中复跑测试或构建');
+  expect(doc).toContain('第 1 轮存在 open 的 blocker → `FAIL`');
+  expect(doc).not.toContain('G2 时存在 open 的 high');
 });
