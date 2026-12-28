@@ -98,7 +98,8 @@ export interface GcAction {
     | 'job'
     | 'supervise_lock'
     | 'engine_verify'
-    | 'plan';
+    | 'plan'
+    | 'test_cas';
   action: 'removed' | 'skipped' | 'would_remove';
   reason: string;
   path?: string;
@@ -542,6 +543,7 @@ const GEN_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const SUPERVISE_LOCK_RETENTION_MS = 24 * 60 * 60_000;
 export const ENGINE_VERIFY_RETENTION_MS = 24 * 60 * 60_000;
 export const PLAN_RETENTION_MS = GEN_RETENTION_MS;
+export const TEST_CAS_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 const latestMtimeMs = (path: string, st: { mtimeMs: number; isDirectory(): boolean }): number => {
   let latest = st.mtimeMs;
@@ -746,6 +748,35 @@ export function collectEngineVerify(dryRun: boolean, now = Date.now()): GcAction
   } finally {
     held.release();
   }
+}
+
+export function collectTestCas(dryRun: boolean, now = Date.now()): GcAction[] {
+  const out: GcAction[] = [],
+    root = resolve(home().sa, 'cache', 'test-cas');
+  try {
+    if (!existsSync(root)) return out;
+    if (lstatSync(root).isSymbolicLink()) throw new Error('test-cas root symlink retained');
+    const casRoot = realpathSync(root);
+    for (const entry of readdirSync(casRoot, { withFileTypes: true })) {
+      const name = entry.name;
+      // prettier-ignore
+      if (!name.endsWith('.json') || name === 'test-timings.json' || name.startsWith('.key') || name.includes('.tmp')) continue;
+      const path = resolve(casRoot, name);
+      try {
+        if (!isPathInside(casRoot, path)) throw new Error('test-cas path outside root');
+        const st = lstatSync(path);
+        if (!st.isFile() || now - st.mtimeMs <= TEST_CAS_RETENTION_MS) continue;
+        if (!dryRun) rmSync(path, { force: true });
+        // prettier-ignore
+        out.push({ run_id: name, object: 'test_cas', action: dryRun ? 'would_remove' : 'removed', reason: 'test-cas entry older than 7 days', path });
+      } catch (e) {
+        out.push({ run_id: name, object: 'test_cas', action: 'skipped', reason: String(e), path });
+      }
+    }
+  } catch (e) {
+    out.push({ run_id: '*', object: 'test_cas', action: 'skipped', reason: String(e), path: root });
+  }
+  return out;
 }
 
 export function collectPlans(dryRun: boolean, now = Date.now()): GcAction[] {
@@ -1166,5 +1197,5 @@ export function gc(
     out.push({ run_id: '*', object: 'worktree', action: 'skipped', reason: String(e) });
   }
   // prettier-ignore
-  return [...out, ...collectLive(dryRun), ...collectJobs(dryRun), ...collectGen(dryRun), ...collectEngineSnapshots(dryRun), ...collectSuperviseLocks(dryRun), ...collectEngineVerify(dryRun), ...collectPlans(dryRun)];
+  return [...out, ...collectLive(dryRun), ...collectJobs(dryRun), ...collectGen(dryRun), ...collectEngineSnapshots(dryRun), ...collectSuperviseLocks(dryRun), ...collectEngineVerify(dryRun), ...collectPlans(dryRun), ...collectTestCas(dryRun)];
 }

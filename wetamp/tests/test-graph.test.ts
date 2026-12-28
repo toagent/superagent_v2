@@ -202,3 +202,21 @@ test('R3: planLptTestBatches 小集单批合并、大集 LPT 均衡装箱（最�
   expect(twoSlow.length).toBe(2);
   expect(twoSlow.map(b => b.estimatedMs)).toEqual([10000, 10000]);
 });
+
+// prettier-ignore
+test('R2: 追踪字面量引用的非代码数据夹具并在单字节修改后使 Merkle 与 CAS 失配', () => {
+  const repo = makeTempDir('sa-tg-fix-'), casDir = join(makeTempDir('sa-tg-fix-cas-'), 'store'), env = { NODE_ENV: 'test' };
+  createFixtureRepo(repo);
+  for (const [rel, c] of Object.entries({ 'wetamp/tests/fixtures/sample.sql': 'SELECT 1;\n', 'testdata/case1.yaml': 'k: v1\n', 'wetamp/src/data.csv': 'a,b\n1,2\n', 'wetamp/src/reader.ts': 'export const R = ["./data.csv", "testdata/case1.yaml"];\n', 'wetamp/tests/fix.test.ts': 'import { R } from "../src/reader";\nexport const F = [R, "./fixtures/sample.sql"];\n' })) { mkdirSync(dirname(join(repo, rel)), { recursive: true }); writeFileSync(join(repo, rel), c); }
+  const g1 = tg.buildTestDependencyGraph(repo), m1 = g1.testMerkleRoot('wetamp/tests/fix.test.ts');
+  expect(g1.testInputs('wetamp/tests/fix.test.ts')).toEqual(['testdata/case1.yaml', 'wetamp/src/data.csv', 'wetamp/src/reader.ts', 'wetamp/tests/fix.test.ts', 'wetamp/tests/fixtures/sample.sql']);
+  expect(g1.affectedTests(['wetamp/tests/fixtures/sample.sql'])).toEqual(['wetamp/tests/fix.test.ts']);
+  expect(tg.recordTestFileCas(g1, 'wetamp/tests/fix.test.ts', 50, { casDir, env })).toBe(true);
+  expect(tg.lookupTestFileCas(g1, 'wetamp/tests/fix.test.ts', { casDir, env }).hit).toBe(true);
+  writeFileSync(join(repo, 'wetamp/tests/fixtures/sample.sql'), 'SELECT 2;\n');
+  const g2 = tg.buildTestDependencyGraph(repo), m2 = g2.testMerkleRoot('wetamp/tests/fix.test.ts');
+  expect(m2).not.toBe(m1);
+  expect(tg.lookupTestFileCas(g2, 'wetamp/tests/fix.test.ts', { casDir, env }).hit).toBe(false);
+  writeFileSync(join(repo, 'testdata/case1.yaml'), 'k: v2\n');
+  expect(tg.buildTestDependencyGraph(repo).testMerkleRoot('wetamp/tests/fix.test.ts')).not.toBe(m2);
+});

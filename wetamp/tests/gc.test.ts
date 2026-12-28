@@ -37,6 +37,7 @@ import {
   collectEngineVerify,
   collectPlans,
   collectSuperviseLocks,
+  collectTestCas,
   gc as collect,
 } from '../src/gc';
 import { fixturePlan, gitRepo, tmp } from './helpers';
@@ -1247,4 +1248,21 @@ test('plans gc removes old unreferenced plans and preserves referenced, fresh, b
   for (const keep of [freshFile, refFile, link, outside]) expect(existsSync(keep)).toBe(true);
   writeFileSync(ledgerPath(f.id), '{');
   expect(collectPlans(false)[0]).toMatchObject({ run_id: '*', object: 'plan', action: 'skipped' });
+});
+
+// prettier-ignore
+test('test-cas gc removes expired json entries and preserves keys, temps, timings, fresh entries, and symlinks', () => {
+  const root = tmp(), cas = join(root, 'cache', 'test-cas'), outside = join(tmp(), 'outside-cas.json'), old = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+  process.env.SUPERAGENT_HOME = root;
+  mkdirSync(cas, { recursive: true });
+  const expired = join(cas, 'expired.json'), fresh = join(cas, 'fresh.json'), key = join(cas, '.key'), keyTmp = join(cas, '.key-123'), tmpFile = join(cas, 'a.tmp.json'), timings = join(cas, 'test-timings.json'), link = join(cas, 'link.json');
+  for (const p of [expired, fresh, key, keyTmp, tmpFile, timings, outside]) writeFileSync(p, '{}');
+  for (const p of [expired, key, keyTmp, tmpFile, timings, outside]) utimesSync(p, old, old);
+  symlinkSync(outside, link);
+  expect(collectTestCas(true).map(e => [e.run_id, e.object, e.action])).toEqual([['expired.json', 'test_cas', 'would_remove']]);
+  expect(gc(true).filter(e => e.object === 'test_cas').map(e => e.action)).toEqual(['would_remove']);
+  expect(existsSync(expired)).toBe(true);
+  expect(gc(false).filter(e => e.object === 'test_cas').map(e => [e.run_id, e.action])).toEqual([['expired.json', 'removed']]);
+  expect(existsSync(expired)).toBe(false);
+  for (const keep of [fresh, key, keyTmp, tmpFile, timings, link, outside]) expect(existsSync(keep)).toBe(true);
 });

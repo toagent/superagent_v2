@@ -26,11 +26,14 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.cache',
   TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/,
   HEAVY_MUTATION_RE = /(?:^|\/)tests\/scenarios\/mutations-[^/]+\.test\.ts$/,
   TYPECHECK_EXT_RE = /\.(?:ts|tsx|mts|cts|json)$/,
+  DATA_FILE_RE = /\.(?:sh|json|toml|lockb?|sql|ya?ml|csv|xml|md|txt)$/i,
+  FIXTURE_DIR_RE = /(?:^|\/)(?:fixtures|testdata)\//,
   CODE_LOADERS: Partial<Record<string, 'ts' | 'tsx' | 'js' | 'jsx'>> = { '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx' },
   RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json'],
   JS_TO_TS: Partial<Record<string, string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx'], '.mjs': ['.mts', '.ts', '.mjs'], '.cjs': ['.cts', '.ts', '.cjs'] },
   TRANSPILERS = { ts: new Bun.Transpiler({ loader: 'ts' }), tsx: new Bun.Transpiler({ loader: 'tsx' }), js: new Bun.Transpiler({ loader: 'js' }), jsx: new Bun.Transpiler({ loader: 'jsx' }) },
   LITERAL_DEP_RE = /((?:templates\/\.archon\/scripts|scripts|hooks|schemas|secrets)\/[\w./-]+)|(?:^|['"`\s(/])\.archon\/scripts\/([\w.-]+)|\b(tiers\.json|rules\.json)\b/g,
+  FIXTURE_LITERAL_RE = /(['"`])([\w.-]+(?:\/[\w.-]+)+)\1|\$\{[^}\r\n]+\}\/([\w.-]+(?:\/[\w.-]+)*)(?=['"`])/g,
   TRANSIENT_ENV_EXACT = new Set('PWD OLDPWD TMPDIR TMP TEMP HOME PATH SHLVL TERM TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM SHELL USER LOGNAME HOSTNAME ARTIFACTS_DIR STATE_DIR LOG_DIR ADOPTED_RUN_DIR WORKFLOW_ID BASE_BRANCH USER_MESSAGE ARGUMENTS LOOP_USER_INPUT LOOP_PREV_OUTPUT REJECTION_REASON CONTEXT EXTERNAL_CONTEXT ISSUE_CONTEXT TYPED_ARTIFACTS_FILE ARCHON_NODE_EXECUTION CHECKPOINT_HEAD TARGET_TIP BASE_REF RUN_START PACKAGE_ID NODE_ID CLAUDECODE ARCHON_HOME SSH_AUTH_SOCK SSH_TTY TMUX TMUX_PANE XPC_FLAGS XPC_SERVICE_NAME LaunchInstanceID SECURITYSESSIONID ITERM_SESSION_ID'.split(' ')),
   TRANSIENT_ENV_PREFIXES = ['_', 'GIT_', 'ORCA_', 'CLAUDE_', 'CODEX_', 'AGY_', 'ATTEMPT_', 'INPUTS_', 'ARCHON_'],
   SUPERAGENT_TRANSIENT_RE = /^SUPERAGENT_(?:HOME|ROLE|MEMORY|WRITE_ROOTS|TEST_CAS_DIR|TEST_TIMINGS_PATH|RUN|SESSION|WORKTREE|PLAN|GEN|DIR|PATH|ARTIFACTS|NODE|PKG|PACKAGE|ATTEMPT|DISPATCH|LOG|STATE|TMP)|^SUPERAGENT_.*(?:_DIR|_PATH|_ROOT|_HOME|_FILE|_ID|_ROLE)$|^SA_(?:HEAVY_|ENGINE_VERIFY_|ENGINE_PROMOTER_|ENGINE_TIMED_|SERVED_RUN|HISTORICAL_RUN|COORD_ADMISSION)/;
@@ -100,7 +103,7 @@ function walkDir(root: string, relDir: string, out: string[]): void {
     for (const e of entries) {
       const rel = posix.join(cur, e.name);
       if (e.isDirectory() && !SKIP_DIRS.has(e.name) && (e.name !== '.archon' || posix.basename(cur) === 'templates')) stack.push(rel);
-      else if (e.isFile() && (CODE_LOADERS[extname(rel)] || /\.(?:sh|json|toml|lockb?)$/.test(rel))) out.push(rel);
+      else if (e.isFile() && (CODE_LOADERS[extname(rel)] || DATA_FILE_RE.test(rel) || FIXTURE_DIR_RE.test(rel))) out.push(rel);
     }
   }
 }
@@ -135,19 +138,28 @@ function resolveImportSpec(root: string, importer: string, spec: string, nodes: 
   return resolveCandidate(root, nodes, parts.length > 2 ? `packages/${parts[1]}/src/${parts.slice(2).join('/')}` : `packages/${parts[1]}/src`, true);
 }
 // prettier-ignore
+const isFixtureTarget = (t: string): boolean => !GLOBAL_CONFIG_RE.test(t) && (FIXTURE_DIR_RE.test(t) || (!CODE_LOADERS[extname(t)] && DATA_FILE_RE.test(t)));
+// prettier-ignore
 function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestGraphNode>, add: (t: string) => void): void {
-  const tryAdd = (c: string) => { const n = c.replace(/[./]+$/, ''); if (nodes.has(n)) add(n); else {
+  const tryAdd = (c: string, filter?: (t: string) => boolean, localOnly = false) => {
+    const n = c.replace(/[./]+$/, '');
+    if (!n) return;
+    const emit = (t: string) => { if (!filter || filter(t)) add(t); };
+    if (c.startsWith('./') || c.startsWith('../')) { const t = posix.normalize(posix.join(posix.dirname(relPath), n)); if (!t.startsWith('..') && nodes.has(t)) emit(t); return; }
+    if (!localOnly && nodes.has(n)) { emit(n); return; }
     for (let dir = posix.dirname(relPath); dir !== '.'; dir = posix.dirname(dir)) {
       const candidate = posix.join(dir, n);
-      if (nodes.has(candidate)) { add(candidate); return; }
+      if (nodes.has(candidate)) { emit(candidate); return; }
+      if (localOnly) return;
     }
-  } };
+  };
   for (const m of text.matchAll(LITERAL_DEP_RE)) {
     if (m[1]) tryAdd(m[1]);
     else if (m[2]) tryAdd(`templates/.archon/scripts/${m[2]}`);
     else if (m[3] === 'tiers.json') tryAdd('tiers.json');
     else if (m[3] === 'rules.json') tryAdd('.superagent/rules.json');
   }
+  for (const m of text.matchAll(FIXTURE_LITERAL_RE)) { if (m[2]) tryAdd(m[2], isFixtureTarget); else if (m[3]) tryAdd(m[3], isFixtureTarget, !m[3].includes('/')); }
   if (relPath.endsWith('.sh')) for (const m of text.matchAll(/SCRIPT_DIR\/([\w.-]+)/g)) tryAdd(`${posix.dirname(relPath)}/${m[1]}`);
 }
 // prettier-ignore
