@@ -62,7 +62,21 @@ const READ_TOOLS = new Set([
   'find_by_name',
   'grep_search',
 ]);
-const NON_MCP_BUILTIN = new Set(['StructuredOutput', 'Task', 'spawn_agent', 'invoke_subagent']);
+const NON_MCP_BUILTIN = new Set([
+  'StructuredOutput',
+  'Task',
+  'spawn_agent',
+  'invoke_subagent',
+  'TodoWrite',
+  'TodoRead',
+  'TaskCreate',
+  'TaskUpdate',
+  'TaskList',
+  'TaskGet',
+  'ToolSearch',
+  'Skill',
+  'Think',
+]);
 const FILE_READ_TOOLS = new Set(['Read', 'read_file', 'view_file']);
 const RG_GLOB_TOOLS = new Set(['Grep', 'Glob', 'grep_search', 'find_by_name']);
 const CGM_TOOLS = new Set([
@@ -257,6 +271,10 @@ interface TimingRow {
   created_at?: string;
   data?: unknown;
 }
+export interface AttemptTiming {
+  first_edit_ms: number | 'n/a' | 'unknown';
+  unrecognized_by_name?: Record<string, number>;
+}
 interface Interval {
   start: string;
   end: string;
@@ -392,12 +410,17 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
     // Only positive gaps BETWEEN batches count; window edges are not round trips.
     const turns = measurable ? Math.max(0, union.length - 1) : 'unknown' as const;
     const edit = unique.find(e => editAction(e.event) !== false);
-    const firstEdit = complete ? (edit ? editAction(edit.event) === true
-      ? utcClock(edit.observedAt) - utcClock(first.observedAt) : 'unknown' : null) : 'unknown';
+    const firstEdit = !complete || (edit && editAction(edit.event) === 'unknown') ? 'unknown' as const
+      : edit ? Math.max(0, utcClock(edit.observedAt) - utcClock(first.observedAt)) : 'n/a' as const;
     const agentRanAcceptance = unique.filter(e => {
       const command = providerCommand(e.event);
       return command !== undefined && (acceptance.has(command) || acceptance.has(stripLeadingRedact(command)));
     }).length;
+    const names = new Map<string, number>();
+    const recordUnknown = (name: string) => {
+      unrecognized++;
+      names.set(name, (names.get(name) ?? 0) + 1);
+    };
     let actionCount = 0, cmdCount = 0, explore = 0, unrecognized = 0, mcpCalls = 0, codegraphCalls = 0, rgGlobCalls = 0, postGraphRereads = 0;
     const graphCallIds = new Set<string>();
     const graphFiles = new Set<string>();
@@ -419,7 +442,7 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
         cmdCount++;
         const input = 'rawInput' in action ? object(action.rawInput) : undefined;
         const text = input?.command ?? input?.cmd ?? input?.CommandLine ?? action.title;
-        if (typeof text !== 'string') { unrecognized++; continue; }
+        if (typeof text !== 'string') { recordUnknown(action.name); continue; }
         try {
           const parsed = shell.parse(text);
           const active = effectiveSegments(parsed.segments).filter(s => !SHELL_NEUTRAL.has(s.cmd));
@@ -441,7 +464,7 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
             codegraphCalls += shellGraph;
             if (ev.type === 'tool_call') graphCallIds.add(ev.toolCallId);
           }
-        } catch { unrecognized++; }
+        } catch { recordUnknown(action.name); }
         continue;
       }
       const mcp = classifyMcpCall(action);
@@ -463,8 +486,8 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
         }
         continue;
       }
-      if (EDIT_TOOLS.has(action.name)) continue;
-      unrecognized++;
+      if (EDIT_TOOLS.has(action.name) || NON_MCP_BUILTIN.has(action.name)) continue;
+      recordUnknown(action.name);
     }
     const recognized = complete && actionCount > 0;
     const invocation = object(object(terminal?.data)?.invocation)?.id;
@@ -479,6 +502,7 @@ export function providerTiming(runId: string, rows: readonly TimingRow[], accept
       agent_ran_acceptance: agentRanAcceptance,
       invocation_id: typeof invocation === 'string' ? invocation : 'unknown',
       cmds: recognized ? cmdCount : missing,
+      unrecognized_by_name: complete ? Object.fromEntries(names) : undefined,
       explore_ratio: recognized ? explore / actionCount : missing, unrecognized_actions: complete ? unrecognized : missing,
       mcp_calls: recognized ? mcpCalls : missing,
       codegraph_calls: recognized ? codegraphCalls : missing,

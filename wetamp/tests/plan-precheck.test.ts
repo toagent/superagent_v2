@@ -45,6 +45,20 @@ const plan = (root: string, write: string[], accept: string[]): Plan =>
     ],
   }) as Plan;
 
+test('Maven project selection warns only for recursive multi-module checks without also-make', () => {
+  const root = fixture();
+  const warnings = (cmd: string) =>
+    planPrecheck(plan(root, ['src/a'], [cmd]), root).info.filter(x => x.includes('Maven'));
+  const pom = join(root, 'pom.xml');
+  writeFileSync(pom, '<project/>');
+  expect(warnings('mvn -pl api test')).toEqual([]);
+  writeFileSync(pom, '<project><modules><module>api</module></modules></project>');
+  expect(warnings('mvn -pl api test')).toHaveLength(1);
+  expect(warnings('./mvnw --projects=api test')).toHaveLength(1);
+  for (const flag of ['-am', '--also-make', '-N', '--non-recursive'])
+    expect(warnings(`mvn -pl api ${flag} test`)).toEqual([]);
+});
+
 test('empty acceptance and unsafe scope paths block plan precheck', () => {
   const root = fixture();
   const subject = plan(root, ['src/../outside'], [' ']);

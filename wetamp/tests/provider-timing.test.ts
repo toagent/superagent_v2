@@ -33,6 +33,27 @@ const terminal = (type = 'node_completed', attempt = 'a') => ({
   created_at: at(100),
   data: { attempt: { id: attempt } },
 });
+test('task tools stay neutral before the first edit', () => {
+  const names = [
+    'TodoWrite',
+    'TodoRead',
+    'TaskCreate',
+    'TaskUpdate',
+    'TaskList',
+    'TaskGet',
+    'ToolSearch',
+    'Skill',
+    'Think',
+    'Edit',
+  ];
+  const rows = names.map((name, i) => row(i, i * 5, { type: 'tool_call', name, toolCallId: name }));
+  expect(providerTiming('r', [...rows, terminal()])[0]).toMatchObject({
+    first_edit_ms: 45,
+    unrecognized_actions: 0,
+    unrecognized_by_name: {},
+  });
+});
+
 const fixture = () => [
   row(0, 0, message),
   row(1, 10, start('x')),
@@ -260,7 +281,7 @@ test('EFFICIENCY_BUDGET parallel batches, edit clock and longest gap include win
   });
   expect(providerTiming('r', [row(0, 0, read('x')), row(1, 10, end('x'))])[0]).toMatchObject({
     model_turns: 0,
-    first_edit_ms: null,
+    first_edit_ms: 'n/a',
   });
   expect(providerTiming('r', [row(0, 0, message), row(1, 180000, message)])[0]).toMatchObject({
     longest_gap_ms: 180000,
@@ -434,6 +455,7 @@ test('explore ratio keeps parse failures and unfamiliar tools in the denominator
   expect(providerTiming('r', events)[0]).toMatchObject({
     explore_ratio: 1 / 3,
     unrecognized_actions: 2,
+    unrecognized_by_name: { shell: 1, other: 1 },
   });
   expect(providerTiming('r', [terminal()])[0]?.explore_ratio).toBe('unknown');
 });

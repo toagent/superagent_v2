@@ -27,7 +27,7 @@ import { decisionsFromSnapshot } from './decisions';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { confined } from './board/workflow';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { archonJson, archonRunIds, getRun, tail, reportRuns } from './archon';
 import { buildNodeSummaries } from '@archon/cli/commands/workflow';
 import { home, loadTiers, WETAMP } from './config';
@@ -45,7 +45,7 @@ import {
 import { Intake, intakeRoot } from './intake';
 import { type Plan } from './plan';
 import { readJobs, type Job } from './jobs';
-import { providerTiming, slowNodes } from './provider-timing';
+import { providerTiming, slowNodes, type AttemptTiming } from './provider-timing';
 import {
   normalizeTokens,
   investmentOf,
@@ -152,6 +152,7 @@ export function reportSummary(report: Record<string, unknown>): Record<string, u
     usage: Object.fromEntries(['total', 'investment', 'supplemental', 'learning', 'window'].map(k => [k, usage[k]])),
     jobs: { phase_coverage: jobs.phase_coverage }, repo_missing: (report.repo_missing as unknown[]).length,
     ...(report.codegraph ? { codegraph: report.codegraph } : {}),
+    ...(report.efficiency_telemetry ? { efficiency_telemetry: report.efficiency_telemetry } : {}),
     ...(report.full_usage ? { full_usage: Object.fromEntries(Object.entries(report.full_usage as Record<string, unknown>).filter(([k]) => ['label', 'status', 'at', 'since', 'coverage', 'total'].includes(k))) } : {}),
     unknown_counts,
     unreadable: { runs: (report.unreadable as unknown[]).length, usage: (usage.unreadable as unknown[]).length, jobs: jobs.unreadable.length },
@@ -790,6 +791,139 @@ export function reviewWhitelistReport(ls: Ledger[], since = '') {
   return reviewWhitelistStats(loadTiers().policy.risk_paths, packages);
 }
 
+function acceptToolchain(cmd: string) {
+  if (/\bbun\s+(?:run\s+)?test\b/.test(cmd)) return 'bun-test';
+  if (/\b(?:tsc|type-check)\b/.test(cmd)) return 'tsc';
+  if (/\bmvnw?\b/.test(cmd)) return 'maven';
+  if (/\bgo\s+test\b/.test(cmd)) return 'go-test';
+  if (/\bpytest\b/.test(cmd)) return 'pytest';
+  if (/\bcargo\b/.test(cmd)) return 'cargo';
+  return 'other';
+}
+
+export function efficiencyTelemetry(
+  pairs: Pair[],
+  attempts: (AttemptTiming & { node: string })[],
+  measurement: Record<string, unknown>
+) {
+  const edits = new Map<string, number[]>();
+  const names = new Map<string, number>();
+  for (const attempt of attempts) {
+    const role = authoredNodeId(attempt.node).split('-')[0];
+    if (['code', 'fix', 'repair'].includes(role) && typeof attempt.first_edit_ms === 'number') {
+      if (!edits.has(role)) edits.set(role, []);
+      edits.get(role)?.push(attempt.first_edit_ms);
+    }
+    for (const [name, count] of Object.entries(attempt.unrecognized_by_name ?? {}))
+      names.set(name, (names.get(name) ?? 0) + count);
+  }
+  const tools = new Map<
+    string,
+    { repo: string; toolchain: string; runs: number; accept_cmds: number; times: number[] }
+  >();
+  const versions = new Map<
+    string,
+    {
+      version: string;
+      size: string;
+      runs: number;
+      completed: number;
+      first_pass: number;
+      times: number[];
+    }
+  >();
+  const replaced = replacedRuns(pairs.map(p => p.ledger));
+  for (const pair of pairs) {
+    const { ledger, run } = pair;
+    const plan = planOf(ledger);
+    if (!plan) continue;
+    const repo = basename(ledger.repo);
+    const nodes = archonRunIds(ledger)
+      .flatMap(id => {
+        const row = measurement[`${ledger.run_id}/${id}`] as
+          | ReturnType<typeof measurementOf>
+          | undefined;
+        return row?.nodes ?? [];
+      })
+      .filter(n => n.type === 'verify' || n.type === 'diff');
+    const commands = plan.packages.flatMap(p => {
+      const accept = p.accept as unknown;
+      return Array.isArray(accept) ? accept.map(c => (c as { cmd: string }).cmd) : [];
+    });
+    const grouped = new Map<string, string[]>();
+    for (const command of commands) {
+      const toolchain = acceptToolchain(command);
+      grouped.set(toolchain, [...(grouped.get(toolchain) ?? []), command]);
+    }
+    for (const [toolchain, cmds] of grouped) {
+      const key = `${repo}/${toolchain}`;
+      const bucket = tools.get(key) ?? {
+        repo,
+        toolchain,
+        runs: 0,
+        accept_cmds: 0,
+        times: [] as number[],
+      };
+      bucket.runs++;
+      bucket.accept_cmds += cmds.length;
+      if (nodes.length && nodes.every(n => typeof n.cumulative_ms === 'number'))
+        bucket.times.push(nodes.reduce((total, n) => total + Number(n.cumulative_ms), 0));
+      tools.set(key, bucket);
+    }
+    const version = ledger.engine_commit?.slice(0, 8) ?? 'unknown';
+    const elapsed = runElapsedOf(pair);
+    const first = reportFirstPassOf(pair, replaced);
+    for (const size of new Set(
+      plan.packages.map(p => (p.risk === 'G0' && p.size === 'S' ? 'G0-S' : p.size))
+    )) {
+      const key = `${version}/${size}`;
+      const bucket = versions.get(key) ?? {
+        version,
+        size,
+        runs: 0,
+        completed: 0,
+        first_pass: 0,
+        times: [] as number[],
+      };
+      bucket.runs++;
+      bucket.completed += Number(!(run instanceof Error) && run.status === 'completed');
+      bucket.first_pass += Number(first === true);
+      if (elapsed !== null) bucket.times.push(elapsed);
+      versions.set(key, bucket);
+    }
+  }
+  const median = (values: number[]) => {
+    values.sort((a, b) => a - b);
+    const mid = Math.floor(values.length / 2);
+    return values.length ? (values[mid] + values[values.length - mid - 1]) / 2 : 'unknown';
+  };
+  return {
+    first_edit_by_role: Object.fromEntries(
+      [...edits].map(([role, times]) => [
+        role,
+        {
+          count: times.length,
+          p50_ms: median(times),
+          p90_ms: times[Math.ceil(times.length * 0.9) - 1],
+        },
+      ])
+    ),
+    unrecognized_action_top: [...names]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 10)
+      .map(([name, count]) => ({ name, count })),
+    by_repo_accept_toolchain: [...tools.values()].map(({ times, ...row }) => ({
+      ...row,
+      verify_diff_total_ms: times.reduce((sum, ms) => sum + ms, 0),
+      verify_diff_median_ms: median(times),
+    })),
+    by_version_size: [...versions.values()].map(({ times, ...row }) => ({
+      ...row,
+      median_ms: median(times),
+    })),
+  };
+}
+
 /**
  * 全部登记 run：summarize 计数 + usage（总计、按 run / 里程碑 / 角色 / 第几次调用）。`--events` 的输出不带 nodes，
  * 所以当前代际 getRun 供 summarize，全部代际事件流供用量；事件查不到的代际记入 usage.unreadable，不吞错。
@@ -922,6 +1056,7 @@ export function buildReport(
       s.owner?.kind === 'job' &&
       jobs.jobs.some(j => j.id === s.owner?.job_id && j.title.startsWith('memory-reflect:'))
   );
+  const efficiency = efficiencyTelemetry(pairs, attempts, measurement);
   const report = {
     ...snapshot.summary,
     ...(options.humanDecisions
@@ -950,6 +1085,9 @@ export function buildReport(
     critical_path: paths,
     measurement,
     provider_timing: timings,
+    ...(Object.keys(efficiency.first_edit_by_role).length > 0 || efficiency.unrecognized_action_top.length > 0 ||
+      efficiency.by_repo_accept_toolchain.length > 0 ||
+      efficiency.by_version_size.length > 0 ? { efficiency_telemetry: efficiency } : {}),
     codegraph: (() => {
       const ai = attempts.filter(a => a.codegraph_calls !== 'n/a');
       const known = ai.filter(

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Plan } from '../src/plan';
 import {
   buildReport,
+  efficiencyTelemetry,
   deliveryStats,
   engineComparison,
   type EngineRow,
@@ -76,6 +77,59 @@ test('review whitelist report proposes removals and additions from structured ev
   expect(result.summary.length).toBeLessThanOrEqual(20);
 });
 
+test('efficiency telemetry groups attempts and counts each run once per toolchain and size', () => {
+  const root = tmp();
+  const plan = join(root, 'plan.json');
+  writeFileSync(
+    plan,
+    JSON.stringify({
+      packages: ['a', 'b'].map(id => ({
+        id,
+        risk: 'G0',
+        size: 'S',
+        accept: [{ cmd: 'mvn test' }],
+      })),
+    })
+  );
+  const ledger = {
+    run_id: 'r',
+    archon_run_id: 'engine',
+    engine_commit: '0123456789',
+    repo: root,
+    gen_dir: root,
+    plan,
+  } as Ledger;
+  const run = { id: 'engine', status: 'completed', nodes: [] } as import('../src/archon').RunView;
+  const attempts = [10, 30].map(first_edit_ms => ({
+    node: 'code-a',
+    first_edit_ms,
+    unrecognized_by_name: { custom: 1 },
+  })) as unknown as ReturnType<typeof import('../src/provider-timing').providerTiming>;
+  expect(
+    efficiencyTelemetry([{ ledger, run }], attempts, {
+      'r/engine': {
+        nodes: [
+          { type: 'verify', cumulative_ms: 20 },
+          { type: 'diff', cumulative_ms: 5 },
+        ],
+      },
+    })
+  ).toMatchObject({
+    first_edit_by_role: { code: { count: 2, p50_ms: 20, p90_ms: 30 } },
+    unrecognized_action_top: [{ name: 'custom', count: 2 }],
+    by_repo_accept_toolchain: [
+      {
+        toolchain: 'maven',
+        runs: 1,
+        accept_cmds: 2,
+        verify_diff_total_ms: 25,
+        verify_diff_median_ms: 25,
+      },
+    ],
+    by_version_size: [{ version: '01234567', size: 'G0-S', runs: 1, completed: 1 }],
+  });
+});
+
 describe('F-22 report', () => {
   // prettier-ignore
   test('accepted package token value reports normal, anomaly, and missing prior', () => {
@@ -93,7 +147,9 @@ describe('F-22 report', () => {
       mkdirSync(join(root, 'memory'));
       writeFileSync(join(root, 'memory/priors.json'), JSON.stringify({ [JSON.stringify([root, 'ts-cli', 'S', 'G1', 'm'])]: { tokens: { p50: 100, p90: 200 } } }));
       const ledger = { run_id: 'r', archon_run_id: 'engine', repo: root, gen_dir: root, plan: join(root, 'plan.json'), workflow: 'fixture', recoveries: [] } as unknown as Ledger;
-      const value = buildReport([ledger]).token_value as { packages: { package: string; p90: unknown }[]; anomalies: { package: string; main_node: string }[] };
+      const report = buildReport([ledger]);
+      expect(report.efficiency_telemetry).toBeDefined();
+      const value = report.token_value as { packages: { package: string; p90: unknown }[]; anomalies: { package: string; main_node: string }[] };
       expect(value.packages.map(p => [p.package, p.p90])).toEqual([['normal', 200], ['hot', 200], ['new', 'unknown']]);
       expect(value.anomalies).toMatchObject([{ package: 'hot', main_node: 'code-hot' }]);
     } finally { ['SUPERAGENT_HOME', 'ARCHON_HOME', 'SA_ARCHON_BIN'].forEach((k, i) => saved[i] === undefined ? delete process.env[k] : process.env[k] = saved[i]); }

@@ -201,6 +201,8 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
   const scriptsDir = join(repo, 'wetamp/scripts');
   const engineRepo = existsSync(join(scriptsDir, 'generate-plan-schema.ts'));
   const blocking: string[] = [], info: string[] = [], tree = new Set((git(repo, 'ls-tree', '-r', '--name-only', plan.base_ref) ?? '').split(/\r?\n/).filter(Boolean));
+  const pom = join(repo, 'pom.xml');
+  const multiModule = existsSync(pom) && /<modules\s*>/.test(readFileSync(pom, 'utf8').replace(/<!--[\s\S]*?-->/g, ''));
   const tests = [...tree].filter(path => /^wetamp\/(?:scripts|tests)\/[^/]+\.test\.ts$/.test(path) && existsSync(join(repo, path)));
   const consumers = new Map<string, string[]>();
   const reportedTests = new Set<string>();
@@ -234,6 +236,10 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
     const write = pkg.scope.write, commands = pkg.accept.map(check => check.cmd);
     const readHint = pkg.scope.read_hint ?? [];
     const prefix = `[${pkg.id}] `;
+    if (multiModule && pkg.accept.some(({ cmd }) => cmd.split(/[;&|\n]/).some(part =>
+      /(?:^|\s)(?:mvn|\.\/mvnw)\s/.test(part) && /\s(?:-pl|--projects)(?:[=\s]|$)/.test(part) &&
+      !/\s(?:-am|--also-make|-N|--non-recursive)(?:\s|$)/.test(part))))
+      info.push(`${prefix}多模块 Maven 仓隔离 worktree 验收使用了 -pl 但未加 -am，建议补齐 -am 编译依赖兄弟模块`);
     if (!commands[0]?.trim()) blocking.push(`${prefix}accept[0] 缺少命令`);
     else {
       const executable = acceptanceExecutable(repo, commands[0]);
