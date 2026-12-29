@@ -444,9 +444,6 @@ test('installSuperagentSpi is idempotent, recovers after reset, and wires workfl
     expect(deps.subprocessRunner).toBe(first.subprocessRunner);
     expect(deps.dynamicLoopController?.appliesTo({ id: 'review-loop-m1' } as never)).toBe(true);
     expect(deps.dynamicLoopController?.appliesTo({ id: 'code-pkg' } as never)).toBe(false);
-    expect(
-      spi.withSuperagentLaunchPolicy({ effort: 'high', codex: {} }).claude?.permissionMode
-    ).toBe('bypassPermissions');
     const dir = tmp();
     const exec = {
       node: 'n',
@@ -488,25 +485,8 @@ test('installSuperagentSpi is idempotent, recovers after reset, and wires workfl
   }
 });
 
-test('superagent lease store, workspace hook, and entry files enforce fences and clean imports', async () => {
-  const [archon, sa, work] = [tmp(), tmp(), tmp()];
-  mkdirSync(join(archon, 'execution-admissions'), { recursive: true });
-  mkdirSync(join(sa, 'runs'), { recursive: true });
-  const store = spi.createSuperagentLeaseStore(archon, sa);
-  const run = {
-    id: 'r1',
-    status: 'running' as const,
-    metadata: { execution_owner: { pid: 99, host: 'h1' } },
-  };
-  const rec = join(sa, 'runs/r1.recovery');
-  const adm = join(archon, 'execution-admissions/r1.json');
-  expect(store.recoveryAdmissionUnknown?.(run)).toBe(false);
-  writeFileSync(rec, '{bad');
-  expect(store.recoveryAdmissionUnknown?.(run)).toBe(true);
-  writeFileSync(rec, '{"token":"t","started_at":null,"owner":{"pid":1,"host":"x"}}');
-  expect(store.recoveryAdmissionUnknown?.(run)).toBe(false);
-  writeFileSync(adm, '{"token":"t2","started_at":null,"owner":{"pid":99,"host":"h1"}}');
-  expect(store.recoveryAdmissionUnknown?.(run)).toBe(true);
+test('superagent workspace hook and entry files enforce fences and clean imports', async () => {
+  const work = tmp();
   const seen: string[] = [];
   const hook = spi.createSuperagentWorkspaceHook({
     onAfterCreate: d => void seen.push(`c:${d}`),

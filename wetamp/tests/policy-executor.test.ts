@@ -10,17 +10,16 @@ import type {
   SendQueryOptions,
 } from '@archon/provider-contract';
 import { codexDescriptor } from '@archon/providers';
-import {
-  executePolicy,
-  MODEL_FAILURE_COOLDOWN_MS,
-  wrapPolicyProvider,
-} from '../src/policy-executor';
+import { executePolicy, wrapPolicyProvider } from '../src/policy-executor';
 import { loadTiers, snapshotPolicy, type Alias } from '../src/config';
 import { recordAgyOutcome } from '../src/claude-health';
 import { loadModelRouting } from '../src/model-routing';
 import { executionTable } from '../src/execution';
 import type { Plan } from '../src/plan';
-import { executePolicy as dispatchPolicy } from '@archon/workflows/policy-dispatch';
+import {
+  executePolicy as dispatchPolicy,
+  MODEL_FAILURE_COOLDOWN_MS,
+} from '@archon/workflows/policy-dispatch';
 import { attemptIdentity, budgetUsage } from '../templates/.archon/scripts/sa-check';
 import {
   readPolicyAttempts,

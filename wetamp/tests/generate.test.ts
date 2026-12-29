@@ -12,9 +12,9 @@ import {
   generate,
   newRunId,
   renderBrief,
-  selectPrinciples,
   validateGeneratedWorkflow,
 } from '../src/generate';
+import { selectPrinciples } from '../templates/.archon/scripts/principles';
 import {
   CONSOLES,
   install,
@@ -76,7 +76,7 @@ import { REASONS } from '../src/reasons';
 import reasonMirror from '../templates/.archon/scripts/reasons.json';
 import { integrationLockTimeout, integrationNodeTimeout } from '../src/integration';
 import { loadWorkflowRunConfigFile } from '@archon/core/config/run-config';
-import { installPolicyExecutor } from '../src/policy-executor';
+import { installSuperagentSpi } from '../src/spi';
 
 const MAX_ROUNDS = reviewRoundLimit(snapshotPolicy(loadTiers()));
 const RESYNC_MAX_ROUNDS = MAX_ROUNDS;
@@ -105,7 +105,7 @@ test('principles keep the core for docs and both sections for open or mixed scop
 });
 
 test('generated run aliases pass Archon strict validation across consoles and modes', async () => {
-  installPolicyExecutor();
+  installSuperagentSpi();
   const plan = { ...fixture, repo: gitRepo(tmp()) };
   const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
   const validation = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
@@ -3127,7 +3127,7 @@ test('offline Codex lets the ordered coder chain lead on Neon or Claude; offline
   expect(runAliases('claude', tiers, 'auto', state('codex', 'gemini'))['@sa-coder'].model).toBe(
     'claude-opus-5-5'
   );
-  installPolicyExecutor();
+  installSuperagentSpi();
   const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
   const validation = spyOn(archon, 'archon').mockReturnValue({ code: 0, out: '', err: '' });
   try {
