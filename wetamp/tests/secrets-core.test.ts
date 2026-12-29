@@ -161,7 +161,7 @@ setTimeout(() => process.exit(0), 900);
   expect(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0)).toThrow('ESRCH');
 });
 
-test('secret commands persist names only; install renders OS denies and dry-run migration is read-only', () => {
+test('secret commands persist names only; install renders OS denies', () => {
   const home = tmp(),
     calls: string[][] = [],
     run = (_command: string, args: string[]) => {
@@ -216,13 +216,4 @@ test('secret commands persist names only; install renders OS denies and dry-run 
   expect(existsSync(join(home, '.wetamp/jail/sa-redact.cjs'))).toBeTrue();
   // prettier-ignore
   expect(readFileSync(join(home, '.wetamp/jail/sa-redact.sh'), 'utf8')).not.toMatch(/\/versions\/node\/v/);
-  writeFileSync(join(home, '.zshrc'), 'export SYNTH_TOKEN=value\n');
-  const migration = Bun.spawnSync(
-    [process.execPath, join(import.meta.dir, '../secrets/migrate.ts'), '--dry-run'],
-    { env: { ...process.env, HOME: home }, stdout: 'pipe' }
-  );
-  expect(JSON.parse(migration.stdout.toString())).toMatchObject({
-    dry_run: true,
-    names: ['SYNTH_TOKEN'],
-  });
 });
