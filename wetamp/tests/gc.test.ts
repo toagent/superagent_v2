@@ -1278,3 +1278,85 @@ test('engine verify gc removes stale checkout containing nested 0o555 readonly s
   expect(collectEngineVerify(false)).toEqual([expect.objectContaining({ run_id: 'deadbee', object: 'engine_verify', action: 'removed' })]);
   expect(existsSync(stale)).toBe(false);
 });
+
+// prettier-ignore
+test('snapshot gc prefetches runStatuses in dryRun and reclaims stale failed, abandoned, and missing-repo roots', () => {
+  const root = tmp(), sa = join(root, 'sa'), engine = join(sa, 'engine'), repo = join(root, 'repo'), old = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+  Object.assign(process.env, { SUPERAGENT_HOME: sa, ARCHON_HOME: join(root, 'archon'), SA_LAUNCHD_DIR: join(root, 'la') });
+  for (const d of [join(engine, 'receipts'), join(sa, 'runs'), join(root, 'archon'), repo]) mkdirSync(d, { recursive: true });
+  const shas = { curr: '1'.repeat(40), prev: '2'.repeat(40), stale: '3'.repeat(40), abandoned: '4'.repeat(40), missing: '5'.repeat(40), fresh: '6'.repeat(40) };
+  for (const sha of Object.values(shas)) mkdirSync(join(engine, sha));
+  writeFileSync(join(engine, 'receipts', `${shas.prev}.json`), JSON.stringify({ sha: shas.prev, at: '2026-01-01' }));
+  writeFileSync(join(engine, 'receipts', `${shas.curr}.json`), JSON.stringify({ sha: shas.curr, at: '2026-01-02' }));
+  symlinkSync(join(engine, shas.curr), join(engine, 'current'));
+  const db = new Database(join(root, 'archon', 'archon.db'));
+  db.run('CREATE TABLE remote_agent_workflow_runs (id TEXT, status TEXT)');
+  const addLedger = (id: string, sha: string, extra: Partial<Ledger> = {}) => {
+    db.run('INSERT INTO remote_agent_workflow_runs VALUES (?, ?)', [`archon-${id}`, 'failed']);
+    writeFileSync(ledgerPath(id), JSON.stringify({ run_id: id, archon_run_id: `archon-${id}`, plan: '', gen_dir: '/gen', repo, branch: `sa/${id}`, workflow: `sa-${id}`, console: 'codex', started_at: '', transcript: '', log: '', recoveries: [], engine_snapshot: join(engine, sha), ...extra }));
+  };
+  addLedger('stale', shas.stale); utimesSync(ledgerPath('stale'), old, old);
+  addLedger('abandoned', shas.abandoned, { rejected: 'archon-abandoned', intervention_events: [{ at: '2026-01-01', action: 'abandon', reason: 'user', origin: 'engine', source: 'superagent', ok: true }] });
+  addLedger('missing', shas.missing, { repo: join(root, 'deleted-repo') });
+  addLedger('fresh', shas.fresh);
+  db.close();
+  query = spyOn(archon, 'getRun').mockImplementation(() => { throw new Error('getRun must not be called'); });
+  const expected = [shas.stale, shas.abandoned, shas.missing].map(s => join(engine, s)).sort();
+  expect(collectEngineSnapshots(true).filter(e => e.action === 'would_remove').map(e => e.path).sort()).toEqual(expected);
+  expect(query).not.toHaveBeenCalled();
+  expect(collectEngineSnapshots(false).filter(e => e.action === 'removed').map(e => e.path).sort()).toEqual(expected);
+  for (const s of [shas.stale, shas.abandoned, shas.missing]) expect(existsSync(join(engine, s))).toBe(false);
+  for (const keep of [join(engine, shas.curr), join(engine, shas.prev), join(engine, shas.fresh), join(engine, 'receipts', `${shas.curr}.json`), ledgerPath('stale')]) expect(existsSync(keep)).toBe(true);
+});
+
+// prettier-ignore
+test('gc finalizes terminal run with missing repo and missing worktree as resources_collected without git error', () => {
+  const f = fixture('failed', false);
+  rmSync(f.path, { recursive: true, force: true });
+  rmSync(f.repo, { recursive: true, force: true });
+  const beforeCalls = gitCalls.length;
+  expect(gc(true).filter(e => e.run_id === f.id)).toEqual([]);
+  expect(loadLedger(f.id).rejected).toBeUndefined();
+  expect(gc(false).filter(e => e.run_id === f.id)).toEqual([]);
+  expect(gitCalls.slice(beforeCalls).filter(c => c.command.includes(f.repo))).toEqual([]);
+  const after = loadLedger(f.id);
+  expect(after.rejected).toBe(f.view.id);
+  expect(after.intervention_events).toContainEqual(expect.objectContaining({ action: 'abandon', reason: 'resources_collected', ok: true }));
+  expect(gc(false).filter(e => e.run_id === f.id)).toEqual([]);
+  expect(loadLedger(f.id).intervention_events).toHaveLength(1);
+});
+
+// prettier-ignore
+test('settled plans reclaim when frozen, old settled gen compacts readonly subtrees, and stale promotions clean safely', () => {
+  const f = fixture('completed', false), sa = join(f.root, 'sa'), plans = join(sa, 'plans'), genDir = join(sa, 'gen', f.id), old = new Date(Date.now() - 31 * 24 * 60 * 60_000), old8d = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+  const settledPlan = join(plans, 'settled.json'), unfrozenPlan = join(plans, 'unfrozen.json'), roDir = join(genDir, '.archon/sub'), engine = join(sa, 'engine'), promos = join(engine, 'promotions');
+  for (const d of [plans, roDir, join(engine, 'receipts'), promos]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(genDir, 'plan.json'), readFileSync(join(f.gen, 'plan.json')));
+  writeFileSync(join(genDir, 'engine.json'), '{}'); writeFileSync(join(roDir, 'f.txt'), 'x'); writeFileSync(join(genDir, 'extra.txt'), 'y');
+  writeFileSync(settledPlan, '{}'); writeFileSync(unfrozenPlan, '{}');
+  for (const p of [settledPlan, unfrozenPlan, genDir]) utimesSync(p, old, old);
+  chmodSync(join(roDir, 'f.txt'), 0o444); chmodSync(roDir, 0o555); chmodSync(join(genDir, '.archon'), 0o555);
+  f.ledger.gen_dir = genDir; f.ledger.plan = settledPlan; f.save();
+  writeFileSync(ledgerPath('unfrozen'), JSON.stringify({ ...f.ledger, run_id: 'unfrozen', archon_run_id: 'archon-unfrozen', gen_dir: join(sa, 'gen', 'missing-plan'), plan: unfrozenPlan }));
+  views.set('archon-unfrozen', { ...f.view, id: 'archon-unfrozen', status: 'completed' });
+  expect(collectPlans(true).filter(e => e.action === 'would_remove').map(e => e.run_id)).toEqual(['settled.json']);
+  expect(collectPlans(false).filter(e => e.action === 'removed').map(e => e.run_id)).toEqual(['settled.json']);
+  expect([existsSync(settledPlan), existsSync(unfrozenPlan)]).toEqual([false, true]);
+  expect(gc(true).filter(e => e.object === 'gen' && e.path === genDir)[0]).toMatchObject({ action: 'would_remove' });
+  expect(gc(false).filter(e => e.object === 'gen' && e.path === genDir)[0]).toMatchObject({ action: 'removed' });
+  expect([existsSync(join(genDir, 'plan.json')), existsSync(join(genDir, 'engine.json')), existsSync(join(genDir, '.archon')), existsSync(join(genDir, 'extra.txt'))]).toEqual([true, true, false, false]);
+  expect(gc(false).filter(e => e.object === 'gen' && e.path === genDir)[0]).toMatchObject({ action: 'skipped', reason: 'settled gen already compacted' });
+  const curr = 'a'.repeat(40), prev = 'b'.repeat(40), snap = 'c'.repeat(40), stale = 'd'.repeat(40), fresh = 'e'.repeat(40);
+  for (const s of [curr, prev, snap]) mkdirSync(join(engine, s));
+  symlinkSync(join(engine, curr), join(engine, 'current'));
+  writeFileSync(join(engine, 'receipts', `${prev}.json`), JSON.stringify({ sha: prev, at: '2026-01-01' }));
+  writeFileSync(join(engine, 'receipts', `${curr}.json`), JSON.stringify({ sha: curr, at: '2026-01-02' }));
+  for (const name of [`${curr}.verify.log`, `${prev}.verify.log`, `${snap}.json`, `${stale}.verify.log`, `${stale}-batch-1.junit.xml`, `${stale}.json`, `${fresh}.verify.log`]) {
+    writeFileSync(join(promos, name), 'x'); if (!name.startsWith(fresh)) utimesSync(join(promos, name), old8d, old8d);
+  }
+  const expectedPromos = [`${stale}-batch-1.junit.xml`, `${stale}.json`, `${stale}.verify.log`];
+  expect(collectEngineVerify(true).filter(e => e.action === 'would_remove').map(e => e.run_id).sort()).toEqual(expectedPromos);
+  expect(collectEngineVerify(false).filter(e => e.action === 'removed').map(e => e.run_id).sort()).toEqual(expectedPromos);
+  for (const keep of [`${curr}.verify.log`, `${prev}.verify.log`, `${snap}.json`, `${fresh}.verify.log`]) expect(existsSync(join(promos, keep))).toBe(true);
+  expect([existsSync(join(engine, 'receipts', `${curr}.json`)), existsSync(join(engine, 'receipts', `${prev}.json`))]).toEqual([true, true]);
+});

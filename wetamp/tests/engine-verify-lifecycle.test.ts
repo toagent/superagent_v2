@@ -13,7 +13,7 @@ import { join } from 'node:path';
 // prettier-ignore
 import { lock } from '../src/archon';
 // prettier-ignore
-import { VERIFY_SHARD_CONCURRENCY, autoVerify, cloneNodeModules, dependencyManifestFingerprint, executeVerifyBatches, finishVerifyGroup, recordVerifyGroup, removeTreeForce, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
+import { VERIFY_SHARD_CONCURRENCY, autoVerify, cloneNodeModules, dependencyManifestFingerprint, engineCommand, executeVerifyBatches, finishVerifyGroup, recordVerifyGroup, removeTreeForce, runVerify, verifyRecord, type EngineVerifyRecord } from '../src/engine';
 import { gitRepo, sh, tmp } from './helpers';
 const saved = { ...process.env };
 afterEach(() => {
@@ -358,4 +358,24 @@ test('readonly CoW clone restores owner write perms, semantic manifest ignores m
     });
     expect({ status: verified.status, gone: !existsSync(worktree) }).toEqual({ status: 'passed', gone: true });
   } finally { removeTreeForce(src); removeTreeForce(dst); }
+});
+// prettier-ignore
+test('autoVerify converges dead attempts under engine hold without spawning, then resumes after hold off', () => {
+  const f = fixture(), receipts = join(f.sa, 'engine/receipts');
+  mkdirSync(receipts, { recursive: true }); writeFileSync(join(receipts, `${f.base}.json`), '{}');
+  const prior = projection(f, { pid: 10, pid_start: 'parent-start' });
+  mkdirSync(prior.checkout!, { recursive: true });
+  let spawned = 0;
+  const deps = {
+    inspect: (pid: number) => pid === 30 ? ({ state: 'online', start: 'next-start' } as const) : ({ state: 'offline' } as const),
+    groupAlive: () => false,
+    spawn: () => (spawned++, { pid: 30, unref() {} }),
+  };
+  expect(engineCommand(['hold', 'on'])).toMatchObject({ hold: { by: expect.any(String), at: expect.any(String) } });
+  expect(autoVerify(join(f.root, f.base), deps)).toEqual({ sha: f.sha, started: false });
+  expect({ spawned, status: verifyRecord(f.sha)?.status, checkoutGone: !existsSync(prior.checkout!) }).toEqual({ spawned: 0, status: 'failed', checkoutGone: true });
+  expect(engineCommand(['hold', 'off'])).toEqual({ hold: null });
+  expect(spawned).toBe(0);
+  expect(autoVerify(join(f.root, f.base), deps)).toEqual({ sha: f.sha, base: f.base, started: true });
+  expect({ spawned, status: verifyRecord(f.sha)?.status }).toEqual({ spawned: 1, status: 'running' });
 });

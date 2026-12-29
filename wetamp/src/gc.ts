@@ -329,24 +329,10 @@ export function collectEngineSnapshots(dryRun: boolean): GcAction[] {
   }
 }
 
-// prettier-ignore
-function collectLockedEngineSnapshots(configuredRoot: string, dryRun: boolean): GcAction[] {
-  let engineRoot: string, current: string;
-  try {
-    engineRoot = realpathSync(configuredRoot);
-    current = realpathSync(join(configuredRoot, 'current'));
-  } catch (error) {
-    return [
-      {
-        run_id: '*',
-        object: 'engine',
-        action: 'skipped',
-        reason: `engine identity unavailable: ${String(error)}`,
-      },
-    ];
-  }
+const STALE_FAILED_MS = 7 * 24 * 60 * 60_000;
+function readReceipts(engineRoot: string): { sha: string; at: string }[] {
   const receiptRoot = join(engineRoot, 'receipts');
-  const receipts = (
+  return (
     existsSync(receiptRoot) ? readdirSync(receiptRoot).filter(file => file.endsWith('.json')) : []
   )
     .flatMap(file => {
@@ -363,6 +349,51 @@ function collectLockedEngineSnapshots(configuredRoot: string, dryRun: boolean): 
       }
     })
     .sort((a, b) => a.at.localeCompare(b.at));
+}
+function prefetchRunStatuses(hasLedgers: boolean): Map<string, RunView['status']> | null {
+  if (!hasLedgers) return null;
+  try {
+    return runStatuses();
+  } catch {
+    return null;
+  }
+}
+function isSettledLedger(
+  ledger: Ledger,
+  statuses: Map<string, RunView['status']> | null,
+  now = Date.now()
+): boolean {
+  if (ledger.rejected === ledger.archon_run_id || abandoned(ledger) || !existsSync(ledger.repo))
+    return true;
+  try {
+    const status =
+      statuses?.get(ledger.archon_run_id) ?? getRun(ledger.archon_run_id, ledger.repo).status;
+    if (['completed', 'cancelled'].includes(status)) return true;
+    return (
+      status === 'failed' && now - statSync(ledgerPath(ledger.run_id)).mtimeMs > STALE_FAILED_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+// prettier-ignore
+function collectLockedEngineSnapshots(configuredRoot: string, dryRun: boolean): GcAction[] {
+  let engineRoot: string, current: string;
+  try {
+    engineRoot = realpathSync(configuredRoot);
+    current = realpathSync(join(configuredRoot, 'current'));
+  } catch (error) {
+    return [
+      {
+        run_id: '*',
+        object: 'engine',
+        action: 'skipped',
+        reason: `engine identity unavailable: ${String(error)}`,
+      },
+    ];
+  }
+  const receipts = readReceipts(engineRoot);
   const currentSha = current.startsWith(engineRoot + '/')
     ? current.slice(engineRoot.length + 1)
     : undefined;
@@ -394,13 +425,7 @@ function collectLockedEngineSnapshots(configuredRoot: string, dryRun: boolean): 
     }
   }
   const bootstrap = receipts.at(0)?.sha;
-  let statuses: ReturnType<typeof runStatuses> = null;
-  if (!dryRun && ledgers.length)
-    try {
-      statuses = runStatuses();
-    } catch {
-      // 批量查询失败时，仍由单个 run 查询确认引用状态。
-    }
+  const statuses = prefetchRunStatuses(ledgers.length > 0);
   return readdirSync(engineRoot, { withFileTypes: true }).flatMap(entry => {
     if (!entry.isDirectory() || !/^[0-9a-f]{7,40}$/i.test(entry.name)) return [];
     const path = join(engineRoot, entry.name);
@@ -430,17 +455,7 @@ function collectLockedEngineSnapshots(configuredRoot: string, dryRun: boolean): 
       }
       reason = 'unreferenced promotion candidate';
     }
-    for (const ledger of references) {
-      if (ledger.rejected === ledger.archon_run_id) continue;
-      try {
-        const status =
-          statuses?.get(ledger.archon_run_id) ?? getRun(ledger.archon_run_id, ledger.repo).status;
-        if (['completed', 'cancelled'].includes(status)) continue;
-      } catch {
-        return [];
-      }
-      return [];
-    }
+    for (const ledger of references) if (!isSettledLedger(ledger, statuses)) return [];
     const action: GcAction = {
       run_id: references.map(ledger => ledger.run_id).join(',') || '*',
       object: 'engine',
@@ -542,6 +557,7 @@ function collectProbe(path: string, id: string, dryRun: boolean, repo?: string, 
 const GEN_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const SUPERVISE_LOCK_RETENTION_MS = 24 * 60 * 60_000;
 export const ENGINE_VERIFY_RETENTION_MS = 24 * 60 * 60_000;
+export const ENGINE_PROMOTION_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const PLAN_RETENTION_MS = GEN_RETENTION_MS;
 export const TEST_CAS_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
@@ -665,23 +681,25 @@ function isActiveVerifyRecord(rec: Record<string, unknown>): boolean {
 
 export function collectEngineVerify(dryRun: boolean, now = Date.now()): GcAction[] {
   const configuredRoot = resolve(home().sa, 'engine'),
-    verifyDir = join(configuredRoot, 'verify');
-  if (!existsSync(configuredRoot) || !existsSync(verifyDir)) return [];
+    verifyDir = join(configuredRoot, 'verify'),
+    promosDir = join(configuredRoot, 'promotions');
+  if (!existsSync(configuredRoot) || (!existsSync(verifyDir) && !existsSync(promosDir))) return [];
   const skipped = (reason: string, path = verifyDir): GcAction[] => [
     { run_id: '*', object: 'engine_verify', action: 'skipped', reason, path },
   ];
   const scan = (): GcAction[] => {
     const out: GcAction[] = [];
-    if (lstatSync(configuredRoot).isSymbolicLink() || lstatSync(verifyDir).isSymbolicLink())
+    if (lstatSync(configuredRoot).isSymbolicLink())
       return skipped('engine verify root symlink retained');
     const engineRoot = realpathSync(configuredRoot),
-      verifyRoot = realpathSync(verifyDir);
-    if (!isPathInside(engineRoot, verifyRoot))
-      return skipped('engine verify outside engine root', verifyRoot);
-    const activeShas = new Set<string>(),
+      activeShas = new Set<string>(),
       activeCheckouts: string[] = [],
-      promos = join(engineRoot, 'promotions');
-    if (existsSync(promos) && !lstatSync(promos).isSymbolicLink()) {
+      promos = join(engineRoot, 'promotions'),
+      promosSafe =
+        existsSync(promos) &&
+        !lstatSync(promos).isSymbolicLink() &&
+        isPathInside(engineRoot, realpathSync(promos));
+    if (promosSafe) {
       for (const file of readdirSync(promos).filter(f => f.endsWith('.verify.json'))) {
         try {
           const rec = JSON.parse(readFileSync(join(promos, file), 'utf8')) as Record<
@@ -700,27 +718,103 @@ export function collectEngineVerify(dryRun: boolean, now = Date.now()): GcAction
         }
       }
     }
-    for (const entry of readdirSync(verifyRoot, { withFileTypes: true })) {
-      const path = resolve(verifyRoot, entry.name);
-      let action: GcAction['action'] = 'skipped',
-        reason = '';
-      try {
-        if (!isPathInside(verifyRoot, path)) throw new Error('engine verify path outside root');
-        const st = lstatSync(path);
-        if (st.isSymbolicLink()) reason = 'engine verify symlink retained';
-        else if (activeShas.has(entry.name) || overlapsRef(path, activeCheckouts))
-          reason = 'active engine verify retained';
-        else if (now - latestMtimeMs(path, st) <= ENGINE_VERIFY_RETENTION_MS)
-          reason = 'engine verify younger than 24 hours';
-        else {
-          if (!dryRun) removeTreeForce(path);
-          action = dryRun ? 'would_remove' : 'removed';
-          reason = 'stale engine verify older than 24 hours';
-        }
-      } catch (e) {
-        reason = String(e);
+    if (existsSync(verifyDir)) {
+      if (lstatSync(verifyDir).isSymbolicLink())
+        out.push(...skipped('engine verify root symlink retained', verifyDir));
+      else {
+        const verifyRoot = realpathSync(verifyDir);
+        if (!isPathInside(engineRoot, verifyRoot))
+          out.push(...skipped('engine verify outside engine root', verifyRoot));
+        else
+          for (const entry of readdirSync(verifyRoot, { withFileTypes: true })) {
+            const path = resolve(verifyRoot, entry.name);
+            let action: GcAction['action'] = 'skipped',
+              reason = '';
+            try {
+              if (!isPathInside(verifyRoot, path))
+                throw new Error('engine verify path outside root');
+              const st = lstatSync(path);
+              if (st.isSymbolicLink()) reason = 'engine verify symlink retained';
+              else if (activeShas.has(entry.name) || overlapsRef(path, activeCheckouts))
+                reason = 'active engine verify retained';
+              else if (now - latestMtimeMs(path, st) <= ENGINE_VERIFY_RETENTION_MS)
+                reason = 'engine verify younger than 24 hours';
+              else {
+                if (!dryRun) removeTreeForce(path);
+                action = dryRun ? 'would_remove' : 'removed';
+                reason = 'stale engine verify older than 24 hours';
+              }
+            } catch (e) {
+              reason = String(e);
+            }
+            out.push({ run_id: entry.name, object: 'engine_verify', action, reason, path });
+          }
       }
-      out.push({ run_id: entry.name, object: 'engine_verify', action, reason, path });
+    }
+    if (existsSync(promos)) {
+      if (lstatSync(promos).isSymbolicLink())
+        out.push(...skipped('engine promotions root symlink retained', promos));
+      else {
+        const promosRoot = realpathSync(promos),
+          consoleSnapshot = consoleEngineSnapshot(engineRoot, configuredRoot);
+        if (!isPathInside(engineRoot, promosRoot))
+          out.push(...skipped('engine promotions outside engine root', promosRoot));
+        else if (consoleSnapshot.error)
+          out.push(
+            ...skipped(
+              `console plist unreadable; promotion artifacts retained: ${consoleSnapshot.error}`,
+              promosRoot
+            )
+          );
+        else {
+          let currentSha: string | undefined;
+          try {
+            const cur = realpathSync(join(configuredRoot, 'current'));
+            if (cur.startsWith(engineRoot + '/')) currentSha = cur.slice(engineRoot.length + 1);
+          } catch {
+            /* current symlink optional when only verify/promotions exist */
+          }
+          const previous = readReceipts(engineRoot)
+              .filter(v => v.sha !== currentSha)
+              .at(-1)?.sha,
+            consoleSha = consoleSnapshot.path ? basename(consoleSnapshot.path) : undefined,
+            protectedShas = [currentSha, previous, consoleSha, ...activeShas]
+              .filter((s): s is string => !!s)
+              .map(s => s.toLowerCase());
+          for (const entry of readdirSync(promosRoot, { withFileTypes: true })) {
+            const name = entry.name,
+              path = resolve(promosRoot, name);
+            try {
+              if (!isPathInside(promosRoot, path))
+                throw new Error('engine promotion path outside root');
+              const st = lstatSync(path);
+              if (st.isSymbolicLink() || !st.isFile()) continue;
+              const match = /^([0-9a-f]{7,40})(?:[.-]|$)/i.exec(name);
+              if (!match) continue;
+              const sha = match[1],
+                lower = sha.toLowerCase();
+              if (
+                protectedShas.some(p => p === lower || p.startsWith(lower) || lower.startsWith(p))
+              )
+                continue;
+              if (name.toLowerCase() === `${lower}.json` && existsSync(join(engineRoot, sha)))
+                continue;
+              if (now - st.mtimeMs <= ENGINE_PROMOTION_RETENTION_MS) continue;
+              if (!dryRun) rmSync(path, { force: true });
+              // prettier-ignore
+              out.push({ run_id: name, object: 'engine_verify', action: dryRun ? 'would_remove' : 'removed', reason: 'stale engine promotion artifact older than 7 days', path });
+            } catch (e) {
+              out.push({
+                run_id: name,
+                object: 'engine_verify',
+                action: 'skipped',
+                reason: String(e),
+                path,
+              });
+            }
+          }
+        }
+      }
     }
     return out;
   };
@@ -782,10 +876,17 @@ export function collectPlans(dryRun: boolean, now = Date.now()): GcAction[] {
   try {
     if (!existsSync(root)) return out;
     if (lstatSync(root).isSymbolicLink()) throw new Error('plans root symlink retained');
-    const plansRoot = realpathSync(root);
-    const refs = ledgerIds().flatMap(id => {
-      const ledger = loadLedger(id);
+    const plansRoot = realpathSync(root),
+      ledgers = ledgerIds().map(loadLedger),
+      statuses = prefetchRunStatuses(ledgers.length > 0);
+    const refs = ledgers.flatMap(ledger => {
       if (!ledger.plan) return [];
+      if (
+        isAbsolute(ledger.gen_dir) &&
+        existsSync(join(ledger.gen_dir, 'plan.json')) &&
+        isSettledLedger(ledger, statuses, now)
+      )
+        return [];
       const paths = isAbsolute(ledger.plan)
         ? [resolve(ledger.plan)]
         : [resolve(ledger.repo, ledger.plan), resolve(home().sa, ledger.plan)];
@@ -817,7 +918,7 @@ export function collectPlans(dryRun: boolean, now = Date.now()): GcAction[] {
   }
   return out;
 }
-function collectGen(dryRun: boolean): GcAction[] {
+function collectGen(dryRun: boolean, now = Date.now()): GcAction[] {
   const out: GcAction[] = [],
     root = resolve(home().sa, 'gen');
   try {
@@ -825,11 +926,13 @@ function collectGen(dryRun: boolean): GcAction[] {
     if (lstatSync(root).isSymbolicLink()) throw new Error('gen root symlink retained');
     const genRoot = realpathSync(root);
     // Every ledger remains a reader, including terminal runs used by report/usage/memory.
-    const refs = ledgerIds().flatMap(id => {
-      const path = loadLedger(id).gen_dir;
-      if (!isAbsolute(path)) throw new Error(`ambiguous gen_dir in ledger ${id}`);
-      return [resolve(path), ...(existsSync(path) ? [realpathSync(path)] : [])];
+    const ledgers = ledgerIds().map(id => {
+      const ledger = loadLedger(id),
+        dir = ledger.gen_dir;
+      if (!isAbsolute(dir)) throw new Error(`ambiguous gen_dir in ledger ${id}`);
+      return { ledger, paths: [resolve(dir), ...(existsSync(dir) ? [realpathSync(dir)] : [])] };
     });
+    const statuses = prefetchRunStatuses(ledgers.length > 0);
     for (const entry of readdirSync(genRoot, { withFileTypes: true })) {
       const path = resolve(genRoot, entry.name);
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
@@ -837,17 +940,34 @@ function collectGen(dryRun: boolean): GcAction[] {
         reason = '';
       try {
         if (!isPathInside(genRoot, path)) throw new Error('gen path outside root');
-        const st = lstatSync(path);
+        const st = lstatSync(path),
+          owners = ledgers.filter(r => overlapsRef(path, r.paths));
         if (st.isSymbolicLink()) reason = 'gen symlink retained';
-        else if (
-          refs.some(
-            ref => isPathInside(path, ref, { includeRoot: true }) || isPathInside(ref, path)
+        else if (owners.length) {
+          if (
+            !owners.every(o => o.paths.includes(path) && isSettledLedger(o.ledger, statuses, now))
           )
-        )
-          reason = 'ledger reference retained';
-        else if (Date.now() - st.mtimeMs <= GEN_RETENTION_MS) reason = 'gen younger than 30 days';
+            reason = 'ledger reference retained';
+          else {
+            const extra = readdirSync(path).filter(n => n !== 'plan.json' && n !== 'engine.json');
+            if (!extra.length) reason = 'settled gen already compacted';
+            else if (now - st.mtimeMs <= GEN_RETENTION_MS)
+              reason = 'settled gen younger than 30 days';
+            else {
+              for (const name of extra) {
+                const child = resolve(path, name);
+                if (!isPathInside(path, child)) throw new Error('gen child outside root');
+                if (!dryRun)
+                  if (lstatSync(child).isSymbolicLink()) rmSync(child, { force: true });
+                  else removeTreeForce(child);
+              }
+              action = dryRun ? 'would_remove' : 'removed';
+              reason = 'compacted settled gen older than 30 days';
+            }
+          }
+        } else if (now - st.mtimeMs <= GEN_RETENTION_MS) reason = 'gen younger than 30 days';
         else {
-          if (!dryRun) rmSync(path, { recursive: true, force: true });
+          if (!dryRun) removeTreeForce(path);
           action = dryRun ? 'would_remove' : 'removed';
           reason = 'unreferenced gen older than 30 days';
         }
@@ -975,15 +1095,6 @@ export function gc(
           if (plan.repo !== l.repo || l.branch !== `sa/${id}`)
             throw new Error('ledger/plan identity mismatch');
           const ref = `refs/heads/sa/${id}`;
-          const state = repoState(plan.repo),
-            git = state[0];
-          const trees = (): string[][] =>
-            git('worktree', 'list', '--porcelain', '-z')
-              .split('\0\0')
-              .map(r => r.split('\0'));
-          const listed = state[1];
-          const refs = state[2].trim().split('\n');
-          const sha = refs.find(r => r.startsWith(`${ref} `))?.slice(ref.length + 1);
           const knownStatus = runs?.get(l.archon_run_id)?.status ?? statuses?.get(l.archon_run_id);
           if (knownStatus && !['completed', 'failed', 'cancelled'].includes(knownStatus))
             throw new GcSkip(`run ${knownStatus} remains recoverable`);
@@ -992,21 +1103,6 @@ export function gc(
           workingPath = run.working_path;
           if (!['completed', 'failed', 'cancelled'].includes(run.status))
             throw new GcSkip(`run ${run.status} remains recoverable`);
-          if (run.output_root) {
-            const art = artifactsOf(run),
-              trash = join(art, '.trash');
-            const candidates = existsSync(art)
-              ? readdirSync(art, { withFileTypes: true })
-                  .filter(e => e.isDirectory() && e.name.startsWith('probe-'))
-                  .map(e => join(art, e.name))
-              : [];
-            if (existsSync(trash) && lstatSync(trash).isDirectory())
-              candidates.push(...readdirSync(trash).map(e => join(trash, e)), trash);
-            events.push(...candidates.map(p => collectProbe(p, id, dryRun, plan.repo)));
-          }
-          const path = run.working_path,
-            root = join(home().archon, 'workspaces');
-          object = 'worktree';
           let finalReason: 'superseded' | 'resources_collected' | undefined;
           const finalize = (
             reason: NonNullable<typeof finalReason>,
@@ -1025,6 +1121,39 @@ export function gc(
               evidence,
             });
           };
+          if (
+            !existsSync(plan.repo) &&
+            (!workingPath || !lstatSync(workingPath, { throwIfNoEntry: false }))
+          ) {
+            finalize('resources_collected', {
+              missing: { repo: plan.repo, branch: ref, worktree: workingPath ?? null },
+            });
+            return;
+          }
+          const state = repoState(plan.repo),
+            git = state[0];
+          const trees = (): string[][] =>
+            git('worktree', 'list', '--porcelain', '-z')
+              .split('\0\0')
+              .map(r => r.split('\0'));
+          const listed = state[1];
+          const refs = state[2].trim().split('\n');
+          const sha = refs.find(r => r.startsWith(`${ref} `))?.slice(ref.length + 1);
+          if (run.output_root) {
+            const art = artifactsOf(run),
+              trash = join(art, '.trash');
+            const candidates = existsSync(art)
+              ? readdirSync(art, { withFileTypes: true })
+                  .filter(e => e.isDirectory() && e.name.startsWith('probe-'))
+                  .map(e => join(art, e.name))
+              : [];
+            if (existsSync(trash) && lstatSync(trash).isDirectory())
+              candidates.push(...readdirSync(trash).map(e => join(trash, e)), trash);
+            events.push(...candidates.map(p => collectProbe(p, id, dryRun, plan.repo)));
+          }
+          const path = run.working_path,
+            root = join(home().archon, 'workspaces');
+          object = 'worktree';
           const successor = successors.get(run.id);
           if (successor) finalize('superseded', { successor: successor.id });
           if (
@@ -1145,7 +1274,7 @@ export function gc(
         const l = loadLedger(id);
         const state = (() => {
             try {
-              return repoState(l.repo);
+              return existsSync(l.repo) ? repoState(l.repo) : undefined;
             } catch {
               return undefined;
             }

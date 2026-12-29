@@ -1190,6 +1190,7 @@ export function autoVerify(current: string | undefined, dependencies: AutoVerify
         const lost = lostVerify(record, record.sha !== targetSha && isAncestor(record.sha, targetSha) ? 'superseded' : 'failed');
         writeVerify(lost); cleanupVerify(lost);
       }
+      if (engineHold()) return { sha: targetSha, started: false };
       records = verifyRecords();
       const retryableInfrastructure = (record: EngineVerifyRecord): boolean => record.status === 'failed' && record.failed_files.length === 0 && (record.retries ?? 0) < 1;
       const prior = verifyRecord(targetSha), retry = targetSha !== currentSha && prior && retryableInfrastructure(prior) ? prior : undefined;

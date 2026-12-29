@@ -36,6 +36,7 @@ function engineHome() {
     engine = join(sa, 'engine');
   mkdirSync(join(engine, 'receipts'), { recursive: true });
   mkdirSync(join(sa, 'runs'), { recursive: true });
+  mkdirSync(join(root, 'repo'), { recursive: true });
   Object.assign(process.env, {
     HOME: root,
     SUPERAGENT_HOME: sa,
@@ -58,14 +59,14 @@ function receipt(engine: string, sha: string, at: string): void {
 function ledger(
   sa: string,
   run: string,
-  options: { snapshot?: string; rejected?: boolean } = {}
+  options: { snapshot?: string; rejected?: boolean; repo?: string } = {}
 ): void {
   writeFileSync(
     join(sa, 'runs', `${run}.json`),
     JSON.stringify({
       run_id: run,
       archon_run_id: `archon-${run}`,
-      repo: '/repo',
+      repo: options.repo ?? join(sa, '..', 'repo'),
       plan: '/plan.json',
       gen_dir: '/gen',
       branch: `sa/${run}`,
