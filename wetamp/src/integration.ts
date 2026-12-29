@@ -16,7 +16,6 @@ import type { PublishReceipt, PublishResult, SyncResult } from './contract';
 import { readJson } from './ledger';
 import { mergirafMergeConfig } from './mergiraf';
 
-export { mergirafMergeConfig } from './mergiraf';
 export type { PublishReceipt, PublishResult, SyncResult } from './contract';
 
 /** Fixed codes are safe for intervention persistence; diagnostics stay in message. */

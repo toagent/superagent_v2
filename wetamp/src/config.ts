@@ -137,12 +137,7 @@ export function writeAtomic(path: string, text: string, mode?: number): void {
   }
 }
 
-/**
- * selftest 回执（$SUPERAGENT_HOME/selftest.json）：只由非 fake 的 selftest 写，绑定运行边界、配置哈希与有效期；
- * fake 只证明引擎契约，写 selftest-fake.json，不覆盖正式回执。
- */
-export const SELFTEST_TTL_MS = 7 * 24 * 3600e3;
-/** wetamp 所在检出的 HEAD；不是 git 检出时为空串（回执无法绑定，selftest 视为漂移）。 */
+/** wetamp 所在检出的 HEAD；不是 git 检出时为空串。 */
 export function gitHead(repo = WETAMP): string {
   const p = Bun.spawnSync(['git', '-C', repo, 'rev-parse', 'HEAD'], {
     stdout: 'pipe',
@@ -150,40 +145,6 @@ export function gitHead(repo = WETAMP): string {
     timeout: QUERY_TIMEOUT_MS,
   });
   return p.exitCode === 0 ? p.stdout.toString().trim() : '';
-}
-/** Default to inclusion: template Markdown is executable guidance, not documentation. */
-const runtimePath = (path: string): boolean =>
-  !/^(?:wetamp\/src\/board\/|wetamp\/src\/report\.ts$)/.test(path) &&
-  !/^(?:wetamp\/(?:tests|docs)\/|packages\/docs-web\/|\.github\/)/.test(path) &&
-  !/(?:^|\/)(?:tests|__tests__)\//.test(path) &&
-  !path.endsWith('.test.ts') &&
-  (!path.endsWith('.md') || path.startsWith('wetamp/templates/'));
-
-export function runtimeFingerprint(repo = join(WETAMP, '..')): string {
-  const git = (...args: string[]): string => {
-    const p = Bun.spawnSync(['git', '-C', repo, ...args], {
-      stdout: 'pipe',
-      stderr: 'pipe',
-      timeout: QUERY_TIMEOUT_MS,
-    });
-    if (p.exitCode !== 0) throw new Error('runtime fingerprint unavailable (git query failed)');
-    return p.stdout.toString();
-  };
-  // Disable rename folding so both old and new paths pass through the same boundary filter.
-  const raw = git('status', '--no-renames', '--porcelain', '-z', '-u', '--ignore-submodules=none');
-  if (raw.split('\0').some(entry => entry && runtimePath(entry.slice(3))))
-    throw new Error('runtime worktree drift (uncommitted runtime files)');
-  const tree = git('ls-tree', '--full-tree', '-r', '-z', 'HEAD')
-    .split('\0')
-    .filter(entry => entry && runtimePath(entry.slice(entry.indexOf('\t') + 1)));
-  return new Bun.CryptoHasher('sha256').update(tree.join('\0')).digest('hex');
-}
-/** 回执绑定的配置：tiers.json 与调用方 $ARCHON_HOME/config.yaml 的内容（任一改动都要重跑 selftest）。 */
-export function configHash(): string {
-  const h = new Bun.CryptoHasher('sha256');
-  for (const p of [join(WETAMP, 'tiers.json'), join(home().archon, 'config.yaml')])
-    h.update(`${existsSync(p) ? readFileSync(p, 'utf8') : ''}\0`);
-  return h.digest('hex').slice(0, 16);
 }
 const GEMINI_MODEL = /^gemini-[a-z0-9%-]+$/;
 export function providerOf(model: string): Alias['provider'] {

@@ -36,7 +36,8 @@ import {
 import { ownerLost } from '../src/archon';
 import * as native from '../src/archon';
 import { integrationLockTimeout } from '../src/integration';
-import { broadcastCommand, main, parseArgs, scopeOverlaps, waitRun, type Ledger } from '../src/cli';
+import { broadcastCommand, main, parseArgs, waitRun, type Ledger } from '../src/cli';
+import { scopeOverlaps } from '../src/scope-overlap';
 import { loadPlan } from '../src/plan';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 

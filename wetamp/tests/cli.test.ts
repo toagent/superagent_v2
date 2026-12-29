@@ -44,6 +44,7 @@ import {
   waitRun,
   type Ledger,
 } from '../src/cli';
+import { recoveryOutputHashes, recoveryReviewCheckpoint } from '../src/cli-classify';
 import { gitHead } from '../src/config';
 import { redact } from '../src/redact';
 import { budgetSeconds } from '../src/node-progress';
@@ -1067,13 +1068,7 @@ describe('HF3 latest-engine recovery', () => {
               };
       writeFileSync(join(art, 'gate-m1-r1.json'), gateRaw);
       writeFileSync(join(art, 'diff-m1-r1.json'), diffRaw);
-      const result = cliMod.recoveryReviewCheckpoint(
-        s.ledger,
-        art,
-        'gate-m1-r1.json',
-        head,
-        hashes
-      );
+      const result = recoveryReviewCheckpoint(s.ledger, art, 'gate-m1-r1.json', head, hashes);
       if (sample.hash)
         expect(result?.reason).toBe(
           sample.hash === 'missing' ? 'gate_hash_missing' : `${sample.hash}_hash_mismatch`
@@ -1086,7 +1081,7 @@ describe('HF3 latest-engine recovery', () => {
       data,
     });
     expect(
-      cliMod.recoveryOutputHashes('r', s.root, () => ({
+      recoveryOutputHashes('r', s.root, () => ({
         events: [
           event('gate-m1-r1', { node_output: JSON.stringify({ artifact_sha256: 'a'.repeat(64) }) }),
           event('diff-m1-r1', { structured_output: { artifact_sha256: 'b'.repeat(64) } }),
