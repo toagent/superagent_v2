@@ -5,12 +5,7 @@ import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { createElement } from 'react';
 import { renderToString } from 'ink';
-import {
-  ownership as verifiedOwnership,
-  psRows,
-  visible,
-  type Activity,
-} from '../src/board/activity';
+import { ownership as verifiedOwnership, psRows, type Activity } from '../src/board/activity';
 import { findSessions, readLive, type Term } from '../src/board/terminals';
 import { Frame } from '../src/board/App';
 import { unreadableRow } from '../src/board/data';
@@ -201,14 +196,6 @@ test('jobs share recorded/wrapper/unique cwd ownership; exited wrapper still use
   expect(
     ownership({ run_id: 'job', cwd: '/w/xiaopan-translator' }, rows, sessions, terms, [11])
   ).toEqual({ owner: 10, inferred: false });
-});
-
-test('terminal items expire after exactly 30 minutes; nonterminal items remain visible', () => {
-  expect(visible(now - 30 * 60_000, now)).toBe(true);
-  expect(visible(now - 30 * 60_000 - 1, now)).toBe(false);
-  expect(visible(new Date(now - 31 * 60_000).toISOString(), now)).toBe(false);
-  expect(visible(null, now)).toBe(true);
-  expect(visible(undefined, now)).toBe(false);
 });
 
 test('read-only board heartbeat reads never delete old files', () => {

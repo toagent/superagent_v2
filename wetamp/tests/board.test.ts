@@ -19,7 +19,6 @@ import { report, summarize, intervention, loadLedger, type Ledger } from '../src
 import { Database } from 'bun:sqlite';
 import { importState } from '../src/state-import';
 import {
-  bar,
   createLoader,
   elapsedAt,
   fmtClock,
@@ -30,7 +29,8 @@ import {
   workflowRoles,
   type BoardRow,
 } from '../src/board/data';
-import { detailOf, detailLines, redact } from '../src/board/detail';
+import { detailOf } from '../src/board/detail';
+import { redact } from '../src/redact';
 import { BucketedFrame, Frame } from '../src/board/App';
 import { cockpit, stageKind, stages } from '../src/board/cockpit';
 import { estimate } from '../src/board/eta';
@@ -915,23 +915,12 @@ describe('time', () => {
     }
   });
 
-  test('detail shows local start and elapsed on its first line and local event times', () => {
-    const saved = process.env.TZ;
-    try {
-      process.env.TZ = 'Asia/Shanghai';
-      const l = ledger('d', { status: 'running' }, { started_at: '2026-10-10T03:30:02.550Z' });
-      writeFileSync(
-        l.transcript,
-        JSON.stringify({ type: 'node_start', step: 'code-a', ts: '2026-10-10T03:53:10.000Z' })
-      );
-      const row = rowOf(l, { id: 'a-d', status: 'running' }, { now: at('2026-10-10T03:54:00Z') });
-      const lines = detailLines(detailOf(l, row), at('2026-10-10T03:54:00Z'), row);
-      expect(lines[0]).toContain('开始 11:30:02 · 耗时 23m57s');
-      expect(lines).toContain('11:53:10 node_start code-a');
-    } finally {
-      if (saved === undefined) delete process.env.TZ;
-      else process.env.TZ = saved;
-    }
+  test('detail preserves event timestamps and node IDs', () => {
+    const l = ledger('d', { status: 'running' });
+    const ts = '2026-10-10T03:53:10.000Z';
+    writeFileSync(l.transcript, JSON.stringify({ type: 'node_start', step: 'code-a', ts }));
+    const row = rowOf(l, { id: 'a-d', status: 'running' }, { now: at('2026-10-10T03:54:00Z') });
+    expect(detailOf(l, row).events).toEqual([{ type: 'node_start', node: 'code-a', ts }]);
   });
 });
 
@@ -944,11 +933,6 @@ describe('format', () => {
       fmtElapsed(11040),
       fmtElapsed(183600),
     ]).toEqual(['-', '45s', '12m05s', '3h04m', '2d03h']);
-  });
-  test('progress bar', () => {
-    expect(bar(4, 6)).toBe('████░░ 4/6');
-    expect(bar(0, 0)).toBe('░░░░░░ 0/0');
-    expect(bar(5, 5)).toBe('██████ 5/5');
   });
 });
 
@@ -1020,7 +1004,6 @@ describe('detail', () => {
     expect(d.gates).toEqual([]);
     expect(d.errors).toHaveLength(3);
     for (const e of d.errors) expect(e).toContain('（路径越界，已跳过）');
-    expect(detailLines(d, Date.now()).join('\n')).not.toContain('leak');
   });
 
   test('plan packages, gate rounds, last events, held hints', () => {
@@ -1093,9 +1076,7 @@ describe('detail', () => {
     expect(last?.out?.length).toBeLessThanOrEqual(120);
     expect(last?.out).toEndWith('secret: ***');
     expect(d.next[0]).toBe('superagent decide sa1 approve|reject|retry [--pkg id]');
-    expect(detailLines(d, Date.now()).join('\n')).not.toContain('need services');
     expect(d.needs).toEqual([]);
-    expect(detailLines(d, Date.now()).join('\n')).not.toContain('obsolete request');
     expect(readFileSync(join(art, 'old.coder.json'), 'utf8')).toBe(old);
     expect(d.errors).toEqual([]);
   });
