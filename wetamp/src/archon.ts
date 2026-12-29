@@ -264,44 +264,50 @@ export function compactWorkflowEvents(dryRun = false, { retentionMs = 7 * 86400_
     const sql = openSqliteLeaseDatabase(root, dryRun ? { readonly: true } : { readwrite: true, create: false });
     db = sql;
     const cutoff = new Date(Date.now() - retentionMs).toISOString();
+    const runColumns = new Set(sql.query<{ name: string }, []>('PRAGMA table_info(remote_agent_workflow_runs)').all().map(r => r.name));
+    const timestamps = ['completed_at', ...(runColumns.has('last_activity_at') ? ['last_activity_at'] : []), ...(runColumns.has('started_at') ? ['started_at'] : [])].join(',');
+    const timestampExpr = timestamps.includes(',') ? `COALESCE(${timestamps})` : timestamps;
+    const expiredRuns = new Set(sql.query<{ id: string }, [string]>(`SELECT id FROM remote_agent_workflow_runs
+      WHERE status IN ('completed','failed','cancelled')
+      AND julianday(${timestampExpr}) < julianday(?)`).all(cutoff).map(r => r.id));
+    if (!expiredRuns.size) return { action: dryRun ? 'dry-run' : 'compacted', ...stats };
     const tables = eventTables(sql);
     const triggered = tables.includes(triggerArchive);
     if (triggered && !dryRun)
       sql.run(`CREATE TEMP TABLE batch AS SELECT rowid AS rid,id,workflow_run_id,event_order FROM ${liveEvents} LIMIT 0`);
     for (const table of tables) {
-      // 按 rowid 前进，避免每批重扫已处理过的历史事件。
       let cursor = 0;
-      const select = sql.query<{ rid: number; event_type: string }, [number, string, number]>(
-        `SELECT rowid AS rid, event_type FROM ${table} WHERE rowid > ?
-         AND workflow_run_id IN (SELECT id FROM remote_agent_workflow_runs
-           WHERE status IN ('completed','failed','cancelled') AND julianday(completed_at) < julianday(?))
-         AND (event_type='provider_event' OR (event_type IN ('workflow_parse_warnings','workflow_failed')
-           AND length(CAST(data AS BLOB)) > ?)) ORDER BY rowid LIMIT 5000`);
+      const types = table === liveEvents ? ['provider_event', 'workflow_parse_warnings', 'workflow_failed'] : ['*'];
+      for (const type of types) {
+      const select = sql.query<{ rid: number; workflow_run_id: string; event_type: string; data: string; id: string; event_order: number | null }, [string, string, number, string, number]>(
+        `SELECT rowid AS rid,workflow_run_id,event_type,data,id,event_order FROM ${table}
+         WHERE (?='*' OR event_type=?) AND rowid > ? AND (? IN ('provider_event','*') OR length(CAST(data AS BLOB)) > ?)
+         ORDER BY rowid LIMIT ${type === 'provider_event' ? '10000' : '500'}`);
       const batch = sql.transaction(() => {
-        const rows = select.all(cursor, cutoff, maxPayloadBytes);
+        const rows = select.all(type, type, cursor, type, maxPayloadBytes);
+        const eligible = rows.filter(r => expiredRuns.has(r.workflow_run_id) &&
+          (r.event_type === 'provider_event' || Buffer.byteLength(r.data) > maxPayloadBytes));
         if (!rows.length) return;
         cursor = rows[rows.length - 1].rid;
-        const ids = rows.filter(r => r.event_type === 'provider_event').map(r => r.rid);
+        const ids = eligible.filter(r => r.event_type === 'provider_event').map(r => r.rid);
         let deleted = ids.length, compacted = 0;
         if (ids.length && !dryRun) {
-          const batchIds = JSON.stringify(ids);
           if (table === liveEvents && triggered) {
-            // BEFORE DELETE 会把整行插进归档，必须先释放唯一键，再清掉触发器的副本。
+            sql.run(`INSERT INTO temp.batch SELECT rowid,id,workflow_run_id,event_order FROM ${liveEvents} WHERE rowid IN (${ids.join(',')})`);
+            deleted += sql.run(`DELETE FROM ${triggerArchive} WHERE event_order IN (SELECT event_order FROM temp.batch WHERE event_order IS NOT NULL)`).changes;
+            deleted += sql.run(`DELETE FROM ${triggerArchive} WHERE event_type='provider_event' AND id IN (SELECT id FROM temp.batch WHERE event_order IS NULL)`).changes;
+          }
+          sql.run(`DELETE FROM ${table} WHERE rowid IN (${ids.join(',')})`);
+          if (table === liveEvents && triggered) {
+            sql.run(`DELETE FROM ${triggerArchive} WHERE event_order IN (SELECT event_order FROM temp.batch WHERE event_order IS NOT NULL)`);
+            sql.run(`DELETE FROM ${triggerArchive} WHERE event_type='provider_event' AND id IN (SELECT id FROM temp.batch WHERE event_order IS NULL)`);
             sql.run('DELETE FROM temp.batch');
-            sql.run(`INSERT INTO temp.batch SELECT rowid,id,workflow_run_id,event_order FROM ${liveEvents}
-              WHERE rowid IN (SELECT value FROM json_each(?))`, [batchIds]);
-            const clearArchive = `DELETE FROM ${triggerArchive} WHERE event_type='provider_event' AND
-              (id IN (SELECT id FROM temp.batch) OR (workflow_run_id,event_order) IN (SELECT workflow_run_id,event_order FROM temp.batch))`;
-            deleted += sql.run(clearArchive).changes;
-            sql.run(`DELETE FROM ${liveEvents} WHERE rowid IN (SELECT rid FROM temp.batch)`);
-            sql.run(clearArchive);
-          } else sql.run(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`, [batchIds]);
+          }
         }
-        for (const row of rows) {
+        for (const row of eligible) {
           if (row.event_type === 'provider_event') continue;
-          const [{ data }] = sql.query<{ data: string }, [number]>(`SELECT data FROM ${table} WHERE rowid=?`).all(row.rid);
           let value: unknown;
-          try { value = JSON.parse(data); } catch { value = null; } // 历史记录可能已截断，仍保留原始字节数。
+          try { value = JSON.parse(row.data); } catch { value = null; }
           const scalars: Record<string, unknown> = {};
           if (value && typeof value === 'object' && !Array.isArray(value)) {
             if ('claim_check' in value) continue;
@@ -310,7 +316,9 @@ export function compactWorkflowEvents(dryRun = false, { retentionMs = 7 * 86400_
               else if (v === null || typeof v !== 'object') scalars[key] = v;
             }
           }
-          const summary = JSON.stringify({ ...scalars, claim_check: { original_bytes: Buffer.byteLength(data) } });
+          const originalBytes = Buffer.byteLength(row.data);
+          let summary = JSON.stringify({ ...scalars, claim_check: { original_bytes: originalBytes } });
+          if (Buffer.byteLength(summary) > maxPayloadBytes) summary = JSON.stringify({ claim_check: { original_bytes: originalBytes } });
           if (!dryRun) sql.run(`UPDATE ${table} SET data=? WHERE rowid=?`, [summary, row.rid]);
           compacted++;
         }
@@ -321,6 +329,7 @@ export function compactWorkflowEvents(dryRun = false, { retentionMs = 7 * 86400_
         if (!result) break;
         stats.deleted += result.deleted;
         stats.compacted += result.compacted;
+      }
       }
     }
     if (!dryRun && (stats.deleted || stats.compacted)) {
