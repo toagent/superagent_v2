@@ -21,7 +21,7 @@ import { normalizeLaunchdPath } from '../launchd-path';
 import { bootstrapLaunchd, bootoutLaunchd, kickstartLaunchd, printLaunchd } from '../launchd';
 import { hudEvents, HudEventsUnsupported, observedUsage } from './events';
 
-interface WebState {
+export interface WebState {
   port: number;
   pid: number;
   token: string;

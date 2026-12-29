@@ -49,7 +49,7 @@ import { redact } from '../src/redact';
 import { budgetSeconds } from '../src/node-progress';
 import { buildWorkflow, engineHash, generate, renderBrief } from '../src/generate';
 import { capsOf, loadPlan, milestones, type Plan } from '../src/plan';
-import { redact as boardRedact } from '../src/board/detail';
+import { redact as boardRedact } from '../src/redact';
 
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import { fixtureOptions } from './fixtures/archon-stub';
