@@ -23,7 +23,7 @@ import {
   readLive,
   readTail,
   settle,
-  tailState,
+  tailEvent,
   type Live,
   type Session,
 } from '../src/board/terminals';
@@ -256,40 +256,40 @@ describe('turn state', () => {
   const ev = (type: string): object => ({ type: 'event_msg', payload: { type } });
 
   test('claude transcript tail', () => {
-    expect(tailState(j(user, asst('end_turn')), 'claude')).toBe('idle');
-    expect(tailState(j(asst('end_turn'), user), 'claude')).toBe('busy');
-    expect(tailState(j(user, asst('tool_use')), 'claude')).toBe('busy');
-    expect(tailState(j(user, asst(null)), 'claude')).toBe('busy');
+    expect(tailEvent(j(user, asst('end_turn')), 'claude')).toBe('idle');
+    expect(tailEvent(j(asst('end_turn'), user), 'claude')).toBe('busy');
+    expect(tailEvent(j(user, asst('tool_use')), 'claude')).toBe('busy');
+    expect(tailEvent(j(user, asst(null)), 'claude')).toBe('busy');
     // 尾部的 meta/附件条目跳过
     expect(
-      tailState(
+      tailEvent(
         j(asst('end_turn'), { type: 'user', isMeta: true }, { type: 'attachment' }),
         'claude'
       )
     ).toBe('idle');
-    expect(tailState('not json\n', 'claude')).toBeNull();
+    expect(tailEvent('not json\n', 'claude')).toBeNull();
     // Esc 中断：没有 Stop，尾部是一条带中断标记的 user 文本块
     const stop = (text: string): object => ({
       type: 'user',
       message: { role: 'user', content: [{ type: 'text', text }] },
     });
     expect(
-      tailState(j(user, asst('tool_use'), stop('[Request interrupted by user]')), 'claude')
+      tailEvent(j(user, asst('tool_use'), stop('[Request interrupted by user]')), 'claude')
     ).toBe('idle');
     expect(
-      tailState(j(asst('tool_use'), stop('[Request interrupted by user for tool use]')), 'claude')
+      tailEvent(j(asst('tool_use'), stop('[Request interrupted by user for tool use]')), 'claude')
     ).toBe('idle');
-    expect(tailState(j(asst('end_turn'), stop('fixture')), 'claude')).toBe('busy');
+    expect(tailEvent(j(asst('end_turn'), stop('fixture')), 'claude')).toBe('busy');
   });
 
   test('codex rollout tail', () => {
     expect(
-      tailState(j(ev('task_started'), ev('agent_message'), ev('task_complete')), 'codex')
+      tailEvent(j(ev('task_started'), ev('agent_message'), ev('task_complete')), 'codex')
     ).toBe('idle');
-    expect(tailState(j(ev('task_complete'), ev('task_started'), ev('exec')), 'codex')).toBe('busy');
-    expect(tailState(j(ev('task_started'), ev('turn_aborted')), 'codex')).toBe('idle');
-    expect(tailState(j({ type: 'response_item' }), 'codex')).toBe('busy'); // 长回合
-    expect(tailState('', 'codex')).toBeNull();
+    expect(tailEvent(j(ev('task_complete'), ev('task_started'), ev('exec')), 'codex')).toBe('busy');
+    expect(tailEvent(j(ev('task_started'), ev('turn_aborted')), 'codex')).toBe('idle');
+    expect(tailEvent(j({ type: 'response_item' }), 'codex')).toBe('busy'); // 长回合
+    expect(tailEvent('', 'codex')).toBeNull();
   });
 
   test('readTail reads only the last 64KB and drops the cut first line', () => {
