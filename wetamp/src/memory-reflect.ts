@@ -1,31 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { nodeFailureKindSchema } from '@archon/workflows/schemas/node-execution';
 import { archonJson, waitNotification } from './archon';
-import { caller, coord, repoScope, same } from './coord';
-import { reasonOf } from './reasons';
+import { caller, coord, repoScope } from './coord';
 import { redact } from './redact';
 import { home, routeState, runAliases, WETAMP, writeAtomic } from './config';
 import { loadModelRouting } from './model-routing';
 import { artifactsOf } from './ledger';
 import { normalizeTokens, type ReportTokens } from './usage';
-import {
-  z,
-  episodes,
-  lessonSchema,
-  memoryData,
-  memoryErrors,
-  memoryLog,
-  maintainLessons,
-  memoryOn,
-  memoryState,
-  memoryWrite,
-  selectCandidates,
-  reflectionQueue,
-  type Episode,
-  type Lesson,
-} from './memory';
+import { z, lessonSchema, memoryLog, memoryState, type Episode, type Lesson } from './memory';
 
 const operationSchema = () =>
   z.discriminatedUnion('op', [
@@ -40,68 +24,6 @@ const reflectionResultSchema = () =>
       reason: z.string().max(240).nullable().optional(),
     })
     .strict();
-export function reflectionInput(e: Episode): string {
-  const evidence = {
-    reasons: e.reasons.flatMap(r => {
-      const reason = reasonOf(r);
-      return reason ? [`${r}: ${reason.description}`] : [];
-    }),
-    failed_acceptance: e.acceptance
-      .filter(a => a.ok === false)
-      .map(a => redact(a.cmd).slice(0, 240)),
-    findings: e.findings.map(f => redact(f).slice(0, 240)),
-  };
-  while (Buffer.byteLength(JSON.stringify(evidence)) > 2048) {
-    const rows = [evidence.findings, evidence.failed_acceptance, evidence.reasons].sort(
-      (a, b) => b.length - a.length
-    );
-    if (!rows[0].length) break;
-    rows[0].pop();
-  }
-  const episode = {
-      id: e.id,
-      project: e.project,
-      tag: e.tag,
-      risk: e.risk,
-      size: e.size,
-      status: e.status,
-      category: e.category,
-      reasons: e.reasons.filter(r => !!reasonOf(r)),
-      duration_ms: e.duration_ms,
-      p50_ratio: e.p50_ratio,
-      signals: {
-        engine_suspect: e.signals.engine_suspect,
-        dup_ask: e.signals.dup_ask,
-        orphan_hold: e.signals.orphan_hold,
-        stale_answer: e.signals.stale_answer,
-      },
-      acceptance: {
-        total: e.acceptance.length,
-        passed: e.acceptance.filter(a => a.ok === true).length,
-      },
-      findings: { total: e.findings.length },
-      evidence,
-      tokens: e.tokens.map(t => ({
-        role: ['general', 'strategist', 'commander'].includes(t.role ?? '') ? t.role : null,
-        total: t.total,
-      })),
-    },
-    lessons = selectCandidates(
-      e.project,
-      e.tag,
-      e.tokens.find(t => t.role)?.role ?? (e.category === 'role' ? 'general' : undefined)
-    )
-      .slice(0, 30)
-      .map(l => ({ id: l.id, when: l.when, do: l.do, dont: l.dont }));
-  const template = readFileSync(join(WETAMP, 'templates', 'memory-reflect.md'), 'utf8');
-  const input = (): string => template + '\n' + JSON.stringify({ episode, lessons });
-  while (Buffer.byteLength(input()) > 8000) {
-    if (lessons.length) lessons.pop();
-    else if (episode.tokens.length) episode.tokens.pop();
-    else throw new Error('reflection metadata exceeds input budget');
-  }
-  return input();
-}
 export function curate(
   e: Episode,
   output: unknown,
@@ -207,36 +129,15 @@ export function curate(
     : { lessons: [], result: reason ? redact(reason) : (rejected[0] ?? '无可复用经验') };
 }
 type Query = (args: string[], cwd?: string) => Record<string, unknown>;
-interface ReflectionRun {
-  id: string;
-  status: string;
-  workflow_name: string;
-  user_message: string;
-}
 interface Event {
   event_type?: string;
   step_name?: string | null;
   data?: Record<string, unknown>;
 }
-const prefix = (id: string): string => `memory-reflect:${id}\n`;
-const usageOf = (events: Event[]): number | null => {
-  const values = events.flatMap(event => {
-    const tokens = event.data?.tokens;
-    if (!tokens || typeof tokens !== 'object') return [];
-    const { input, output } = tokens as { input?: unknown; output?: unknown };
-    return typeof input === 'number' && typeof output === 'number' ? [input + output] : [];
-  });
-  return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
-};
 // 反思与派发同源：读用户路由文件并剔除已下线厂商，不走 tiers 基线。
 const reflectAliases = () => {
   const { tiers } = loadModelRouting('auto');
   return runAliases('codex', tiers, 'auto', routeState(tiers));
-};
-const configPath = (dir: string): string => {
-  const path = join(dir, 'run-config.yaml');
-  writeAtomic(path, JSON.stringify({ aliases: reflectAliases() }));
-  return path;
 };
 const reflectWorkspace = (): string => {
   const dir = join(home().sa, 'memory', 'reflect-workspace');
@@ -392,112 +293,5 @@ export function nightlyReflection(
   } catch {
     const reason = evidence?.run_id ? '查询提炼工作流失败' : '启动提炼工作流失败';
     return { failure: 'failed', reason, evidence };
-  }
-}
-
-/** Reconcile one durable Archon run. Queries precede launch, so crash replay is idempotent. */
-function reflectAttempt(e: Episode, now: number, query: Query): boolean {
-  const dir = reflectWorkspace();
-  const listed = query(
-    ['workflow', 'runs', '--all', '--limit', String(2 ** 31 - 1), '--verbose'],
-    dir
-  );
-  const runs = Array.isArray(listed.runs) ? (listed.runs as ReflectionRun[]) : [];
-  const run = runs.find(
-    candidate =>
-      candidate.workflow_name === 'memory-reflect' &&
-      candidate.user_message.startsWith(prefix(e.id))
-  );
-  if (run && ['completed', 'failed', 'cancelled'].includes(run.status)) {
-    let decoded = { lessons: [] as Lesson[], result: `Archon ${run.status}` },
-      usage: number | null = null;
-    if (run.status === 'completed') {
-      const detail = query(['workflow', 'get', run.id, '--verbose', '--events'], dir);
-      const events = Array.isArray(detail.events) ? (detail.events as Event[]) : [];
-      const complete = events.find(
-        event => event.event_type === 'node_completed' && event.step_name === 'reflect'
-      );
-      if (!complete) throw new Error(`memory-reflect ${run.id}: missing reflect output`);
-      decoded = curate(e, complete.data?.structured_output, now);
-      usage = usageOf(events);
-    }
-    memoryWrite(() => ({
-      ...decoded,
-      reflected: e.id,
-      reflection: {
-        episode: e.id,
-        state:
-          run.status === 'completed'
-            ? decoded.lessons.length
-              ? 'produced'
-              : 'rejected'
-            : 'degraded',
-        usage,
-        at: new Date(now).toISOString(),
-      },
-      day: memoryData(now).reflection.day,
-      tokens: usage ?? 9216,
-    }));
-    maintainLessons(undefined, now);
-    return true;
-  }
-  if (run) return false;
-  const budget = memoryData(now).reflection;
-  if (budget.tokens + 9216 > budget.limit) return false;
-  const c = coord(),
-    scope = repoScope(dir),
-    who = caller();
-  return c.scoped(scope, () => {
-    const owner = c.owner(scope);
-    if (owner.owner && !same(owner.owner, who) && owner.presence.state !== 'offline') return false;
-    const controller = c.claim(scope, who).controller,
-      launch = () =>
-        launchReflection(prefix(e.id) + reflectionInput(e), dir, configPath(dir), query);
-    c.mutate(scope, controller, launch, controller.generation);
-    return true;
-  });
-}
-
-export function reflectOne(now = Date.now(), query: Query = archonJson): boolean {
-  if (!memoryOn()) return false;
-  const e = reflectionQueue(episodes(), memoryState().entries, now).at(0);
-  if (!e) return false;
-  try {
-    return reflectAttempt(e, now, query);
-  } catch (error) {
-    const reason = redact(error instanceof Error ? error.message : String(error)),
-      errors = join(home().sa, 'memory', 'errors.jsonl');
-    appendFileSync(errors, JSON.stringify({ id: e.id, reason, stage: 'reflect' }) + '\n');
-    const attempts = memoryErrors().filter(
-      record => record.id === e.id && record.stage === 'reflect'
-    ).length;
-    if (attempts < 3) return false;
-    memoryWrite(() => ({
-      lessons: [],
-      result: `reflect error: ${reason}`.slice(0, 240),
-      reflected: e.id,
-      reflection: {
-        episode: e.id,
-        state: 'degraded',
-        usage: null,
-        at: new Date(now).toISOString(),
-      },
-      day: memoryData(now).reflection.day,
-      tokens: 0,
-    }));
-    maintainLessons(undefined, now);
-    return true;
-  }
-}
-
-export function reconcileReflection(
-  now = Date.now(),
-  run: (at: number) => boolean = reflectOne
-): boolean {
-  try {
-    return run(now);
-  } catch {
-    memoryLog('reflection reconcile skipped; next invocation retries');
-    return false;
   }
 }

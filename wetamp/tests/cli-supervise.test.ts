@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import * as fs from 'node:fs';
 import * as archonMod from '../src/archon';
 import * as cliMod from '../src/cli';
+import { lastActivity } from '../src/cli-classify';
 
 import * as boardData from '../src/board/data';
 
@@ -736,7 +737,7 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
     );
     expect(fs.lstatSync(log).isSymbolicLink()).toBe(true);
   });
-  test('HF8 CLI still ticks when refreshConsole rejects an ambiguous legacy owner', async () => {
+  test('HF8 CLI still ticks when refreshConsole rejects a console restart', async () => {
     const s = stub([humanWait()]);
     // Parent spies do not cross the CLI process boundary. Keep real cleanup confined
     // to this fixture, as scratch.test.ts does, rather than scanning operator sessions.
@@ -753,6 +754,9 @@ scratch.LEGACY_ROOT = ${JSON.stringify(join(s.root, 'scratch'))};\n`
         port: 0,
         token: 'synthetic',
         started_at: new Date().toISOString(),
+        engine_hash: 'stale',
+        socket: join(s.root, 'home', 'console', 'archon.sock'),
+        label: process.env.SA_CONSOLE_LABEL ?? 'com.wetamp.superagent.console',
       })
     );
     const p = Bun.spawn([BIN, 'supervise-tick', '--json'], {
@@ -768,7 +772,7 @@ scratch.LEGACY_ROOT = ${JSON.stringify(join(s.root, 'scratch'))};\n`
     expect(await p.exited).toBe(0);
     const result = JSON.parse(out);
     expect(result.errors).toEqual([
-      'console refresh failed: console owner ambiguous; legacy PID migration refused: argv',
+      expect.stringContaining('console refresh failed: launchd mutation refused:'),
     ]);
     expect(result).toMatchObject({ action_count: 1, error_count: 1 });
     expect(result.details[0]).toMatchObject({ action: 'ask', ok: true });
@@ -1504,7 +1508,7 @@ test('last_activity aggregates adopted runs and exposes missing history honestly
   });
   const old = row('old', 'tool_called', '2026-10-16 01:00:00');
   const query = (args: string[]) => ({ events: args[2] === 'old' ? [old] : [] });
-  expect(cliMod.lastActivity(ledger, query)).toEqual({
+  expect(lastActivity(ledger, query)).toEqual({
     latest: { run_id: 'old', node: 'code', at: old.created_at, type: 'tool_called' },
     complete: true,
     missing: [],
@@ -1518,14 +1522,14 @@ test('last_activity aggregates adopted runs and exposes missing history honestly
       event: { type: 'agent_message_chunk', text: 'PRIVATE' },
     },
   };
-  const activity = cliMod.lastActivity(ledger, args => ({
+  const activity = lastActivity(ledger, args => ({
     events: args[2] === 'new' ? [current] : [old],
   }));
   expect(activity.latest?.run_id).toBe('new');
   expect(activity.latest?.type).toBe('agent_message_chunk');
   expect(JSON.stringify(activity)).not.toContain('PRIVATE');
   expect(
-    cliMod.lastActivity(ledger, () => {
+    lastActivity(ledger, () => {
       throw new Error('offline');
     })
   ).toEqual({ latest: null, complete: false, missing: ['old', 'new'] });

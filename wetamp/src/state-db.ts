@@ -162,10 +162,6 @@ export function openStateDb(path = stateDbPath()): SqliteDatabase {
   return db;
 }
 
-export const initStateDb = openStateDb;
-export const getStateDb = openStateDb;
-export const stateTransaction = withStateTransaction;
-
 export function withStateTransaction<T>(fn: (db: SqliteDatabase) => T, path?: string): T {
   const db = openStateDb(path);
   try {
@@ -221,17 +217,6 @@ export function getStateRun(runId: string, path?: string): StateRun | null {
   }
 }
 
-export function listStateRunIds(path?: string): string[] {
-  const db = openStateDb(path);
-  try {
-    return (
-      db.query('SELECT run_id FROM runs ORDER BY started_at, run_id').all() as { run_id: string }[]
-    ).map(r => r.run_id);
-  } finally {
-    db.close();
-  }
-}
-
 export function upsertAsk(db: SqliteDatabase, ask: StateAsk): void {
   db.query(
     `INSERT INTO asks (key, run_id, hold, status, ask_json, generation, updated_at)
@@ -247,13 +232,4 @@ export function upsertAsk(db: SqliteDatabase, ask: StateAsk): void {
     ask.generation ?? null,
     ask.updated_at
   );
-}
-
-export function listStateAsks(path?: string): StateAsk[] {
-  const db = openStateDb(path);
-  try {
-    return db.query("SELECT * FROM asks WHERE status!='removed' ORDER BY key").all() as StateAsk[];
-  } finally {
-    db.close();
-  }
 }

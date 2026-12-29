@@ -222,7 +222,7 @@ const interrupted = (c: unknown): boolean =>
   Array.isArray(c) && c.some((b: Block) => String(b?.text).startsWith(INTERRUPTED));
 
 /** transcript（Claude）或 rollout（Codex）尾部的回合状态；判不出为 null。 */
-function tailEvent(text: string, kind: Kind): 'busy' | 'idle' | 'tool-finished' | null {
+export function tailEvent(text: string, kind: Kind): 'busy' | 'idle' | 'tool-finished' | null {
   const lines = text.split('\n');
   let parsed = false;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -256,11 +256,6 @@ function tailEvent(text: string, kind: Kind): 'busy' | 'idle' | 'tool-finished' 
   }
   // 回合结束时 task_complete 必在末尾：64KB 内一条回合标记都没有，是一个长回合还在跑
   return kind === 'codex' && parsed ? 'busy' : null;
-}
-
-export function tailState(text: string, kind: Kind): 'busy' | 'idle' | null {
-  const event = tailEvent(text, kind);
-  return event === 'tool-finished' ? 'busy' : event;
 }
 
 /** 文件头部或尾部 ≤64KB（尾部被截断的首行丢掉）；读不了为 null。 */

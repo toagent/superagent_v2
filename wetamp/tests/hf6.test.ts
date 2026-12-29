@@ -8,9 +8,6 @@ await (
 const { reason } = createRequire(import.meta.url)('../hooks/redline.cjs') as {
   reason: (args: object) => string | null;
 };
-const { extract } = createRequire(import.meta.url)('../scripts/hf6-replay.cjs') as {
-  extract: (text: string) => { shell: string; cwd: string }[];
-};
 const root = resolve(import.meta.dir, '../..');
 const check = (shell: string, derived = true, env: object = {}) =>
   reason({
@@ -42,15 +39,4 @@ const allowed = [
 ];
 test.each(allowed)('HF6 preserves modeled commands and ordinary data: %s', shell => {
   expect(check(shell)).toBeNull();
-});
-test('HF6 replay extracts exec commands rather than transcript prose or outputs', () => {
-  const text =
-    'thinking\nnot a command\nexec\n/bin/zsh -lc "echo first" in /tmp succeeded in 1ms:\ntool output\nexec\n/bin/zsh -lc \'echo "quoted"\' in /tmp exited 1:\n';
-  expect(extract(text)).toEqual([
-    { shell: 'echo first', cwd: '/tmp' },
-    { shell: 'echo "quoted"', cwd: '/tmp' },
-  ]);
-  expect(extract("exec\n/bin/zsh -lc 'echo a\necho b' in /tmp succeeded\nprose")).toEqual([
-    { shell: 'echo a\necho b', cwd: '/tmp' },
-  ]);
 });

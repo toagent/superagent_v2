@@ -44,12 +44,12 @@ import {
   waitRun,
   type Ledger,
 } from '../src/cli';
+import { recoveryOutputHashes, recoveryReviewCheckpoint } from '../src/cli-classify';
 import { gitHead } from '../src/config';
 import { redact } from '../src/redact';
 import { budgetSeconds } from '../src/node-progress';
 import { buildWorkflow, engineHash, generate, renderBrief } from '../src/generate';
 import { capsOf, loadPlan, milestones, type Plan } from '../src/plan';
-import { redact as boardRedact } from '../src/board/detail';
 
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import { fixtureOptions } from './fixtures/archon-stub';
@@ -168,21 +168,26 @@ describe('P3 engine lifecycle contracts', () => {
   });
 });
 
-describe('redact (shared redact (cli and board))', () => {
-  test('board re-exports the shared implementation and redacts the corpus identically', () => {
-    expect(boardRedact).toBe(redact);
-    const corpus = [
-      'Authorization: Bearer abc.def\ntoken=xyz123 "api_key": "s3cr3t" PASSWORD=hunter2 ok=1',
-      'Authorization: ApiKey synthetic_credential',
-      'password="alpha beta"',
-      "secret='a b'",
-      '{"api_key":"k k"}',
-      '"token":"a \\"b\\" c" tail',
-      '{"h":"Authorization: Basic zz\\"q","n":1}',
-      'run Bearer abc.def now',
-      'worker spawn failed: client_secret=x; refresh-token: y, plain text',
+describe('redact', () => {
+  test('redacts credential values and tokens across the corpus', () => {
+    const cases: [string, string][] = [
+      [
+        'Authorization: Bearer abc.def\ntoken=xyz123 "api_key": "s3cr3t" PASSWORD=hunter2 ok=1',
+        'Authorization: ***\ntoken=*** "api_key": *** PASSWORD=*** ok=1',
+      ],
+      ['Authorization: ApiKey synthetic_credential', 'Authorization: ***'],
+      ['password="alpha beta"', 'password=***'],
+      ["secret='a b'", 'secret=***'],
+      ['{"api_key":"k k"}', '{"api_key":***}'],
+      ['"token":"a \\"b\\" c" tail', '"token":*** tail'],
+      ['{"h":"Authorization: Basic zz\\"q","n":1}', '{"h":"Authorization: ***","n":1}'],
+      ['run Bearer abc.def now', 'run Bearer *** now'],
+      [
+        'worker spawn failed: client_secret=x; refresh-token: y, plain text',
+        'worker spawn failed: client_secret=***; refresh-token: ***, plain text',
+      ],
     ];
-    expect(corpus.map(redact)).toEqual(corpus.map(boardRedact));
+    expect(cases.map(([raw]) => redact(raw))).toEqual(cases.map(([, out]) => out));
   });
 });
 
@@ -1063,13 +1068,7 @@ describe('HF3 latest-engine recovery', () => {
               };
       writeFileSync(join(art, 'gate-m1-r1.json'), gateRaw);
       writeFileSync(join(art, 'diff-m1-r1.json'), diffRaw);
-      const result = cliMod.recoveryReviewCheckpoint(
-        s.ledger,
-        art,
-        'gate-m1-r1.json',
-        head,
-        hashes
-      );
+      const result = recoveryReviewCheckpoint(s.ledger, art, 'gate-m1-r1.json', head, hashes);
       if (sample.hash)
         expect(result?.reason).toBe(
           sample.hash === 'missing' ? 'gate_hash_missing' : `${sample.hash}_hash_mismatch`
@@ -1082,7 +1081,7 @@ describe('HF3 latest-engine recovery', () => {
       data,
     });
     expect(
-      cliMod.recoveryOutputHashes('r', s.root, () => ({
+      recoveryOutputHashes('r', s.root, () => ({
         events: [
           event('gate-m1-r1', { node_output: JSON.stringify({ artifact_sha256: 'a'.repeat(64) }) }),
           event('diff-m1-r1', { structured_output: { artifact_sha256: 'b'.repeat(64) } }),

@@ -4,7 +4,6 @@ import type { WorkflowDeps } from '@archon/workflows/deps';
 import { configurePolicyDispatchDefaults } from '@archon/workflows/policy-dispatch';
 import { configureAttemptIndexPath } from '@archon/workflows/provider-attempts';
 import { createSuperagentDynamicLoopController } from './dynamic-loop';
-import { createSuperagentLeaseStore } from './execution-lease-store';
 import * as nodeExec from './node-execution';
 import {
   SUPERAGENT_ATTEMPT_PROVIDERS,
@@ -18,7 +17,6 @@ let activeBundle: ReturnType<typeof buildBundle> | undefined;
 let isolationConfigured = false;
 const buildBundle = () => ({
   dispatchMiddleware: dispatch.createSuperagentDispatchMiddleware(),
-  leaseStore: createSuperagentLeaseStore(),
   subprocessRunner: nodeExec.createSuperagentSubprocessRunner(),
   nodeExecutionInterceptor: nodeExec.createSuperagentNodeInterceptor(),
   dynamicLoopController: createSuperagentDynamicLoopController(),
@@ -60,9 +58,7 @@ export const applySuperagentWorkflowDeps = <T extends WorkflowDeps>(
 });
 
 export * from './policy-attempts';
-export * from './launch-policy';
 export * from './provider-dispatch';
-export * from './execution-lease-store';
 export * from './node-execution';
 export * from './dynamic-loop';
 export * from './workspace-lifecycle';

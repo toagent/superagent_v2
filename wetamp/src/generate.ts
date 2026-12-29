@@ -108,7 +108,6 @@ const YAML = createRequire(join(WETAMP, '..', 'packages', 'server', 'package.jso
 type Node = Record<string, unknown>;
 
 export const GENERATED_ENGINE_SCRIPTS = ['browser-slot.sh', 'heavy-slot.sh'] as const;
-export { selectPrinciples };
 
 /** One traversal owns hashing; callers own workflow and resident input scopes. */
 function hashInputs(root: string, paths: string[], seed = ''): string {

@@ -1,5 +1,4 @@
 import { parseDbTimestamp } from '@archon/workflows/duration';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, chmodSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
@@ -22,123 +21,36 @@ import { normalizeLaunchdPath } from '../launchd-path';
 import { bootstrapLaunchd, bootoutLaunchd, kickstartLaunchd, printLaunchd } from '../launchd';
 import { hudEvents, HudEventsUnsupported, observedUsage } from './events';
 
-interface LegacyWebState {
+export interface WebState {
   port: number;
   pid: number;
   token: string;
   started_at: string;
-  uid?: number;
-  server_pid?: number;
-  internal_port?: number;
-}
-export interface WebState extends LegacyWebState {
   engine_hash: string;
   socket: string;
   label: string;
 }
-type ConsoleState = WebState | LegacyWebState;
 const stateFile = (): string => join(home().sa, 'web.json');
-export function webState(): ConsoleState | null {
+export function webState(): WebState | null {
   try {
-    return JSON.parse(readFileSync(stateFile(), 'utf8')) as ConsoleState;
+    return JSON.parse(readFileSync(stateFile(), 'utf8')) as WebState;
   } catch {
     return null;
   }
 }
-export const webUrl = (s: ConsoleState): string =>
+export const webUrl = (s: WebState): string =>
   `http://127.0.0.1:${String(s.port)}/console?t=${s.token}`;
 const label = consoleLaunchdLabel;
 const domain = (): string => `gui/${String(process.getuid?.())}`;
 const job = (): string => `${domain()}/${label()}`;
 const loaded = (): boolean => printLaunchd(job()).status === 0;
-export const needsRestart = (s: ConsoleState, current = residentHash()): boolean =>
-  !('engine_hash' in s) || s.engine_hash !== current;
-type PsReader = (pid: number, field: 'uid' | 'lstart' | 'command' | 'ppid') => string;
-const readPs: PsReader = (pid, field) =>
-  execFileSync('ps', ['-p', String(pid), '-o', `${field}=`], { encoding: 'utf8' }).trim();
-// The record is written after both processes start; it need not contain a UID.
-export function legacyPids(
-  s: ConsoleState,
-  ps: PsReader = readPs,
-  live = alive,
-  wetamp = WETAMP
-): number[] {
-  if ('label' in s) return [];
-  const pids = [
-    ...new Set([s.pid, s.server_pid].filter((p): p is number => p !== undefined && live(p))),
-  ];
-  const refuse = (field: string): never => {
-    throw new Error(`console owner ambiguous; legacy PID migration refused: ${field}`);
-  };
-  for (const pid of pids) {
-    const uid = Number(ps(pid, 'uid')),
-      started = Date.parse(ps(pid, 'lstart')),
-      argv = ps(pid, 'command'),
-      recorded = Date.parse(s.started_at);
-    const expected =
-      pid === s.pid
-        ? [process.execPath, join(wetamp, 'src/cli.ts'), 'console', 'serve'].join(' ')
-        : [
-            process.execPath,
-            '--no-env-file',
-            join(wetamp, 'src/web/archon.ts'),
-            String(s.internal_port),
-          ].join(' ');
-    if (uid !== process.getuid?.() || (s.uid !== undefined && s.uid !== uid)) refuse('uid');
-    if (
-      argv !== expected &&
-      !(
-        pid === s.pid &&
-        argv === [process.execPath, join(wetamp, 'src/cli.ts'), 'web', 'serve'].join(' ')
-      )
-    )
-      refuse('argv');
-    if (!Number.isFinite(recorded)) refuse('started_at');
-    if (!Number.isFinite(started) || started > recorded + 1000) refuse('lstart');
-    if (pid === s.server_pid && pids.includes(s.pid) && Number(ps(pid, 'ppid')) !== s.pid)
-      refuse('ppid');
-  }
-  return pids;
-}
-export async function migrate(
-  s: ConsoleState,
-  ps: PsReader = readPs,
-  live = alive,
-  terminate = (pid: number): void => {
-    process.kill(pid, 'SIGTERM');
-  },
-  sleep = Bun.sleep
-): Promise<void> {
-  if ('label' in s) return;
-  const pids = legacyPids(s, ps, live);
-  for (const pid of pids)
-    if (live(pid)) {
-      legacyPids(s, ps, live);
-      terminate(pid);
-    }
-  for (let i = 0; i < 300 && pids.some(live); i++) await sleep(50);
-  if (pids.some(live)) throw new Error('legacy console still stopping');
-  const current = webState();
-  if (
-    current &&
-    !('label' in current) &&
-    current.pid === s.pid &&
-    current.started_at === s.started_at
-  )
-    unlinkSync(stateFile());
-}
-export function consoleStatus(s: ConsoleState | null, launched: boolean, live = alive) {
+export const needsRestart = (s: WebState, current = residentHash()): boolean =>
+  s.engine_hash !== current;
+export function consoleStatus(s: WebState | null, launched: boolean, live = alive) {
   const pid_alive = !!s && live(s.pid),
-    server_pid_alive =
-      s && 'label' in s && !s.server_pid ? pid_alive : !!s?.server_pid && live(s.server_pid);
+    server_pid_alive = pid_alive;
   return {
-    state: launched
-      ? pid_alive
-        ? 'running'
-        : 'starting'
-      : s && !('label' in s) && (pid_alive || server_pid_alive)
-        ? 'legacy'
-        : 'stopped',
+    state: launched ? (pid_alive ? 'running' : 'starting') : 'stopped',
     pid_alive,
     server_pid_alive,
   };
@@ -840,7 +752,6 @@ async function serve(): Promise<void> {
   }
 }
 export async function stopWeb(s = webState()): Promise<void> {
-  if (s) await migrate(s);
   if (loaded()) {
     const p = bootoutLaunchd(job(), consoleLaunchdPlist());
     if (p.status !== 0) throw new Error(`console bootout failed: ${p.stderr}`);
@@ -861,7 +772,6 @@ export async function startWeb(): Promise<WebState> {
   if (!guard.ok) throw new Error('console startup already pending');
   try {
     const old = webState();
-    if (old) await migrate(old);
     const xml = (s: string): string =>
       s.replace(
         /[&<>"']/g,
@@ -891,7 +801,7 @@ export async function startWeb(): Promise<WebState> {
     }
     for (let i = 0; i < 1200; i++) {
       const s = webState();
-      if (s && 'label' in s && s.label === label() && !needsRestart(s) && alive(s.pid)) return s;
+      if (s?.label === label() && !needsRestart(s) && alive(s.pid)) return s;
       await Bun.sleep(100);
       const error = join(home().sa, 'console/error');
       if (existsSync(error))
@@ -908,7 +818,7 @@ export async function refreshConsole(
   live = alive,
   // The launchd label is machine-wide; only a plist under this home's LaunchAgents dir is ours to restart.
   launched = () => existsSync(consoleLaunchdPlist()) && loaded()
-): Promise<ConsoleState | null> {
+): Promise<WebState | null> {
   const s = webState();
   const running = !!s && live(s.pid);
   return (running ? needsRestart(s, current) : launched()) ? await restart() : s;
@@ -947,7 +857,7 @@ export async function webCli(argv: string[]): Promise<number> {
     );
     return 0;
   }
-  if (sub === 'url' && s && 'label' in s && loaded()) {
+  if (sub === 'url' && s && loaded()) {
     const url = webUrl(s);
     if (a.flags.open)
       return await Bun.spawn(['open', url], { stdout: 'ignore', stderr: 'ignore' }).exited;

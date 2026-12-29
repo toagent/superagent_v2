@@ -17,7 +17,7 @@ import {
 } from '../cli';
 import { redact } from '../redact';
 import { tail } from '../archon';
-import { confined, elapsedAt, fmtClock, fmtElapsed, type BoardRow } from './data';
+import { confined, type BoardRow } from './data';
 
 export interface Detail {
   run_id: string;
@@ -39,8 +39,6 @@ export interface Detail {
   next: string[];
   errors: string[];
 }
-
-export { redact } from '../redact';
 
 // 流式 token 与看门狗心跳占 transcript 绝大多数行，留着末 8 条就只剩噪声
 const NOISE = new Set(['provider_event', 'watchdog_reset']);
@@ -144,37 +142,4 @@ export function detailOf(l: Ledger, row: BoardRow): Detail {
       `superagent recover ${l.run_id}`,
     ];
   return d;
-}
-
-/** 详情面板与 --once 共用的纯文本行；时刻按本地时区，row 为该 run 当前的行（开始与耗时随 now 走）。 */
-export function detailLines(d: Detail, now: number, row?: BoardRow): string[] {
-  const clock = row
-    ? `  开始 ${fmtClock(row.started_at, now)} · 耗时 ${fmtElapsed(elapsedAt(row, now))}`
-    : '';
-  const out = [`── ${d.run_id}${clock}  plan ${d.plan ?? '(missing)'}`];
-  if (d.milestones.length)
-    out.push(
-      `milestones ${d.milestones.map(m => `${m.id}:${m.risk}${m.human ? ':human' : ''}`).join(' ')}`
-    );
-  if (d.packages.length)
-    out.push(
-      `packages   ${d.packages.map(p => `${p.id}(${p.milestone},${p.risk},${p.signoff})`).join(' ')}`
-    );
-  for (const g of d.gates)
-    out.push(
-      `gate ${g.milestone} r${String(g.round)} ${g.verdict}${g.reason ? ` (${g.reason})` : ''} debt=${String(g.debt)}`
-    );
-  for (const e of d.events)
-    out.push(
-      `${e.ts ? fmtClock(e.ts, now) : '--:--:--'} ${e.type} ${e.node ?? ''}${e.out ? ` │ ${e.out.replace(/\s+/g, ' ')}` : ''}`
-    );
-  for (const [k, a] of Object.entries(d.asks)) out.push(`ask ${k} ${a?.status ?? '?'}`);
-  for (const x of d.dispositions)
-    out.push(
-      `${fmtClock(x.at, now)} ${x.action} ${x.reason} ${x.ok ? 'ok' : `FAIL ${x.error ?? ''}`}`
-    );
-  for (const n of d.needs) out.push(`need ${n.cap} (${n.tag}): ${n.minimal_ask}`);
-  for (const n of d.next) out.push(`next: ${n}`);
-  for (const e of d.errors) out.push(`! ${e}`);
-  return out;
 }

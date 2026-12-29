@@ -393,10 +393,6 @@ export function ownership(
   if (hits.length === 1) return owned(hits[0], true);
   return { owner: null, inferred: false };
 }
-export const visible = (ended: string | number | null | undefined, now: number): boolean =>
-  ended === null ||
-  (ended !== undefined &&
-    now - (typeof ended === 'number' ? ended : Date.parse(ended)) <= 30 * 60_000);
 export const processJobs = (jobs: Job[]): Job[] =>
   jobs.filter(j => ['queued', 'running'].includes(j.state));
 

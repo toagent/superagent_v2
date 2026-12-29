@@ -32,16 +32,10 @@ import { redact } from './redact';
 import { caller, coord, repoScope } from './coord';
 import { budgetUsage } from '../templates/.archon/scripts/sa-check';
 import { milestones, scratch, type Plan, type Pkg } from './plan';
-import {
-  recallLearning,
-  selectLearning,
-  type Learning,
-  type LearningEntry,
-  type LessonExposure,
-} from './learning';
+import { selectLearning, type Learning, type LearningEntry, type LessonExposure } from './learning';
 export { z };
 
-export type Category = 'engine' | 'plan' | 'project' | 'role' | 'transient';
+type Category = 'engine' | 'plan' | 'project' | 'role' | 'transient';
 export interface Episode {
   id: string;
   at: string;
@@ -171,7 +165,7 @@ interface MemoryError {
   count?: number;
 }
 type CountedMemoryError = MemoryError & { count: number };
-export const memoryErrors = (): MemoryError[] => {
+const memoryErrors = (): MemoryError[] => {
   const file = join(root(), 'errors.jsonl');
   if (!existsSync(file)) return [];
   const parse = (text: string): CountedMemoryError[] =>
@@ -209,10 +203,9 @@ export const memoryErrors = (): MemoryError[] => {
   }
   return records.flatMap(({ count = 1, ...record }) => Array.from({ length: count }, () => record));
 };
-export const memoryPath = (path: string): string | null =>
-  confined({ repo: home().sa } as Ledger, path);
+const memoryPath = (path: string): string | null => confined({ repo: home().sa } as Ledger, path);
 // Collection may read repository evidence; Web memory reads have no Ledger scope.
-export function memoryJson<T>(path: string, fallback: T, owner?: Ledger): T {
+function memoryJson<T>(path: string, fallback: T, owner?: Ledger): T {
   const file = owner ? confined(owner, path) : memoryPath(path);
   return file ? (JSON.parse(readFileSync(file, 'utf8')) as T) : fallback;
 }
@@ -359,8 +352,6 @@ export function diagnosis(
     return result('project', failureReasons.slice().sort().join('+'));
   return result('engine', 'evidence_missing');
 }
-export const triage = (e: TriageEvidence, contradiction = false): Category =>
-  diagnosis(e, contradiction).category;
 const defectEligible = (e: Episode): boolean => {
   const unsuccessful =
     e.status !== 'completed' ||
@@ -916,41 +907,6 @@ export function triggered(
   );
 }
 const active = (l: Lesson): boolean => l.status === 'trial' || l.status === 'stable';
-const rank = (l: Lesson): number => l.helpful - 2 * l.harmful + Math.min(l.votes ?? 0, 1);
-export function selectCandidates(
-  project: string,
-  tag: string,
-  role?: string,
-  category?: Category
-): Lesson[] {
-  return memoryState()
-    .lessons.filter(
-      l =>
-        active(l) &&
-        (!category || l.category === category) &&
-        (l.tier === 'project'
-          ? l.scope === project && l.tag === tag
-          : l.tier === 'type'
-            ? l.scope === tag
-            : !!role && l.scope === role)
-    )
-    .sort(
-      (a, b) =>
-        ['project', 'type', 'role'].indexOf(a.tier) - ['project', 'type', 'role'].indexOf(b.tier) ||
-        rank(b) - rank(a) ||
-        a.id.localeCompare(b.id)
-    );
-}
-export function selectLessons(
-  project: string,
-  query: string,
-  _role?: string,
-  _category?: Category
-): LearningEntry[] {
-  void _role;
-  void _category;
-  return recallLearning(project, query).entries;
-}
 const LESSON_POLICY = {
   control: 20,
   minOverlap: 1,
@@ -1311,7 +1267,7 @@ export function lintPlan(
     ...(override?.trim() ? { override: redact(override).slice(0, 240) } : {}),
   };
 }
-export const reflectionLimit = (): number =>
+const reflectionLimit = (): number =>
   z
     .number()
     .int()

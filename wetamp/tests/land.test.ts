@@ -6,7 +6,6 @@ import {
   authorized,
   deliveryProjection,
   gateHashes,
-  IntegrationError,
   landEvidence,
   lastGate,
   reclaimAdmission,
@@ -15,6 +14,7 @@ import {
   waitForReclaim,
   type DeliveryReceipt,
 } from '../src/land';
+import { IntegrationError } from '../src/integration';
 import { coord, repoScope, runScope, type Identity, type RunRef } from '../src/coord';
 import { classifyRun, decisionQuestion, holdOf, type Ledger } from '../src/cli';
 import { inputEnvVars, type ShellInputContext } from '@archon/workflows/dag-executor';

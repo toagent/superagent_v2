@@ -12,12 +12,10 @@ import {
 } from './ledger-metrics';
 export {
   clock,
-  ms,
   planOf,
   criticalPath,
   firstPassOf,
   measurementOf,
-  metricsOf,
   runElapsedOf,
 } from './ledger-metrics';
 import { snapshotOf } from './board/data';

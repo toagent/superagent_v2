@@ -5,8 +5,7 @@ import { lastJson } from '../src/archon';
 import { executionTable } from '../src/execution';
 import { loadTiers, WETAMP } from '../src/config';
 import type { Plan } from '../src/plan';
-import { resolveAcceptanceContext } from '../src/role-context';
-import { contextPack, prepareContext, roleContext } from '../templates/.archon/scripts/sa-context';
+import { contextPack, freezeContext, roleContext } from '../templates/.archon/scripts/sa-context';
 import {
   buildExecNodeEnvironment,
   EXEC_NODE_ENVIRONMENT_NAMES,
@@ -189,7 +188,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
     delta: '/delta.patch',
     environment: identities.context,
   };
-  const path = prepareContext(input),
+  const path = freezeContext(art, roleContext(input)),
     bytes = readFileSync(path, 'utf8'),
     context = JSON.parse(bytes);
   // 评审基线是前序里程碑的 land head：只带本里程碑的任务，不重放已落地的前序任务。
@@ -206,12 +205,12 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   expect(context.principles).not.toContain('### [BE]');
   expect(context.diff).toBe('/delta.patch');
   expect(bytes).not.toContain('old-99');
-  expect(prepareContext(input)).toBe(path);
-  const changed = prepareContext({ ...input, environment: 'drifted-env-hmac' });
+  expect(freezeContext(art, roleContext(input))).toBe(path);
+  const changed = freezeContext(art, roleContext({ ...input, environment: 'drifted-env-hmac' }));
   expect(changed).not.toBe(path);
   expect(readFileSync(path, 'utf8')).toBe(bytes);
   const missing = JSON.parse(
-    readFileSync(prepareContext({ ...input, node: 'review-m2-r3' }), 'utf8')
+    readFileSync(freezeContext(art, roleContext({ ...input, node: 'review-m2-r3' })), 'utf8')
   );
   expect(missing.carry_over).toBe('unknown');
   const originalPlan = JSON.stringify(plan);
@@ -254,7 +253,7 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   ).toBe(0);
   writeFileSync(
     pointer.replace('r2.context', 'r3.context'),
-    JSON.stringify({ path: prepareContext({ ...input, node: 'review-m2-r3' }) })
+    JSON.stringify({ path: freezeContext(art, roleContext({ ...input, node: 'review-m2-r3' })) })
   );
   const missingCarryPrepared = startReview({
     INPUTS_COUNTER: join(gen, 'attempt'),
@@ -344,37 +343,6 @@ test('ROOT_ACCEPT prepared R2 preserves requirements and open carry-over without
   );
 });
 
-test('canonical owner resolves refs once from events and refuses missing producers', async () => {
-  const art = tmp(),
-    output = { head: 'immutable-ref' };
-  const run = {
-    id: 'r',
-    user_message: '',
-    metadata: {},
-    events: [
-      {
-        step_name: 'start',
-        event_type: 'node_completed',
-        data: { node_output: JSON.stringify(output), structured_output: output },
-      },
-    ],
-  };
-  const contracts = [
-    { tag: 'verify-core', base: '$start.output.head' },
-    { tag: 'diff-m1-r1', base: '$start.output.head' },
-  ];
-  const resolved = await resolveAcceptanceContext(run, contracts, art);
-  expect(resolved.inputs.map(i => i.base)).toEqual(['immutable-ref', 'immutable-ref']);
-  expect(JSON.parse(readFileSync(resolved.events_file, 'utf8'))).toEqual({
-    id: 'r',
-    events: run.events,
-  });
-  await expect(resolveAcceptanceContext({ ...run, events: [] }, contracts, art)).rejects.toThrow();
-  await expect(
-    resolveAcceptanceContext({ ...run, events: undefined }, contracts, art)
-  ).rejects.toThrow('missing authoritative');
-});
-
 test('native Archon scripts share context identity without shell startup or .env interpretation', () => {
   const root = tmp(),
     repo = gitRepo(tmp()),
@@ -402,7 +370,7 @@ test('native Archon scripts share context identity without shell startup or .env
           id: 'diff',
           runtime: 'bun',
           script: `
-import { prepareContext } from ${JSON.stringify(join(scripts, 'sa-context.ts'))};
+import { freezeContext, roleContext } from ${JSON.stringify(join(scripts, 'sa-context.ts'))};
 import { environmentIdentity, projectEnvironment } from ${JSON.stringify(join(scripts, 'sa-check.ts'))};
 import { writeFileSync } from 'node:fs';
 const env = process.env;
@@ -411,8 +379,8 @@ if (env.SA_CONTEXT_TEST_ENV !== undefined || env.SHLVL !== '1' || env._ !== 'par
 const git = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], {stdout: 'pipe'});
 if (git.exitCode !== 0) throw new Error('fixture HEAD unavailable');
 const head = git.stdout.toString().trim();
-const path = prepareContext({gen: ${JSON.stringify(gen)}, artifacts: env.ARTIFACTS_DIR!, node: 'review-m1-r1',
-  cwd: process.cwd(), base: head, head, environment: environmentIdentity(projectEnvironment(env))});
+const path = freezeContext(env.ARTIFACTS_DIR!, roleContext({gen: ${JSON.stringify(gen)}, artifacts: env.ARTIFACTS_DIR!, node: 'review-m1-r1',
+  cwd: process.cwd(), base: head, head, environment: environmentIdentity(projectEnvironment(env))}));
 writeFileSync(env.ARTIFACTS_DIR + '/review-m1-r1.context.json', JSON.stringify({path}));
 console.log(JSON.stringify({prepared: true}));`,
         },

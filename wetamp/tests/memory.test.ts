@@ -25,23 +25,19 @@ import {
   lintPlan,
   maintainLessons,
   memoryData,
-  memoryErrors,
   memoryState,
   memoryTick,
   memoryWrite,
   priorKey,
   privateProject,
   saveEpisode,
-  selectLessons,
-  selectCandidates,
   reflectionQueue,
   taskTag,
-  triage,
   triggered,
   type Episode,
   type Lesson,
 } from '../src/memory';
-import { curate, reconcileReflection, reflectOne, reflectionInput } from '../src/memory-reflect';
+import { curate } from '../src/memory-reflect';
 import { artifactsOf, EXIT_USAGE, main, type Ledger } from '../src/cli';
 import { type RunView } from '../src/archon';
 import { contextPack, roleContext } from '../templates/.archon/scripts/sa-context';
@@ -261,47 +257,6 @@ const fakeValidation = (): void => {
   chmodSync(bin, 0o755);
   process.env.SA_ARCHON_BIN = bin;
 };
-const reflectionHarness = (e: Episode, output: unknown = { operations: [], reason: 'none' }) => {
-  let status = 'running',
-    launched = 0,
-    failLaunch = false;
-  const query = (args: string[]): Record<string, unknown> => {
-    if (args[1] === 'runs')
-      return {
-        runs: launched
-          ? [
-              {
-                id: 'reflect-run',
-                status,
-                workflow_name: 'memory-reflect',
-                user_message: `memory-reflect:${e.id}\ninput`,
-              },
-            ]
-          : [],
-      };
-    if (args[1] === 'run') {
-      if (failLaunch) throw new Error('launch failed');
-      expect(coordination.coord().admissionEnv().SA_COORD_ADMISSION).toBeString();
-      launched++;
-      return { id: 'reflect-run' };
-    }
-    return {
-      events: [
-        {
-          event_type: 'node_completed',
-          step_name: 'reflect',
-          data: { structured_output: output, tokens: { input: 8, output: 2 } },
-        },
-      ],
-    };
-  };
-  return {
-    query,
-    terminal: (next: string) => (status = next),
-    rejectLaunch: (next: boolean) => (failLaunch = next),
-    launches: () => launched,
-  };
-};
 
 describe('EV1 incident replay', () => {
   test('runtime prose stays unclassified while structured unknown reasons remain defects', () => {
@@ -360,7 +315,7 @@ describe('EV1 incident replay', () => {
       expect(saveEpisode(e)).toBe(false);
       expect(existsSync(join(sa, 'memory/mechanize', `${e.signature}.json`))).toBe(true);
     }
-    expect(await reflectOne(NOW)).toBe(false);
+    expect(reflectionQueue(episodes(), memoryState().entries, NOW)).toEqual([]);
   });
   test('E2 real duplicate-ask shape and deterministic retries classify engine', () => {
     const asks: Asks = Object.fromEntries(
@@ -379,12 +334,12 @@ describe('EV1 incident replay', () => {
     }));
     expect(episode().category).toBe('engine');
     expect(signals.dup_ask).toBeGreaterThan(0);
-    expect(triage({ reasons: ['auto_retry_exhausted'], signals })).toBe('engine');
+    expect(diagnosis({ reasons: ['auto_retry_exhausted'], signals }).category).toBe('engine');
     const e = episode({
       id: 'e2',
       reasons: ['auto_retry_exhausted'],
       signals,
-      category: triage({ reasons: ['auto_retry_exhausted'], signals }),
+      category: diagnosis({ reasons: ['auto_retry_exhausted'], signals }).category,
     });
     saveEpisode(e);
     expect(existsSync(join(sa, 'memory/mechanize', `${e.signature}.json`))).toBe(true);
@@ -662,7 +617,7 @@ describe('EV1 incident replay', () => {
       saveEpisode(e);
       expect(existsSync(join(sa, 'memory/mechanize', `${e.signature}.json`))).toBe(true);
     }
-    expect(await reflectOne(NOW)).toBe(false);
+    expect(reflectionQueue(episodes(), memoryState().entries, NOW)).toEqual([]);
   });
   test('E5 is refused before the next run, with an explicit base fix', async () => {
     sh('git init -q -b feature-no-base', root);
@@ -683,33 +638,33 @@ describe('EV1 incident replay', () => {
     expect(failure.reason).toContain('worktree.baseBranch');
     expect(existsSync(join(sa, 'runs'))).toBe(false);
   });
-  test('reflection produces candidates without authorizing production prompts or rewriting status', async () => {
+  test('reflection produces candidates without authorizing production prompts or rewriting status', () => {
     fakeValidation();
     const e = episode();
     expect(e.category).toBe('project');
     saveEpisode(e);
-    const harness = reflectionHarness(e, {
-      operations: [
-        {
-          op: 'ADD',
-          lesson: {
-            tier: 'project',
-            scope: root,
-            when: 'port',
-            do: 'free',
-            dont: 'busy',
-            why: 'test',
-            evidence: [e.id],
-            mechanizable: true,
+    const curated = curate(
+      e,
+      {
+        operations: [
+          {
+            op: 'ADD',
+            lesson: {
+              tier: 'project',
+              scope: root,
+              when: 'port',
+              do: 'free',
+              dont: 'busy',
+              why: 'test',
+              evidence: [e.id],
+              mechanizable: true,
+            },
           },
-        },
-      ],
-    });
-    expect(reflectOne(NOW, harness.query)).toBe(true);
-    expect(sh('git rev-list --count HEAD', join(sa, 'memory/reflect-workspace')).trim()).toBe('1');
-    harness.terminal('completed');
-    expect(reflectOne(NOW, harness.query)).toBe(true);
-    expect(sh('git rev-list --count HEAD', join(sa, 'memory/reflect-workspace')).trim()).toBe('1');
+        ],
+      },
+      NOW
+    );
+    memoryWrite(() => ({ lessons: curated.lessons }));
     const learned = memoryState().lessons[0];
     expect(learned.scope).toBe(root);
     expect(learned.status).toBe('trial');
@@ -749,131 +704,10 @@ describe('EV1 incident replay', () => {
       '选取空闲端口'
     );
     expect(existsSync(join(sa, 'memory/mechanize', `lesson_${learned.id}.json`))).toBe(false);
-    expect(selectLessons(root, 'ts-cli')).toHaveLength(0);
-  });
-  test('derived roles and online owners cannot launch reflection; offline ownership recovers', () => {
-    const e = episode(),
-      harness = reflectionHarness(e);
-    saveEpisode(e);
-    process.env.SUPERAGENT_ROLE = 'worker';
-    expect(reflectOne(NOW, harness.query)).toBe(false);
-    delete process.env.SUPERAGENT_ROLE;
-    const dir = join(sa, 'memory/reflect-workspace'),
-      c = coordination.coord(),
-      scope = coordination.repoScope(dir),
-      actor = coordination.caller(),
-      foreign = { ...actor, client: 'foreign', session_id: 'foreign' };
-    c.claim(scope, foreign);
-    expect(reflectOne(NOW, harness.query)).toBe(false);
-    c.claim(scope, { ...foreign, pid: 99999999 }, true, 'offline fixture');
-    expect(reflectOne(NOW, harness.query)).toBe(true);
   });
 });
 
 describe('EV1 budgets and deterministic matching', () => {
-  test('reflection failure retries twice then degrades without counting other episodes', () => {
-    const e = episode();
-    saveEpisode(e);
-    const errors = join(sa, 'memory/errors.jsonl');
-    writeFileSync(
-      errors,
-      Array.from({ length: 5001 }, () =>
-        JSON.stringify({ id: 'other', reason: 'fold_failed' })
-      ).join('\n') + `\n${JSON.stringify({ id: e.id, reason: 'fold_failed' })}\nbad json\n`
-    );
-    const fail = (): boolean =>
-      reconcileReflection(NOW, at =>
-        reflectOne(at, () => {
-          throw new Error('workflow runs exit 17: raw stderr');
-        })
-      );
-    expect([fail(), fail()]).toEqual([false, false]);
-    expect(memoryState()).toEqual({ lessons: [], entries: [] });
-    expect(fail()).toBe(true);
-    expect(
-      memoryErrors().filter(record => record.id === e.id && record.stage === 'reflect')
-    ).toHaveLength(3);
-    expect(readFileSync(errors, 'utf8').trim().split('\n')).toHaveLength(3);
-    expect(JSON.parse(readFileSync(errors, 'utf8').split('\n')[0])).toMatchObject({
-      id: 'other',
-      count: 5001,
-    });
-    expect(memoryState().entries.at(-1)).toMatchObject({
-      lessons: [],
-      result: 'reflect error: workflow runs exit 17: raw stderr',
-      reflected: e.id,
-      reflection: { episode: e.id, state: 'degraded', usage: null },
-      tokens: 0,
-    });
-    expect(reflectionQueue([e], memoryState().entries, NOW)).toEqual([]);
-  });
-  test('completed and exhausted runs write exactly one distilled or degraded terminal', () => {
-    const success = episode({ id: 'success' });
-    saveEpisode(success);
-    const done = reflectionHarness(success, {
-      operations: [
-        {
-          op: 'ADD',
-          lesson: {
-            tier: 'project',
-            scope: root,
-            when: 'w',
-            do: 'd',
-            dont: '',
-            why: 'y',
-            evidence: [success.id],
-            mechanizable: false,
-          },
-        },
-      ],
-    });
-    reflectOne(NOW, done.query);
-    done.terminal('completed');
-    expect(reflectOne(NOW, done.query)).toBe(true);
-    expect(memoryState().entries.at(-1)?.reflection?.state).toBe('produced');
-    const failed = episode({ id: 'failed', signature: 'other' });
-    saveEpisode(failed);
-    const exhausted = reflectionHarness(failed);
-    reflectOne(NOW, exhausted.query);
-    exhausted.terminal('failed');
-    expect(reflectOne(NOW, exhausted.query)).toBe(true);
-    expect(memoryState().entries.filter(e => e.reflected === failed.id)).toHaveLength(1);
-    expect(memoryState().entries.at(-1)).toMatchObject({
-      lessons: [],
-      result: 'Archon failed',
-      reflection: { state: 'degraded' },
-    });
-  });
-  test.each([
-    ['invalid', { unexpected: true }],
-    ['empty', { operations: [], reason: 'no evidence' }],
-  ])('invalid or empty reflection output records rejection without a lesson (%s)', (_, output) => {
-    const e = episode();
-    saveEpisode(e);
-    const harness = reflectionHarness(e, output);
-    expect(reflectOne(NOW, harness.query)).toBe(true);
-    harness.terminal('completed');
-    expect(reflectOne(NOW, harness.query)).toBe(true);
-    expect(memoryState().lessons).toEqual([]);
-    expect(memoryState().entries.at(-1)).toMatchObject({
-      lessons: [],
-      reflected: e.id,
-      reflection: { state: 'rejected', usage: 10 },
-      tokens: 10,
-    });
-    expect(reflectOne(NOW, harness.query)).toBe(false);
-  });
-  test('daily ceiling leaves work queued and starts it next day', () => {
-    mkdirSync(join(sa, 'memory'));
-    writeFileSync(join(sa, 'memory/config.json'), JSON.stringify({ daily_tokens: 9216 }));
-    const e = episode({ id: 'queued' });
-    saveEpisode(e);
-    memoryWrite(() => ({ lessons: [], day: memoryData(NOW).reflection.day, tokens: 9216 }));
-    const harness = reflectionHarness(e);
-    expect(reflectOne(NOW, harness.query)).toBe(false);
-    expect(reflectOne(NOW + 86400000, harness.query)).toBe(true);
-    expect(harness.launches()).toBe(1);
-  });
   test('ordinary merges do not deduplicate by signature; abnormal episodes do', () => {
     const complete = (id: string) => episode({ id, status: 'completed', signature: 'same' });
     const abnormal = (id: string) => episode({ id, status: 'failed', signature: 'bad' });
@@ -900,23 +734,11 @@ describe('EV1 budgets and deterministic matching', () => {
     const frozen = JSON.stringify(nodes);
     const before = readFileSync(join(sa, 'memory/lessons.jsonl'), 'utf8');
     expect(injectMemory(plan, dir, 'next')).toEqual({ core: ['stable'] });
-    expect(selectLessons(root, 'ts-cli')).toEqual([]);
     expect(readFileSync(join(dir, 'briefs/core.md'), 'utf8')).toBe('original brief');
     expect(JSON.stringify(nodes)).toBe(frozen);
     expect(readFileSync(join(sa, 'memory/lessons.jsonl'), 'utf8')).toBe(before);
   });
-  test('role experiences target their mapped role; exact tags and project prevent leakage', () => {
-    seed(
-      lesson('project'),
-      lesson('type', { tier: 'type', scope: 'ts-cli', status: 'stable' }),
-      lesson('role', { tier: 'role', scope: 'strategist', status: 'stable' })
-    );
-    expect(selectCandidates('/another-project', 'ts-cli').map(l => l.id)).toEqual(['type']);
-    expect(selectCandidates(root, 'docs').map(l => l.id)).toEqual([]);
-    expect(selectCandidates(root, 'ts-cli', 'general').map(l => l.id)).not.toContain('role');
-    expect(selectCandidates(root, 'ts-cli', 'strategist').map(l => l.id)).toContain('role');
-  });
-  test('memory off means no injection or reflection, and data does not change engine hash', async () => {
+  test('memory off means no injection or reflection, and data does not change engine hash', () => {
     fakeValidation();
     seed(lesson('x'));
     saveEpisode(episode());
@@ -925,7 +747,6 @@ describe('EV1 budgets and deterministic matching', () => {
     const off = generate(plan, 'off', true);
     expect(readFileSync(join(off.dir, 'briefs/core.md'), 'utf8')).not.toContain('经验（自动');
     expect(JSON.parse(readFileSync(join(off.dir, 'engine.json'), 'utf8')).lessons).toEqual({});
-    expect(await reflectOne(NOW)).toBe(false);
     process.env.SUPERAGENT_MEMORY = 'on';
     const on = generate(plan, 'on', true);
     expect(readFileSync(join(on.dir, 'briefs/core.md'), 'utf8')).not.toContain('[x]');
@@ -975,9 +796,8 @@ describe('EV1 lifecycle, privacy and priors', () => {
     raw.status = 'completed';
     ledger.recoveries = [new Date(NOW).toISOString()];
     expect(triggered(episode(), undefined, undefined, NOW)).toBe(true);
-    expect(Buffer.byteLength(reflectionInput(episode()))).toBeLessThanOrEqual(8000);
   });
-  test('private and iCloud projects only triage, never invoke reflection', async () => {
+  test('private and iCloud projects only triage, never invoke reflection', () => {
     process.env.HOME = root;
     const cloud = join(root, 'Library/CloudStorage/iClOuD Drive');
     mkdirSync(cloud, { recursive: true });
@@ -994,7 +814,6 @@ describe('EV1 lifecycle, privacy and priors', () => {
       expect(reflectionQueue([episode({ project: p })], [], NOW)).toEqual([]);
       saveEpisode(episode({ id: `private-${p.includes('_private') ? 'a' : 'b'}`, project: p }));
     }
-    expect(await reflectOne(NOW)).toBe(false);
     expect(memoryData(NOW).queued).toBe(0);
   });
   test('each trigger and five categories use evidence and registered policy', () => {
@@ -1010,12 +829,14 @@ describe('EV1 lifecycle, privacy and priors', () => {
       expect(triggered(e, undefined, undefined, NOW)).toBe(true);
     expect(triggered(base, new Date(NOW - 1800001).toISOString(), undefined, NOW)).toBe(true);
     expect(triggered(base, undefined, 30000, NOW)).toBe(true);
-    expect(triage({ reasons: ['budget_tokens_exceeded'], signals: zeros })).toBe('engine');
-    expect(triage({ reasons: ['review_failed'], signals: zeros })).toBe('role');
-    expect(triage({ reasons: ['coder_output_invalid'], signals: zeros })).toBe('role');
-    expect(triage({ reasons: ['coder_error:env'], signals: zeros })).toBe('engine');
-    expect(triage({ reasons: ['environment'], signals: zeros })).toBe('transient');
-    expect(triage({ reasons: ['acceptance_failed'], signals: zeros })).toBe('project');
+    expect(diagnosis({ reasons: ['budget_tokens_exceeded'], signals: zeros }).category).toBe(
+      'engine'
+    );
+    expect(diagnosis({ reasons: ['review_failed'], signals: zeros }).category).toBe('role');
+    expect(diagnosis({ reasons: ['coder_output_invalid'], signals: zeros }).category).toBe('role');
+    expect(diagnosis({ reasons: ['coder_error:env'], signals: zeros }).category).toBe('engine');
+    expect(diagnosis({ reasons: ['environment'], signals: zeros }).category).toBe('transient');
+    expect(diagnosis({ reasons: ['acceptance_failed'], signals: zeros }).category).toBe('project');
     const acceptanceFailure = diagnosis({
       reasons: ['repair_exhausted:acceptance_failed'],
       signals: zeros,
@@ -2049,53 +1870,6 @@ describe('FIXD review regressions', () => {
     },
     testTimeout(15_000)
   );
-  test('EV-R1-01 reflection includes redacted minimal failure evidence, never nested bodies', async () => {
-    writeFileSync(
-      join(artifactsOf(raw), 'gate-m1-r1.review.json'),
-      JSON.stringify({
-        status: 'FAIL',
-        findings: [
-          {
-            id: 'f1',
-            severity: 'high',
-            status: 'open',
-            file: 'CLIENT-FILE',
-            evidence: {
-              customer: 'CUSTOMER-SECRET',
-              log: ['LOG-SECRET'],
-              nested: { credential: 'UNLABELLED-SECRET' },
-            },
-          },
-        ],
-      })
-    );
-    const e = episode();
-    e.acceptance[0].cmd = 'COMMAND-SECRET';
-    e.dispositions = [{ at: e.at, reason: 'DISPOSITION-SECRET', action: 'ask', ok: true }];
-    // Old episodes can still contain evidence text; the boundary must exclude it independently.
-    e.findings.push('LEGACY-SECRET');
-    saveEpisode(e);
-    let input = '';
-    expect(
-      reflectOne(NOW, args => {
-        if (args[1] === 'runs') return { runs: [] };
-        input = args[3] ?? '';
-        return { id: 'reflect-run' };
-      })
-    ).toBe(true);
-    for (const secret of [
-      'CLIENT-FILE',
-      'CUSTOMER-SECRET',
-      'LOG-SECRET',
-      'UNLABELLED-SECRET',
-      'DISPOSITION-SECRET',
-    ])
-      expect(input).not.toContain(secret);
-    expect(input).toContain('acceptance_failed');
-    expect(input).toContain('COMMAND-SECRET');
-    expect(input).toContain('LEGACY-SECRET');
-    expect(input).toContain('"findings":{"total":2}');
-  });
   test('EV-R1-03 real gate null review folds end to end; null decision is invalid', () => {
     const repo = gitRepo(root),
       script = join(import.meta.dir, '../templates/.archon/scripts/sa-check.ts');

@@ -14,12 +14,7 @@ import {
   unknownEffects as engineUnknownEffects,
   type RecoveryAdmission,
 } from '@archon/workflows/execution-lifecycle';
-export {
-  recoverySnapshot,
-  recoveryAdmissionUnknown,
-  sameRecoveryOwner,
-  type RecoveryAdmission,
-} from '@archon/workflows/execution-lifecycle';
+export { recoverySnapshot, recoveryAdmissionUnknown } from '@archon/workflows/execution-lifecycle';
 export const executionOwnership = (run: RunView) => ownership(run, inspectProcess);
 export const ownershipUnknown = (run: RunView) => unknown(run, inspectProcess);
 

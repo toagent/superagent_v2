@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertGeneratedWorkflow, buildWorkflow } from '../src/generate';
 import { milestones, type Plan } from '../src/plan';
-import { budgetExceeded, netLinesFromNumstat } from '../templates/.archon/scripts/sa-check';
+import { budgetExceeded, netLineBudgetFromNumstat } from '../templates/.archon/scripts/sa-check';
 
 const fixture = JSON.parse(
   readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
@@ -40,7 +40,7 @@ test('net lines exclude tests, golden paths and generator-declared outputs', () 
     '7\t0\tgenerated/types.ts',
     '-\t-\tsrc/web/icon.png',
   ].join('\0');
-  expect(netLinesFromNumstat(raw, ['generated/types.ts'])).toBe(7);
+  expect(netLineBudgetFromNumstat(raw, ['generated/types.ts']).used).toBe(7);
 });
 
 test('net lines exclude conventional test paths and count nearby source names', () => {
@@ -71,5 +71,5 @@ test('net lines exclude conventional test paths and count nearby source names', 
   ];
   const rows = testPaths.map(path => `5\t0\t${path}`);
   rows.push(...sourcePaths.map(path => `2\t1\t${path}`));
-  expect(netLinesFromNumstat(rows.join('\0'), [])).toBe(sourcePaths.length);
+  expect(netLineBudgetFromNumstat(rows.join('\0'), []).used).toBe(sourcePaths.length);
 });

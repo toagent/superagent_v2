@@ -91,5 +91,3 @@ export function agyPlanner(path: string | null) {
   }
   return null;
 }
-
-export { nativeEvidence } from '../templates/.archon/scripts/native-models';
