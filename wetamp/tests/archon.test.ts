@@ -5,6 +5,69 @@ import { tmp } from './helpers';
 import { expect, spyOn, test } from 'bun:test';
 import * as transport from '../src/archon';
 
+test('事件清理在归档触发器和唯一序号下保留近期运行与核心事件', () => {
+  const root = tmp(),
+    saved = process.env.ARCHON_HOME;
+  process.env.ARCHON_HOME = root;
+  const db = new Database(join(root, 'archon.db'));
+  try {
+    db.exec(`
+      CREATE TABLE remote_agent_workflow_runs (id TEXT PRIMARY KEY, status TEXT, completed_at TEXT);
+      INSERT INTO remote_agent_workflow_runs VALUES ('old','failed','2001-01-01'),('new','completed',datetime('now')),('busy','running','2001-01-01');
+      CREATE TABLE remote_agent_workflow_events (id TEXT PRIMARY KEY, workflow_run_id TEXT, event_order INTEGER, event_type TEXT, data TEXT);
+      CREATE TABLE remote_agent_workflow_event_archive AS SELECT * FROM remote_agent_workflow_events;
+      CREATE UNIQUE INDEX idx_workflow_event_archive_order ON remote_agent_workflow_event_archive(event_order);
+      CREATE TRIGGER remote_agent_workflow_events_archive BEFORE DELETE ON remote_agent_workflow_events BEGIN
+        INSERT INTO remote_agent_workflow_event_archive SELECT * FROM remote_agent_workflow_events WHERE rowid = OLD.rowid;
+      END;
+      INSERT INTO remote_agent_workflow_events VALUES ('a','old',1,'provider_event','{}'),('b','new',2,'provider_event','{}'),('c','busy',3,'provider_event','{}');
+      INSERT INTO remote_agent_workflow_event_archive VALUES ('copy','old',1,'provider_event','{}'),('d','old',4,'provider_event','{}');
+    `);
+    const data = JSON.stringify({ reason: 'failed', details: ['中'.repeat(2000)] });
+    db.run(
+      "INSERT INTO remote_agent_workflow_events VALUES ('e','old',5,'workflow_failed',?),('f','old',6,'node_failed',?)",
+      [data, data]
+    );
+    db.run(
+      "INSERT INTO remote_agent_workflow_event_archive VALUES ('g','old',7,'workflow_parse_warnings',?)",
+      [data]
+    );
+    const providers = () =>
+      db
+        .query(
+          `SELECT id FROM remote_agent_workflow_events WHERE event_type='provider_event'
+      UNION ALL SELECT id FROM remote_agent_workflow_event_archive WHERE event_type='provider_event' ORDER BY id`
+        )
+        .values()
+        .flat();
+    expect(transport.compactWorkflowEvents(true)).toMatchObject({ deleted: 3, compacted: 2 });
+    expect(providers()).toEqual(['a', 'b', 'c', 'copy', 'd']);
+    expect(transport.compactWorkflowEvents()).toMatchObject({
+      action: 'compacted',
+      deleted: 3,
+      compacted: 2,
+    });
+    expect(providers()).toEqual(['b', 'c']);
+    expect(db.query("SELECT data FROM remote_agent_workflow_events WHERE id='f'").get()).toEqual({
+      data,
+    });
+    for (const table of ['remote_agent_workflow_events', 'remote_agent_workflow_event_archive']) {
+      const row = db
+        .query<{ data: string }, []>(`SELECT data FROM ${table} WHERE id IN ('e','g')`)
+        .get()!;
+      expect(JSON.parse(row.data)).toEqual({
+        reason: 'failed',
+        claim_check: { original_bytes: Buffer.byteLength(data) },
+      });
+    }
+    expect(transport.compactWorkflowEvents()).toMatchObject({ deleted: 0, compacted: 0 });
+  } finally {
+    db.close();
+    if (saved === undefined) delete process.env.ARCHON_HOME;
+    else process.env.ARCHON_HOME = saved;
+  }
+});
+
 test('targeted batch query reads only requested database runs', async () => {
   const root = tmp(),
     savedBin = process.env.SA_ARCHON_BIN,
