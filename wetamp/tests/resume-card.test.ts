@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trackTempRoots } from '@archon/paths/test-utils';
+import { engineDateTime } from '../src/config';
 import { Coordination, type RunRef } from '../src/coord';
 import { cleanJob } from '../src/jobs';
 import { responsibilityList, resumeCard, waitingAsks, waitingRuns } from '../src/resume-card';
@@ -165,10 +166,9 @@ describe('resume card', () => {
       expect(card).not.toContain(text);
     expect(card!.indexOf('first request')).toBeLessThan(card!.indexOf('do it'));
     expect(card).not.toContain('x'.repeat(301));
-    const date = new Date('2026-10-21T01:02:00Z'),
-      pad = (n: number): string => String(n).padStart(2, '0'),
-      local = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-    expect(card).toContain(`${local} first request`);
+    expect(card).toContain(
+      `${engineDateTime(Date.parse('2026-10-21T01:02:00Z')).slice(5, 16)} first request`
+    );
     for (const env of [{ ORCA_AGENT_SESSION_ID: 'o' }, { ORCA_STRUCTURED_SESSION: '1' }]) {
       const orca = await resumeCard(
         { session_id: id, transcript_path: file },

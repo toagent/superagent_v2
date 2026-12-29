@@ -1891,26 +1891,24 @@ describe('guard.cjs', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).micro.lines).toBe(80);
   }, 30_000);
 
-  test('A-07: reviewer completion cannot approve the current tree; legacy blocking modes are advisory', () => {
-    for (const mode of ['change', 'cycle', 'advisory']) {
-      const { repo, guard } = setup(hooksWith({ stop_gate: mode }));
-      const s = (p: object): Out => guard('claude', { session_id: 'g', ...p });
-      s({ hook_event_name: 'SessionStart' });
-      s(edit(repo, 1));
-      writeFileSync(join(repo, 'a.ts'), 'changed after review started\n');
-      for (const event of [
-        {
-          hook_event_name: 'PostToolUse',
-          tool_name: 'Agent',
-          tool_input: { subagent_type: 'reviewer-1' },
-          tool_response: {},
-        },
-        { hook_event_name: 'SubagentStop', agent_type: 'reviewer-1', agent_id: 'child' },
-      ])
-        s(event);
-      expect(s({ hook_event_name: 'Stop' })?.systemMessage).toContain('advisory');
-      expect(s({ hook_event_name: 'Stop' })?.systemMessage).toContain('引擎正式 gate');
-    }
+  test('A-07: reviewer completion cannot approve the current tree in advisory mode', () => {
+    const { repo, guard } = setup(hooksWith({ stop_gate: 'advisory' }));
+    const s = (p: object): Out => guard('claude', { session_id: 'g', ...p });
+    s({ hook_event_name: 'SessionStart' });
+    s(edit(repo, 1));
+    writeFileSync(join(repo, 'a.ts'), 'changed after review started\n');
+    for (const event of [
+      {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Agent',
+        tool_input: { subagent_type: 'reviewer-1' },
+        tool_response: {},
+      },
+      { hook_event_name: 'SubagentStop', agent_type: 'reviewer-1', agent_id: 'child' },
+    ])
+      s(event);
+    expect(s({ hook_event_name: 'Stop' })?.systemMessage).toContain('advisory');
+    expect(s({ hook_event_name: 'Stop' })?.systemMessage).toContain('引擎正式 gate');
   }, 30_000);
 
   test('A-09: shell writes are checked after execution and malformed inputs advise', () => {
@@ -1987,17 +1985,19 @@ describe('guard.cjs', () => {
     expect(guard('claude', { ...p, tool_use_id: 'event-2' })).toBeNull();
   }, 30_000);
 
-  test('G-3：advisory 只提示；无效取值给出配置提示而不报错', () => {
+  test('G-3：advisory 只提示；无效取值与旧枚举给出配置提示而不报错', () => {
     const adv = setup(hooksWith({ stop_gate: 'advisory' }));
     adv.guard('claude', { session_id: 'a', hook_event_name: 'SessionStart' });
     writeFileSync(join(adv.repo, 'a.ts'), 'changed\n');
     expect(
       adv.guard('claude', { session_id: 'a', hook_event_name: 'Stop' })?.systemMessage
     ).toContain('advisory');
-    const bad = setup(hooksWith({ stop_gate: 'strict' }));
-    expect(bad.guard('claude', { hook_event_name: 'Stop' })?.systemMessage).toContain(
-      'stop_gate=strict 无效'
-    );
+    for (const mode of ['strict', 'cycle', 'change']) {
+      const bad = setup(hooksWith({ stop_gate: mode }));
+      expect(bad.guard('claude', { hook_event_name: 'Stop' })?.systemMessage).toContain(
+        `stop_gate=${mode} 无效（off/advisory）`
+      );
+    }
   }, 30_000);
 });
 
@@ -2134,7 +2134,7 @@ describe('context-advisory.cjs', () => {
     writeFileSync(transcript, JSON.stringify({ usage: { input_tokens: 310000 } }));
     const outs = await Promise.all(
       Array.from({ length: 24 }, async (_, i) => {
-        const p = Bun.spawn(['node', join(HOOKS, 'context-budget.cjs')], {
+        const p = Bun.spawn(['node', join(HOOKS, 'context-advisory.cjs')], {
           stdin: Buffer.from(
             JSON.stringify({
               hook_event_name: 'PreToolUse',

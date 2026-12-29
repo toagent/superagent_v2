@@ -137,9 +137,9 @@ function gate(payload, client, deps) {
   if (waiter?.decision || (waiter && payload.stop_hook_active)) return waiter;
   if (payload.hook_event_name !== 'Stop' || (policy.stop_gate ?? 'off') === 'off') return waiter;
   const mode = policy.stop_gate;
-  if (!['advisory', 'cycle', 'change'].includes(mode))
+  if (mode !== 'advisory')
     return {
-      systemMessage: `${waiter?.systemMessage ? `${waiter.systemMessage}\n` : ''}SUPERAGENT: stop_gate=${mode} 无效（off/advisory；cycle/change 仅兼容提示），请修正 tiers.json。`,
+      systemMessage: `${waiter?.systemMessage ? `${waiter.systemMessage}\n` : ''}SUPERAGENT: stop_gate=${mode} 无效（off/advisory），请修正 tiers.json。`,
     };
   return {
     systemMessage: `${waiter?.systemMessage ? `${waiter.systemMessage}\n` : ''}SUPERAGENT G-3 advisory：hook 不确认评审通过；最终 candidate、实际模型独立性与 verdict 以引擎正式 gate 证据为准。`,

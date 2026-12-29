@@ -487,15 +487,18 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     );
   });
 
-  test('A-11: --hooks collapses overlapping managed matcher/all handlers and folds context-budget', () => {
+  test('A-11: --hooks collapses overlapping managed matcher/all handlers and prunes legacy git-guardrail.sh', () => {
     const { home, sh } = sandbox();
     const settings = join(home, '.claude', 'settings.json');
+    const codexHooks = join(home, '.codex', 'hooks.json');
     mkdirSync(dirname(settings), { recursive: true });
+    mkdirSync(dirname(codexHooks), { recursive: true });
     const g = (c: string, matcher?: string): unknown => ({
       ...(matcher ? { matcher } : {}),
       hooks: [{ type: 'command', command: c, timeout: 30 }],
     });
     const guard = `${V1(home, 'guard.cjs')} claude`;
+    const userHook = 'echo user-hook';
     writeFileSync(
       settings,
       JSON.stringify({
@@ -503,10 +506,30 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
           PreToolUse: [
             g(guard, 'Edit'),
             g(guard, 'Bash'),
-            g(`${V1(home, 'context-budget.cjs')} claude`),
-            g(V1(home, 'context-budget.cjs')),
+            g('bash /Users/yong/.wetamp/bin/git-guardrail.sh', 'Bash'),
+            {
+              matcher: 'Bash',
+              hooks: [
+                {
+                  type: 'command',
+                  command: `bash '${join(WETAMP, 'hooks/git-guardrail.sh')}'`,
+                  timeout: 10,
+                },
+                { type: 'command', command: userHook, timeout: 10 },
+              ],
+            },
+            g(`${V1(home, 'context-advisory.cjs')} claude`),
+            g(V1(home, 'context-advisory.cjs')),
           ],
-          UserPromptSubmit: [g(`${V1(home, 'context-budget.cjs')} claude`)],
+          UserPromptSubmit: [g(`${V1(home, 'context-advisory.cjs')} claude`)],
+        },
+      })
+    );
+    writeFileSync(
+      codexHooks,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [g('bash /Users/yong/.wetamp/bin/git-guardrail.sh', 'Bash')],
         },
       })
     );
@@ -519,6 +542,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     const at = (e: string): [string | undefined, string][] =>
       pre[e].flatMap(x => x.hooks.map((h): [string | undefined, string] => [x.matcher, h.command]));
     expect(at('PreToolUse')).toEqual([
+      ['Bash', userHook],
       [undefined, V2('context-advisory.cjs')],
       [undefined, `${V2('guard.cjs')} claude`],
     ]);
@@ -527,6 +551,9 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
       [undefined, `${V2('guard.cjs')} claude`],
       [undefined, `${V2('intake.cjs')} claude`],
     ]);
+    expect(readFileSync(codexHooks, 'utf8')).not.toContain('git-guardrail.sh');
+    expect(existsSync(join(WETAMP, 'hooks/git-guardrail.sh'))).toBe(true);
+    expect(existsSync(join(WETAMP, 'hooks/git-guardrail.cjs'))).toBe(true);
     expect(sh('--hooks').out.trim()).toMatch(
       /^hooks: no changes\ncodex trust: \d+ entries already trusted\ninstall: mode=controller$/
     );
@@ -826,7 +853,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     expect(sh('--dry-run').code).toBe(64);
   });
 
-  test('GUARD-R1-02: advisory/cycle/change install twice without rejecting Stop systemMessage', () => {
+  test('GUARD-R1-02: advisory installs twice without rejecting Stop systemMessage', () => {
     const root = tmp(),
       toolkit = join(root, 'wetamp');
     mkdirSync(toolkit);
@@ -855,7 +882,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     mkdirSync(dirname(callerState), { recursive: true });
     const callerBytes = '{ "role": "worker", "userField": "untouched" }\n';
     writeFileSync(callerState, callerBytes);
-    for (const mode of ['advisory', 'cycle', 'change']) {
+    for (const mode of ['advisory']) {
       tiers.policy.stop_gate = mode;
       writeFileSync(join(toolkit, 'tiers.json'), JSON.stringify(tiers));
       const home = join(root, mode),

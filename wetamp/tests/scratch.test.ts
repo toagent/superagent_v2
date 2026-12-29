@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -24,8 +25,7 @@ import { inheritedTestHomes } from './preload';
 
 const productionHome = { HOME: homedir(), SUPERAGENT_HOME: inheritedTestHomes.superagent };
 const require = createRequire(import.meta.url);
-const legacyRoot = join(tmp(), 'legacy-scratch'),
-  scratchPreload = join(tmp(), 'scratch-preload.cjs');
+const scratchPreload = join(tmp(), 'scratch-preload.cjs');
 writeFileSync(
   scratchPreload,
   `const fs = require('node:fs'), path = require('node:path');
@@ -61,9 +61,6 @@ if (typeof Bun !== 'undefined') for (const key of ['spawn', 'spawnSync']) {
   restores.push(() => { Bun[key] = spawn; });
 }
 process.on('exit', () => { if (violations) process.exitCode = 1; });
-const originalLegacy = scratch.LEGACY_ROOT;
-scratch.LEGACY_ROOT = ${JSON.stringify(legacyRoot)};
-restores.push(() => { scratch.LEGACY_ROOT = originalLegacy; });
 module.exports = {violations: () => violations, restore: () => {
   for (const restore of restores.reverse()) restore();
   require('node:module').syncBuiltinESMExports();
@@ -82,7 +79,8 @@ interface Owner {
 }
 const scratch = require('../hooks/scratch.cjs') as {
   scratchRoot: (env?: NodeJS.ProcessEnv) => string;
-  createScratch: (root: string, legacy?: boolean) => Scratch;
+  scratchRoots: (env?: NodeJS.ProcessEnv) => string[];
+  createScratch: (root: string) => Scratch;
   sessionScratch: (env?: NodeJS.ProcessEnv) => Scratch;
 };
 const current = () => scratch.sessionScratch();
@@ -512,30 +510,20 @@ test('GC-A releases an outside fake worktree so the next scratch cleanup succeed
   expect(existsSync(ledgerPath(id))).toBe(true);
 });
 
-test('plan accepts both roots and legacy owner remains transferable and collectable', () => {
-  const f = setup(),
-    legacy = scratch.createScratch(legacyRoot, true),
-    session = f.session + '-legacy',
-    dir = legacy.directory('claude', session);
+test('plan accepts single scratch root and no legacy root export remains', () => {
+  const f = setup();
   process.env.SUPERAGENT_WRITE_ROOTS = join(f.root, 'work');
-  mkdirSync(dir, { recursive: true });
-  const repo = gitRepo(dir);
-  const owner = join(dir, '.owner.json');
-  writeFileSync(owner, JSON.stringify({ ...f.owner, session, pid_start: 'old fixture process' }));
+  const repo = gitRepo(f.dir);
+  const exportsCheck = Bun.spawnSync([
+    'node',
+    '-p',
+    `JSON.stringify(Object.keys(require(${JSON.stringify(join(import.meta.dir, '..', 'hooks', 'scratch.cjs'))})))`,
+  ]);
+  expect(exportsCheck.exitCode).toBe(0);
+  expect(JSON.parse(exportsCheck.stdout.toString())).not.toContain('LEGACY_ROOT');
+  expect(scratch.scratchRoots()).toEqual([scratch.scratchRoot()]);
   expect(writeRoots()).toContain(scratch.scratchRoot());
-  for (const path of [gitRepo(f.dir), repo])
-    expect(loadPlan(fixturePlan(f.root, path)).repo).toBe(realpathSync(path));
-  expect(current().directory('claude', session)).toBe(dir);
-  expect(current().transfer('claude', session, f.owner)).toMatchObject({
-    path: dir,
-    action: 'transferred',
-  });
-  expect(scratchClean(session)[0].reason).toBe('scratch owner alive or unknown');
-  writeFileSync(owner, JSON.stringify({ ...f.owner, session, pid_start: 'old fixture process' }));
-  expect(scratchClean(session)[0]).toMatchObject({ path: dir, action: 'removed' });
-  expect(() => legacy.start({ session_id: session }, 'claude')).toThrow('legacy scratch');
-  current().start({ session_id: session }, 'claude', {});
-  expect(existsSync(dir)).toBe(false);
+  expect(loadPlan(fixturePlan(f.root, repo)).repo).toBe(realpathSync(repo));
 });
 
 test('a conflicting full session ID cannot take over an existing short name', () => {
@@ -651,15 +639,15 @@ test.each(['claude', 'codex'])(
   }
 );
 
-test.each(['current', 'legacy', 'legacy root', 'neighbor'])(
+test.each(['current', 'current root', 'legacy', 'neighbor'])(
   'CLI startup scopes TMPDIR removal to scratch paths (%s)',
   kind => {
     const f = setup(),
       dir = {
         current: f.dir + '/',
-        legacy: legacyRoot + '/session/',
-        'legacy root': legacyRoot,
-        neighbor: legacyRoot + '-other/',
+        'current root': scratch.scratchRoot(),
+        legacy: '/tmp/sa-scratch/session/',
+        neighbor: scratch.scratchRoot() + '-other/',
       }[kind]!,
       probe = join(f.root, 'archon-probe');
     writeFileSync(probe, '#!/bin/sh\nprintf "%s\\n" "${TMPDIR-unset}"\n', { mode: 0o700 });
@@ -674,9 +662,54 @@ test.each(['current', 'legacy', 'legacy root', 'neighbor'])(
     });
     expect(p.exitCode).toBe(0);
     expect(p.stderr.toString()).toBe('');
-    expect(p.stdout.toString().trim()).toBe(kind === 'neighbor' ? dir : 'unset');
+    expect(p.stdout.toString().trim()).toBe(
+      kind === 'current' || kind === 'current root' ? 'unset' : dir
+    );
   }
 );
+
+test('dangling .git gitfile is collected while malformed or existing-target gitfile is rejected', () => {
+  const f = setup(),
+    pkg = join(f.dir, 'sdist-pkg');
+  mkdirSync(pkg);
+  writeFileSync(join(pkg, '.git'), 'gitdir: ../../.git/modules/missing\n');
+  f.exited();
+  expect(current().cleanOne(f.dir, true, () => false).action).toBe('would_remove');
+  expect(scratchClean(f.session)[0].action).toBe('removed');
+  expect(existsSync(f.dir)).toBe(false);
+  current().start({ session_id: f.session }, 'claude', {});
+  const bad = join(f.dir, 'bad'),
+    existing = join(f.root, 'existing-dir');
+  mkdirSync(bad);
+  mkdirSync(existing);
+  writeFileSync(join(bad, '.git'), 'not-a-gitfile\n');
+  f.exited();
+  expect(current().cleanOne(f.dir, false, () => false).action).toBe('skipped');
+  writeFileSync(join(bad, '.git'), `gitdir: ${existing}\n`);
+  expect(current().cleanOne(f.dir, false, () => false).action).toBe('skipped');
+});
+
+test('readonly 0o500 and inaccessible 0o000 subdirs preserve modes on dryRun and remove cleanly', () => {
+  const f = setup(),
+    ro = join(f.dir, 'ro'),
+    locked = join(f.dir, 'locked');
+  mkdirSync(ro);
+  writeFileSync(join(ro, 'file'), 'ro', { mode: 0o400 });
+  mkdirSync(locked);
+  writeFileSync(join(locked, 'inner'), 'hidden');
+  chmodSync(ro, 0o500);
+  chmodSync(locked, 0o000);
+  f.exited();
+  try {
+    expect(current().cleanOne(f.dir, true, () => false).action).toBe('would_remove');
+    expect(statSync(ro).mode & 0o777).toBe(0o500);
+    expect(statSync(locked).mode & 0o777).toBe(0o000);
+    expect(scratchClean(f.session)[0].action).toBe('removed');
+    expect(existsSync(f.dir)).toBe(false);
+  } finally {
+    for (const d of [ro, locked]) if (existsSync(d)) chmodSync(d, 0o700);
+  }
+});
 
 test('maintenance-tick persists a 15-minute GC throttle while scratch cleanup runs every tick', () => {
   const f = setup();

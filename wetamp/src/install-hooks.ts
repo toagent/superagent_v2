@@ -151,13 +151,13 @@ export const agyTerminalAvailable = (home: string, env = process.env): boolean =
   Bun.which('agy', { PATH: env.PATH }) !== null;
 const ours = (h: Handler): boolean =>
   typeof h.command === 'string' && (isV1(h.command) || h.command.includes(V2_HOOKS));
+// 遗留独立 git-guardrail.sh 已被 guard.cjs 取代；安装/刷新时仅摘除注册项，不动脚本文件本体。
+const isLegacyGitGuardrail = (h: Handler): boolean =>
+  typeof h.command === 'string' && /(?:^|[\s/'"])git-guardrail\.sh(?:['"]|\s|$)/.test(h.command);
 
-// context-budget 不读 client 参数：V1 尾部带不带 claude 都是同一个 handler
+// context-advisory 在 claude 下不读 client 参数：V1 尾部带不带 claude 都是同一个 handler
 const canonical = (c: string): string =>
-  c
-    .replace(V1_HOOKS, V2_HOOKS)
-    .replace(/context-budget\.cjs/g, 'context-advisory.cjs')
-    .replace(/(context-advisory\.cjs'?)\s+claude\s*$/, '$1');
+  c.replace(V1_HOOKS, V2_HOOKS).replace(/(context-advisory\.cjs'?)\s+claude\s*$/, '$1');
 // 组级执行条件（matcher 等 hooks 以外的键）；未设置、空串与 '*' 都是"全部"
 const condition = (g: Group): string => {
   const all = g.matcher === undefined || g.matcher === '' || g.matcher === '*';
@@ -187,6 +187,7 @@ export function mergeHooks(hooks: Hooks, client: Client, purge = false): Hooks {
     out[event] = groups.flatMap(g => {
       if (!Array.isArray(g.hooks)) return [g];
       const kept = g.hooks.flatMap(h => {
+        if (!purge && event === 'PreToolUse' && isLegacyGitGuardrail(h)) return [];
         if (!ours(h)) return [h];
         const c = h.command as string;
         if (purge) return isV1(c) ? [] : [h];

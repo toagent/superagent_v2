@@ -8,13 +8,14 @@ const identity = require('./identity.cjs'),
   live = require('./live.cjs');
 const { resolvePath, saHome, within } = require('./redline.cjs');
 const { withLock, atomicWrite } = require('./hook-state.cjs');
-// 旧根下不再有存活会话目录时移除兼容逻辑。
-const LEGACY_ROOT = '/tmp/sa-scratch';
 const scratchRoot = (env = process.env) => path.resolve(saHome(env), 'scratch');
-const scratchRoots = () => [scratchRoot(), module.exports.LEGACY_ROOT];
+const scratchRoots = (env = process.env) => [scratchRoot(env)];
 const canonicalRoot = root => path.join(resolvePath(path.dirname(root)), path.basename(root));
-const isScratchPath = file =>
-  !!file && scratchRoots().some(root => within(file, root) || within(file, canonicalRoot(root)));
+const isScratchPath = file => {
+  if (!file) return false;
+  const root = scratchRoot();
+  return within(file, root) || within(file, canonicalRoot(root));
+};
 const engineProbeRoot = () => {
   const root = scratchRoot(), probes = path.join(root, '.engine-probes');
   if ([root, probes].some(dir => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false))
@@ -22,7 +23,7 @@ const engineProbeRoot = () => {
   return probes;
 };
 
-function createScratch(ROOT, legacy = false) {
+function createScratch(ROOT) {
   if (
     typeof ROOT !== 'string' ||
     !path.isAbsolute(ROOT) ||
@@ -34,7 +35,7 @@ function createScratch(ROOT, legacy = false) {
   const CANONICAL = canonicalRoot(ROOT);
   // Keep session locks outside the removable directory, including across /tmp aliases.
   const sessionLock = dir => path.join(ROOT, `.${path.basename(dir)}`);
-  const clients = legacy ? ['claude', 'codex'] : ['claude', 'codex', 'agy'];
+  const clients = ['claude', 'codex', 'agy'];
   function validate(dir) {
     if (
       fs.lstatSync(ROOT).isSymbolicLink() ||
@@ -68,7 +69,7 @@ function createScratch(ROOT, legacy = false) {
   const validProcess = o =>
     Number.isSafeInteger(o?.pid) && o.pid > 1 && typeof o.pid_start === 'string' && o.pid_start;
   const name = (client, session) =>
-    `${client}-${legacy ? session : createHash('sha256').update(session).digest('hex').slice(0, 20)}`;
+    `${client}-${createHash('sha256').update(session).digest('hex').slice(0, 20)}`;
   function directory(client, session) {
     if (!clients.includes(client) || typeof session !== 'string' || !session)
       throw new Error('scratch session path invalid');
@@ -77,7 +78,6 @@ function createScratch(ROOT, legacy = false) {
     return path.join(ROOT, name(client, session));
   }
   function start(payload, client, env = process.env) {
-    if (legacy) throw new Error('legacy scratch is read-only for allocation');
     if (typeof payload.session_id !== 'string' || !payload.session_id) return null;
     const dir = directory(client, payload.session_id);
     const who = client === 'agy' ? live.owner(true, undefined, undefined, client) : live.owner(),
@@ -164,13 +164,42 @@ function createScratch(ROOT, legacy = false) {
           throw new Error('nonterminal run plan references scratch');
         const linked = [],
           repos = [],
-          modules = [];
+          modules = [],
+          restores = [];
+        let deleting = false;
+        const ensureReadable = (file, need) => {
+          const st = fs.lstatSync(file);
+          if (st.isSymbolicLink()) return;
+          const mode = st.mode & 0o7777;
+          if ((mode & need) === need) return;
+          restores.push({ file, mode });
+          fs.chmodSync(file, mode | need);
+        };
+        const isDanglingGitfile = (file, parent) => {
+          ensureReadable(file, 0o400);
+          const match = /^gitdir:[ \t]*([^\r\n\0]+?)[ \t]*\r?\n?$/.exec(
+            fs.readFileSync(file, 'utf8')
+          );
+          return Boolean(match) && !fs.existsSync(path.resolve(parent, match[1]));
+        };
+        const makeWritable = d => {
+          const st = fs.lstatSync(d);
+          if (st.isSymbolicLink()) return;
+          const mode = st.mode & 0o7777;
+          if (st.isDirectory()) {
+            if ((mode & 0o700) !== 0o700) fs.chmodSync(d, mode | 0o700);
+            for (const e of fs.readdirSync(d, { withFileTypes: true }))
+              if (!e.isSymbolicLink()) makeWritable(path.join(d, e.name));
+          } else if (st.isFile() && (mode & 0o600) !== 0o600) fs.chmodSync(d, mode | 0o600);
+        };
         const walk = d => {
+          ensureReadable(d, 0o500);
           for (const e of fs.readdirSync(d, { withFileTypes: true })) {
             const f = path.join(d, e.name);
             if (e.name === '.git') {
-              if (e.isFile()) linked.push(d);
-              else if (e.isDirectory()) repos.push(d);
+              if (e.isFile()) {
+                if (!isDanglingGitfile(f, d)) linked.push(d);
+              } else if (e.isDirectory()) repos.push(d);
               else throw new Error('scratch .git symlink refused');
             } else if (e.isSymbolicLink() && e.name === 'node_modules') modules.push(f);
             else if (e.isDirectory()) walk(f);
@@ -187,29 +216,39 @@ function createScratch(ROOT, legacy = false) {
             .split('\0')
             .filter(f => f.startsWith('worktree '))
             .map(f => resolvePath(f.slice(9)));
-        walk(real);
-        for (const repo of repos)
-          if (trees(repo).some(w => !within(w, real)))
-            throw new Error('scratch repository has an outside worktree');
-        const removals = linked
-          .sort((a, b) => b.length - a.length)
-          .map(w => {
-            const common = path.resolve(w, git(w, 'rev-parse', '--git-common-dir').trim());
-            const main = path.basename(common) === '.git' ? path.dirname(common) : common;
-            if (!within(resolvePath(w), real) || !trees(main).includes(w))
-              throw new Error('scratch linked worktree registration mismatch');
-            return { main, w };
-          });
-        if (!dryRun) {
-          for (const f of modules) if (fs.lstatSync(f).isSymbolicLink()) fs.unlinkSync(f);
-          for (const { main, w } of removals) {
-            validate(dir);
-            git(main, 'worktree', 'remove', '--force', w);
+        try {
+          walk(real);
+          for (const repo of repos)
+            if (trees(repo).some(w => !within(w, real)))
+              throw new Error('scratch repository has an outside worktree');
+          const removals = linked
+            .sort((a, b) => b.length - a.length)
+            .map(w => {
+              const common = path.resolve(w, git(w, 'rev-parse', '--git-common-dir').trim());
+              const main = path.basename(common) === '.git' ? path.dirname(common) : common;
+              if (!within(resolvePath(w), real) || !trees(main).includes(w))
+                throw new Error('scratch linked worktree registration mismatch');
+              return { main, w };
+            });
+          if (!dryRun) {
+            deleting = true;
+            makeWritable(real);
+            for (const f of modules) if (fs.lstatSync(f).isSymbolicLink()) fs.unlinkSync(f);
+            for (const { main, w } of removals) {
+              validate(dir);
+              git(main, 'worktree', 'remove', '--force', w);
+            }
+            if (fs.existsSync(dir)) {
+              validate(dir);
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
           }
-          if (fs.existsSync(dir)) {
-            validate(dir);
-            fs.rmSync(dir, { recursive: true, force: true });
-          }
+        } finally {
+          if (!deleting)
+            for (let i = restores.length - 1; i >= 0; i--)
+              try {
+                fs.chmodSync(restores[i].file, restores[i].mode);
+              } catch {}
         }
         result.action = dryRun ? 'would_remove' : 'removed';
         result.reason = 'scratch owner exited';
@@ -256,21 +295,7 @@ function createScratch(ROOT, legacy = false) {
   }
   return { ROOT, directory, start, transfer, clean, cleanOne };
 }
-function sessionScratch(env = process.env) {
-  const current = createScratch(scratchRoot(env));
-  const legacy = () => createScratch(module.exports.LEGACY_ROOT, true);
-  const ownerRoot = (client, session) => {
-    if (client === 'agy' || fs.existsSync(current.directory(client, session))) return current;
-    const old = legacy();
-    return fs.existsSync(old.directory(client, session)) ? old : current;
-  };
-  return {
-    ...current,
-    directory: (client, session) => ownerRoot(client, session).directory(client, session),
-    transfer: (client, session, to) => ownerRoot(client, session).transfer(client, session, to),
-    clean: (...args) => [...current.clean(...args), ...legacy().clean(...args)],
-  };
-}
+const sessionScratch = (env = process.env) => createScratch(scratchRoot(env));
 module.exports = {
-  LEGACY_ROOT, scratchRoot, scratchRoots, isScratchPath, engineProbeRoot, createScratch, sessionScratch,
+  scratchRoot, scratchRoots, isScratchPath, engineProbeRoot, createScratch, sessionScratch,
 };
