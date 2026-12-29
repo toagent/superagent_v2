@@ -923,8 +923,9 @@ async function run(
       }
     }
     const casCtx = resolveCasForCheck(c, Boolean(hit));
+    let l2: ReturnType<TestGraphApi['lookupCommandCas']> = null;
     if (casCtx) {
-      const l2 = casCtx.tg.lookupCommandCas(casCtx.graph, c.cmd, {
+      l2 = casCtx.tg.lookupCommandCas(casCtx.graph, c.cmd, {
         casDir: casCtx.casDir,
         env: casEnv,
       });
@@ -1017,7 +1018,9 @@ async function run(
             .filter(x => x.includes('::'));
       }
     }
-    const execute = async (command = c.cmd, outputReport = reportPath) => {
+    const effectiveCmd = casCtx && l2 && !l2.hit && l2.uncachedCmd ? l2.uncachedCmd : c.cmd;
+    const partialCas = effectiveCmd !== c.cmd && l2 ? l2 : null;
+    const execute = async (command = effectiveCmd, outputReport = reportPath) => {
       const executionStarted = Date.now();
       if (outputReport) rmSync(outputReport, { force: true });
       const remaining = deadline - Date.now();
@@ -1091,6 +1094,11 @@ async function run(
     let attempt;
     let attemptCount = 1;
     try {
+      if (partialCas)
+        appendFileSync(
+          log,
+          `$ ${c.cmd}\n# partial global-cas hit: skipped ${String(partialCas.cachedCount)}/${String(partialCas.totalCount)} cached tests -> ${effectiveCmd}\n`
+        );
       first = await execute();
       attempt = first;
       // prettier-ignore
@@ -1218,7 +1226,7 @@ async function run(
         summary: { pass: 1, fail: 0, skip: 0, retry: 0 },
       });
       if (casCtx && code === 0 && isCleanSameTree(cwd, tree))
-        casCtx.tg.recordCommandCas(casCtx.graph, c.cmd, duration, {
+        casCtx.tg.recordCommandCas(casCtx.graph, effectiveCmd, duration, {
           casDir: casCtx.casDir,
           env: casEnv,
         });

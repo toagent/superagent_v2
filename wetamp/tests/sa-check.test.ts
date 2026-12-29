@@ -12,8 +12,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import type { CommandResult } from '../src/contract';
 import type { Check } from '../src/plan';
@@ -6115,4 +6115,83 @@ test('contextChecksFromGen aligns RoleContext environment across sa-check and sa
   expect(evalId({ ...base, INPUTS_PLAN: planPath, PKG_B_VAR: '2' }, one)).toBe(
     evalId({ ...base, INPUTS_PLAN: planPath }, one)
   );
+});
+
+// prettier-ignore
+test('L2 Global Test CAS: partial hit skips cached test files, records only uncached files, and caches full command', () => {
+  const root = tmp(), repo = gitRepo(root), casDir = join(root, 'global-cas'), counter = join(root, 'ran.log'), p = join(root, 'plan.json'), pol = join(root, 'policy.json');
+  const cmd = 'bun test --timeout 15000 tests/a.test.ts tests/b.test.ts';
+  const commit = (file: string, content: string, msg: string) => { mkdirSync(join(repo, file, '..'), { recursive: true }); writeFileSync(join(repo, file), content); sh(`git add '${file}' && git -c user.name=t -c user.email=t@l commit -qm '${msg}'`, repo); return sh('git rev-parse HEAD', repo).trim(); };
+  writeFileSync(pol, JSON.stringify(snapshotPolicy(loadTiers())));
+  commit('package.json', '{"name":"partial-cas"}\n', 'pkg');
+  const start = commit('tsconfig.json', '{"compilerOptions":{"strict":true}}\n', 'ts');
+  writeFileSync(p, JSON.stringify({ packages: [{ id: 'a', scope: { write: ['src/', 'tests/'] }, accept: [{ cmd, timeout_s: 15, cache: true }] }] }));
+  commit('src/a.ts', 'export const A = 1;\n', 'a');
+  commit('src/b.ts', 'export const B = 2;\n', 'b');
+  commit('tests/a.test.ts', `import { expect, test } from 'bun:test'; import { appendFileSync } from 'node:fs'; import { A } from '../src/a'; test('a', () => { appendFileSync(${JSON.stringify(counter)}, 'a\\n'); expect(A).toBe(1); });\n`, 'ta');
+  commit('tests/b.test.ts', `import { expect, test } from 'bun:test'; import { appendFileSync } from 'node:fs'; import { B } from '../src/b'; test('b', () => { appendFileSync(${JSON.stringify(counter)}, 'b\\n'); expect(B).toBeGreaterThan(0); });\n`, 'tb');
+  const casEnv = (name: string) => { const dir = join(root, name); mkdirSync(dir, { recursive: true }); return { ARTIFACTS_DIR: dir, SUPERAGENT_TEST_CAS_DIR: casDir }; };
+
+  expect(runScript(repo, { kind: 'warmAccept', plan: p, pkgs: 'a' }, SCRIPT, casEnv('warm')).code).toBe(0);
+  expect(readFileSync(counter, 'utf8').trim().split('\n').sort()).toEqual(['a', 'b']);
+
+  commit('src/b.ts', 'export const B = 3;\n', 'bump b');
+  const artPartial = casEnv('partial');
+  const partialRes = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'v-partial', base: start, risk: 'G1', policy: pol }, SCRIPT, artPartial);
+  expect(partialRes.out, partialRes.err).toMatchObject({ ok: true, command_results: [{ check: { cmd }, exit: 0 }] });
+  expect(readFileSync(counter, 'utf8').trim().split('\n').filter(x => x === 'a')).toHaveLength(1);
+  expect(readFileSync(counter, 'utf8').trim().split('\n').filter(x => x === 'b')).toHaveLength(2);
+  expect(readFileSync(join(artPartial.ARTIFACTS_DIR, 'v-partial.log'), 'utf8')).toContain('# partial global-cas hit: skipped 1/2 cached tests');
+
+  const fullHit = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'v-full', base: start, risk: 'G1', policy: pol }, SCRIPT, casEnv('full'));
+  expect(fullHit.out, fullHit.err).toMatchObject({ ok: true, command_results: [{ check: { cmd }, duration_ms: 0 }] });
+  expect(readFileSync(counter, 'utf8').trim().split('\n').filter(x => x === 'b')).toHaveLength(2);
+
+  commit('src/b.ts', 'export const B = -1;\n', 'break b');
+  const failRes = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'v-fail', base: start, risk: 'G1', policy: pol }, SCRIPT, casEnv('fail'));
+  expect(failRes.out).toMatchObject({ ok: false, failures: [{ command: cmd }] });
+  expect(readFileSync(counter, 'utf8').trim().split('\n').filter(x => x === 'a')).toHaveLength(1);
+});
+
+// prettier-ignore
+test('warmAccept + out-of-tree CoW incremental type-check: zero git dirt, seed prewarm, tsc exit parity, and real HOME test isolation', () => {
+  const root = tmp(), fakeHome = join(root, 'sa-home'), tcSrc = resolve(import.meta.dir, '../scripts/type-check.ts'), binDir = resolve(import.meta.dir, '../../node_modules/.bin');
+  const setupProj = (name: string) => {
+    const dir = join(root, name); mkdirSync(join(dir, 'scripts'), { recursive: true });
+    sh('git init -q && git config user.name t && git config user.email t@l', dir);
+    cpSync(tcSrc, join(dir, 'scripts/type-check.ts'));
+    writeFileSync(join(dir, 'tsconfig.json'), '{"compilerOptions":{"strict":true,"noEmit":true},"files":["ok.ts"]}\n');
+    writeFileSync(join(dir, 'ok.ts'), 'export const n: number = 1;\n');
+    sh('git add . && git commit -qm init', dir);
+    return dir;
+  };
+  const projA = setupProj('proj-a'), projB = setupProj('proj-b');
+  const runTc = (cwd: string, env: Record<string, string>) => Bun.spawnSync([process.execPath, 'scripts/type-check.ts'], { cwd, env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, ...env }, stdout: 'pipe', stderr: 'pipe' });
+  const hashOf = (d: string) => createHash('sha256').update(resolve(d)).digest('hex').slice(0, 16);
+
+  const rA = runTc(projA, { SUPERAGENT_HOME: fakeHome, NODE_ENV: 'test' });
+  expect(rA.exitCode, rA.stderr.toString()).toBe(0);
+  expect(sh('git status --porcelain', projA).trim()).toBe('');
+  const cacheDir = join(fakeHome, 'cache', 'tsbuildinfo');
+  expect(existsSync(join(cacheDir, `${hashOf(projA)}.tsbuildinfo`))).toBe(true);
+  expect(existsSync(join(cacheDir, 'seed.tsbuildinfo'))).toBe(true);
+
+  const rB = runTc(projB, { SUPERAGENT_HOME: fakeHome, NODE_ENV: 'test' });
+  expect(rB.exitCode, rB.stderr.toString()).toBe(0);
+  expect(sh('git status --porcelain', projB).trim()).toBe('');
+  expect(existsSync(join(cacheDir, `${hashOf(projB)}.tsbuildinfo`))).toBe(true);
+
+  writeFileSync(join(projB, 'ok.ts'), "export const n: number = 'bad';\n");
+  const direct = Bun.spawnSync([join(binDir, 'tsc'), '--noEmit', '-p', 'tsconfig.json'], { cwd: projB, stdout: 'pipe', stderr: 'pipe' });
+  const rErr = runTc(projB, { SUPERAGENT_HOME: fakeHome, NODE_ENV: 'test' });
+  expect(rErr.exitCode).toBe(direct.exitCode);
+  expect(`${rErr.stdout.toString()}${rErr.stderr.toString()}`).toContain('TS2322');
+
+  const realHomeBi = join(homedir(), '.superagent', 'cache', 'tsbuildinfo', `${hashOf(projA)}.tsbuildinfo`);
+  const rIso = runTc(projA, { SUPERAGENT_HOME: join(homedir(), '.superagent'), NODE_ENV: 'test' });
+  expect(rIso.exitCode, rIso.stderr.toString()).toBe(0);
+  expect(existsSync(realHomeBi)).toBe(false);
+  const testIsoBi = join(tmpdir(), 'superagent-tsbuildinfo-test', `${hashOf(projA)}.tsbuildinfo`);
+  expect(existsSync(testIsoBi)).toBe(true);
+  unlinkSync(testIsoBi);
 });

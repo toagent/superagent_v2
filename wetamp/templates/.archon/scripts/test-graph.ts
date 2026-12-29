@@ -14,6 +14,8 @@ export interface CasOptions { casDir?: string | null; env?: NodeJS.ProcessEnv; e
 // prettier-ignore
 export interface ParsedCacheableCommand { kind: 'bun-test' | 'type-check'; testRelPaths: string[]; extraArgs: string[]; }
 // prettier-ignore
+export interface CommandCasLookup { hit: boolean; duration_ms: number; keys: string[]; cachedCount: number; totalCount: number; uncachedTestRelPaths: string[]; uncachedCmd: string | null; }
+// prettier-ignore
 export interface AcceptanceReceiptOptions extends CasOptions { acceptanceScriptRelPath?: string; coreTestRelPath?: string; }
 // prettier-ignore
 export interface LptBatch { files: string[]; estimatedMs: number; }
@@ -298,7 +300,11 @@ function splitShellWords(input: string): string[] | null {
   return quote ? null : (hasToken && out.push(cur), out);
 }
 // prettier-ignore
-export function parseCacheableCheckCommand(cmd: string, repoRoot: string): ParsedCacheableCommand | null {
+interface ParsedCommandDetails extends ParsedCacheableCommand { inWetamp: boolean; timeoutArgs: string[]; }
+// prettier-ignore
+const shellQuoteArg = (s: string): string => (/^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+// prettier-ignore
+function parseCheckCommandDetails(cmd: string, repoRoot: string): ParsedCommandDetails | null {
   let rest = cmd.trim(), inWetamp = false;
   if (!rest) return null;
   const cdMatch = /^cd\s+(?:wetamp|'wetamp'|"wetamp")\s*&&\s*(.+)$/.exec(rest);
@@ -306,15 +312,15 @@ export function parseCacheableCheckCommand(cmd: string, repoRoot: string): Parse
   if (/[|;&`<>()\r\n]|\$\(/.test(rest)) return null;
   const tokens = splitShellWords(rest);
   if (tokens?.[0] !== 'bun' || tokens.length < 2) return null;
-  if (tokens.length === 3 && tokens[1] === 'run' && tokens[2] === 'type-check') return { kind: 'type-check', testRelPaths: [], extraArgs: [] };
+  if (tokens.length === 3 && tokens[1] === 'run' && tokens[2] === 'type-check') return { kind: 'type-check', testRelPaths: [], extraArgs: [], inWetamp, timeoutArgs: [] };
   if (tokens[1] !== 'test') return null;
 
   const root = resolve(repoRoot), cwd = inWetamp ? join(root, 'wetamp') : root;
-  const extraArgs: string[] = [], testRelPaths: string[] = [], seen = new Set<string>();
+  const extraArgs: string[] = [], timeoutArgs: string[] = [], testRelPaths: string[] = [], seen = new Set<string>();
   for (let i = 2; i < tokens.length; i++) {
     const tok = tokens[i];
-    if (tok === '--timeout') { const v = tokens[++i]; if (!v || !/^\d+$/.test(v)) return null; continue; }
-    if (tok.startsWith('--timeout=')) { if (!/^\d+$/.test(tok.slice(10))) return null; continue; }
+    if (tok === '--timeout') { const v = tokens[++i]; if (!v || !/^\d+$/.test(v)) return null; timeoutArgs.push('--timeout', v); continue; }
+    if (tok.startsWith('--timeout=')) { if (!/^\d+$/.test(tok.slice(10))) return null; timeoutArgs.push(tok); continue; }
     if (tok === '-t' || tok === '--test-name-pattern') { const v = tokens[++i]; if (!v) return null; extraArgs.push(tok, v); continue; }
     if (tok.startsWith('-t=') || tok.startsWith('--test-name-pattern=')) { const eq = tok.indexOf('='), v = tok.slice(eq + 1); if (!v) return null; extraArgs.push(tok.slice(0, eq), v); continue; }
     if (tok === '--bail') { extraArgs.push(i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1]) ? `--bail=${tokens[++i]}` : '--bail'); continue; }
@@ -324,7 +330,12 @@ export function parseCacheableCheckCommand(cmd: string, repoRoot: string): Parse
     if (rel.startsWith('..') || !isFilePath(abs)) return null;
     if (!seen.has(rel)) { seen.add(rel); testRelPaths.push(rel); }
   }
-  return testRelPaths.length > 0 ? { kind: 'bun-test', testRelPaths, extraArgs } : null;
+  return testRelPaths.length > 0 ? { kind: 'bun-test', testRelPaths, extraArgs, inWetamp, timeoutArgs } : null;
+}
+// prettier-ignore
+export function parseCacheableCheckCommand(cmd: string, repoRoot: string): ParsedCacheableCommand | null {
+  const parsed = parseCheckCommandDetails(cmd, repoRoot);
+  return parsed ? { kind: parsed.kind, testRelPaths: parsed.testRelPaths, extraArgs: parsed.extraArgs } : null;
 }
 
 type CasKind = 'test' | 'type-check' | 'acceptance';
@@ -373,12 +384,22 @@ export const lookupTestFileCas = (graph: TestDependencyGraph, testRelPath: strin
 // prettier-ignore
 export const recordTestFileCas = (graph: TestDependencyGraph, testRelPath: string, durationMs: number, options?: CasOptions): boolean => writeSignedCas(resolveCasDirOpt(options), 'test', buildTestFileKey(graph, testRelPath, options), durationMs);
 // prettier-ignore
-export function lookupCommandCas(graph: TestDependencyGraph, cmd: string, options?: CasOptions): { hit: boolean; duration_ms: number; keys: string[] } | null {
-  const parsed = parseCacheableCheckCommand(cmd, graph.repoRoot);
+export function lookupCommandCas(graph: TestDependencyGraph, cmd: string, options?: CasOptions): CommandCasLookup | null {
+  const parsed = parseCheckCommandDetails(cmd, graph.repoRoot);
   if (!parsed) return null;
-  if (parsed.kind === 'type-check') { const r = readSignedCas(resolveCasDirOpt(options), 'type-check', buildTypecheckKey(graph, options)); return { hit: r.hit, duration_ms: r.duration_ms, keys: [r.key] }; }
-  const extraArgs = [...parsed.extraArgs, ...(options?.extraArgs ?? [])], results = parsed.testRelPaths.map(f => lookupTestFileCas(graph, f, { ...options, extraArgs })), hit = results.every(r => r.hit);
-  return { hit, duration_ms: hit ? results.reduce((s, r) => s + r.duration_ms, 0) : 0, keys: results.map(r => r.key) };
+  if (parsed.kind === 'type-check') {
+    const r = readSignedCas(resolveCasDirOpt(options), 'type-check', buildTypecheckKey(graph, options));
+    return { hit: r.hit, duration_ms: r.duration_ms, keys: [r.key], cachedCount: r.hit ? 1 : 0, totalCount: 1, uncachedTestRelPaths: [], uncachedCmd: null };
+  }
+  const extraArgs = [...parsed.extraArgs, ...(options?.extraArgs ?? [])], results = parsed.testRelPaths.map(f => lookupTestFileCas(graph, f, { ...options, extraArgs }));
+  const uncachedTestRelPaths = parsed.testRelPaths.filter((_, i) => !results[i].hit), totalCount = parsed.testRelPaths.length, cachedCount = totalCount - uncachedTestRelPaths.length, hit = cachedCount === totalCount;
+  let uncachedCmd: string | null = null;
+  if (cachedCount > 0 && cachedCount < totalCount) {
+    const cmdCwd = parsed.inWetamp ? join(graph.repoRoot, 'wetamp') : graph.repoRoot;
+    const cmdArgs = ['bun', 'test', ...parsed.timeoutArgs, ...parsed.extraArgs, ...uncachedTestRelPaths.map(rel => toPosix(relative(cmdCwd, join(graph.repoRoot, rel))))].map(shellQuoteArg).join(' ');
+    uncachedCmd = parsed.inWetamp ? `cd wetamp && ${cmdArgs}` : cmdArgs;
+  }
+  return { hit, duration_ms: hit ? results.reduce((s, r) => s + r.duration_ms, 0) : 0, keys: results.map(r => r.key), cachedCount, totalCount, uncachedTestRelPaths, uncachedCmd };
 }
 // prettier-ignore
 export function recordCommandCas(graph: TestDependencyGraph, cmd: string, durationMs: number, options?: CasOptions): boolean {
