@@ -375,11 +375,18 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
         const rows = db.query<Omit<Event, 'data'> & { data: string; source_order:number; source_rank:number }, string[]>(
           queries.join(' UNION ALL ') + ' ORDER BY workflow_run_id, event_order, created_at, source_rank, source_order'
         ).all(...ids);
-        const seen = new Set<string>();
+        const seenIds = new Set<string>();
+        const seenTupleRank = new Map<string, number>();
         for (const row of rows) {
-          const key = row.id || [row.workflow_run_id, row.event_order, row.created_at].join(':');
-          if (seen.has(key)) continue;
-          seen.add(key);
+          if (typeof row.id === 'string' && row.id.length > 0) {
+            if (seenIds.has(row.id)) continue;
+            seenIds.add(row.id);
+          } else if (tables.length > 1) {
+            const tuple = [row.workflow_run_id, row.event_order, row.event_type, row.step_name ?? '', row.created_at, row.data].join('\0');
+            const firstRank = seenTupleRank.get(tuple);
+            if (firstRank !== undefined && firstRank !== row.source_rank) continue;
+            if (firstRank === undefined) seenTupleRank.set(tuple, row.source_rank);
+          }
           const events = result.get(row.workflow_run_id)?.events;
           if (!events) continue;
           const event = { ...row, data: JSON.parse(row.data) as Event['data'] };

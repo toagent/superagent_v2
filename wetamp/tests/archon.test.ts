@@ -340,3 +340,31 @@ test('reportRuns filters workflow_parse_warnings by default and provider_event w
     if (saved === undefined) delete process.env.ARCHON_HOME; else process.env.ARCHON_HOME = saved;
   }
 });
+
+// prettier-ignore
+test('reportRuns preserves same-table keyless events and deduplicates cross-table archive copies', () => {
+  const root = tmp(), saved = process.env.ARCHON_HOME;
+  process.env.ARCHON_HOME = root;
+  const db = new Database(join(root, 'archon.db'));
+  try {
+    db.run('CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, started_at TEXT, completed_at TEXT, metadata TEXT)');
+    db.run('CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, created_at TEXT, event_order INTEGER, data TEXT)');
+    db.run("INSERT INTO remote_agent_workflow_runs VALUES ('r1', 'sa', 'failed', '2026-10-10T00:00:00Z', '2026-10-10T00:01:00Z', '{}')");
+    const ins = db.prepare("INSERT INTO remote_agent_workflow_events VALUES ('r1', ?, ?, '2026-10-10T00:00:00Z', 0, ?)");
+    ins.run('provider_event', 'code-a', '{"seq":0}'); ins.run('provider_event', 'code-a', '{"seq":0}');
+    ins.run('provider_event', 'code-a', '{"seq":1}'); ins.run('node_failed', null, '{"seq":2}');
+    const single = transport.reportRuns('2026-10-10T00:00:00Z', '2026-10-11T00:00:00Z').get('r1')!.events;
+    expect(single.map(e => [e.event_type, (e.data as { seq: number }).seq])).toEqual([
+      ['provider_event', 0], ['provider_event', 0], ['provider_event', 1], ['node_failed', 2],
+    ]);
+    db.run('CREATE TABLE remote_agent_workflow_event_archive AS SELECT * FROM remote_agent_workflow_events WHERE 0');
+    db.run("INSERT INTO remote_agent_workflow_event_archive VALUES ('r1', 'provider_event', 'code-a', '2026-10-10T00:00:00Z', 0, '{\"seq\":0}'), ('r1', 'node_failed', NULL, '2026-10-10T00:00:00Z', 0, '{\"seq\":2}'), ('r1', 'node_completed', 'code-a', '2026-10-10T00:00:00Z', 0, '{\"seq\":3}')");
+    const dual = transport.reportRuns('2026-10-10T00:00:00Z', '2026-10-11T00:00:00Z').get('r1')!.events;
+    expect(dual.map(e => [e.event_type, (e.data as { seq: number }).seq])).toEqual([
+      ['provider_event', 0], ['provider_event', 0], ['provider_event', 1], ['node_failed', 2], ['node_completed', 3],
+    ]);
+  } finally {
+    db.close();
+    if (saved === undefined) delete process.env.ARCHON_HOME; else process.env.ARCHON_HOME = saved;
+  }
+});
