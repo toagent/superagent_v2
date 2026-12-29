@@ -179,7 +179,7 @@ export function readLedger(id: string): Ledger | string {
   }
 }
 
-export { OUTSIDE, confined, workflowRoles, type Role } from './workflow';
+export { confined, workflowRoles } from './workflow';
 
 type RunNode = NonNullable<RunView['nodes']>[number];
 // 轻量夹具在运行时可能省略 execution 子字段，通过部分视图统一做空值保护。
@@ -956,12 +956,6 @@ export function fmtElapsed(s: number | null): string {
   if (s < 3600) return `${String(Math.floor(s / 60))}m${p(s % 60)}s`;
   if (s < 86400) return `${String(Math.floor(s / 3600))}h${p(Math.floor((s % 3600) / 60))}m`;
   return `${String(Math.floor(s / 86400))}d${p(Math.floor((s % 86400) / 3600))}h`;
-}
-
-/** ████░░ 4/6（width 格字符条，总数为 0 时全空）。 */
-export function bar(done: number, total: number, width = 6): string {
-  const full = total > 0 ? Math.round((Math.min(done, total) / total) * width) : 0;
-  return `${'█'.repeat(full)}${'░'.repeat(width - full)} ${String(done)}/${String(total)}`;
 }
 
 export function snapshotOf(
