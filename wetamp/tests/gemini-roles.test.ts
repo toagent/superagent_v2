@@ -12,7 +12,8 @@ import * as config from '../src/config';
 import * as coord from '../src/coord';
 import { collectRepoFacts, draftPlan } from '../src/gemini-plan';
 import { milestones, validatePlan, type Plan } from '../src/plan';
-import { installPolicyExecutor, wrapPolicyProvider } from '../src/policy-executor';
+import { wrapPolicyProvider } from '../src/policy-executor';
+import { installSuperagentSpi } from '../src/spi';
 import { GeminiGatewayError, geminiTurn } from '../src/gemini-role';
 import { freezeContext } from '../templates/.archon/scripts/sa-context';
 import * as ledger from '../templates/.archon/scripts/policy-attempts';
@@ -58,7 +59,7 @@ const flattenNodes = (nodes: GeneratedNode[]): GeneratedNode[] =>
   nodes.flatMap(node => [node, ...flattenNodes(node.loop_group?.nodes ?? [])]);
 
 test('Gemini registration validates models and assistant defaults', async () => {
-  installPolicyExecutor();
+  installSuperagentSpi();
   const { parseConfig, capabilities, factory } = getRegistration('gemini');
   const models = loadTiers().routing.gemini!.review;
   for (const model of models) expect(parseProviderRunModel('gemini', model)).toBe(model);
@@ -76,7 +77,7 @@ test('Gemini registration validates models and assistant defaults', async () => 
 });
 
 test('generated Gemini review alias passes Archon run-config validation', async () => {
-  installPolicyExecutor();
+  installSuperagentSpi();
   const repo = gitRepo(tmp());
   const clean = coord.cleanEngine;
   const engine = spyOn(coord, 'cleanEngine').mockImplementation(() => clean(repo));
@@ -96,7 +97,7 @@ test('generated Gemini review alias passes Archon run-config validation', async 
 });
 
 test('single:gemini pins a separate agy alias and lets single-package repair resume', async () => {
-  installPolicyExecutor();
+  installSuperagentSpi();
   const tiers = loadTiers();
   expect(tiers.tiers.general.pools.gemini.slice(0, 2)).toEqual([
     'gemini-4-neon-high',
@@ -283,7 +284,7 @@ test('formal review consumes frozen evidence, records Gemini and switches on fai
   } });
   const restore = gatewayEnv(dir, server.url.href);
   try {
-    installPolicyExecutor();
+    installSuperagentSpi();
     let agyRole: string | undefined;
     const provider = wrapPolicyProvider(getRegistration('gemini').factory(), 'gemini', candidate => async function* (_prompt, _cwd, _resume, options) {
       if (candidate.provider === 'agy') agyRole = options?.env?.SUPERAGENT_ROLE;

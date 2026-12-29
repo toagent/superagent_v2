@@ -21,7 +21,7 @@ import { fixtureArchon } from './fixtures/archon-stub';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import { loadTiers, snapshotPolicy } from '../src/config';
 import { generate } from '../src/generate';
-import { installPolicyExecutor } from '../src/policy-executor';
+import { installSuperagentSpi } from '../src/spi';
 import type { RunView } from '../src/archon';
 import type { Plan } from '../src/plan';
 
@@ -181,7 +181,7 @@ test.each([undefined, 'codex', 'gemini'] as const)('run --adopt inherits the AI 
   expect(sh('git check-ignore .archon.adopt-config.yaml', ledger.gen_dir).trim()).toBe(
     '.archon.adopt-config.yaml'
   );
-  installPolicyExecutor();
+  installSuperagentSpi();
   process.env.TOKEN_ENCRYPTION_KEY = crypto.randomUUID().replaceAll('-', '').repeat(2);
   const workflowOf = (dir: string, name: string) => resolveWorkflow(parseWorkflow(
     readFileSync(join(dir, '.archon/workflows', name, `${name}.yaml`), 'utf8'), name, providerRegistry

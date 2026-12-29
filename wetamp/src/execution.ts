@@ -227,13 +227,6 @@ export function executionForNode(
   return structuredClone(descriptor);
 }
 
-export const readExecution = (
-  path: string,
-  plan: Plan,
-  tiers: Tiers,
-  node: string
-): ExecutionDescriptor => executionForNode(readExecutionTable(path, plan, tiers), node, tiers);
-
 export function executionRoute(
   tiers: Tiers,
   console: Console,
