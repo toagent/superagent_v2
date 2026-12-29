@@ -153,7 +153,8 @@ function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestG
     }
   };
   for (const m of text.matchAll(LITERAL_DEP_RE)) {
-    if (m[1]) tryAdd(m[1]);
+    if (m[1]) tryAdd(m[1], target => !relPath.startsWith('wetamp/src/') || !target.startsWith('wetamp/hooks/') ||
+      /require/i.test(text.slice(Math.max(0, m.index - 60), m.index)));
     else if (m[2]) tryAdd(`templates/.archon/scripts/${m[2]}`);
     else if (m[3] === 'tiers.json') tryAdd('tiers.json');
     else if (m[3] === 'rules.json') tryAdd('.superagent/rules.json');
@@ -384,22 +385,73 @@ export const lookupTestFileCas = (graph: TestDependencyGraph, testRelPath: strin
 // prettier-ignore
 export const recordTestFileCas = (graph: TestDependencyGraph, testRelPath: string, durationMs: number, options?: CasOptions): boolean => writeSignedCas(resolveCasDirOpt(options), 'test', buildTestFileKey(graph, testRelPath, options), durationMs);
 // prettier-ignore
-export function lookupCommandCas(graph: TestDependencyGraph, cmd: string, options?: CasOptions): CommandCasLookup | null {
+function testCommand(graph: TestDependencyGraph, parsed: ParsedCommandDetails, files: string[]): string {
+    const cmdCwd = parsed.inWetamp ? join(graph.repoRoot, 'wetamp') : graph.repoRoot;
+    const cmdArgs = ['bun', 'test', ...parsed.timeoutArgs, ...parsed.extraArgs, ...files.map(rel => toPosix(relative(cmdCwd, join(graph.repoRoot, rel))))].map(shellQuoteArg).join(' ');
+    return parsed.inWetamp ? `cd wetamp && ${cmdArgs}` : cmdArgs;
+}
+
+export function planUncachedCommandBatches(
+  graph: TestDependencyGraph,
+  cmd: string,
+  options?: CasOptions
+): string[] | null {
+  const parsed = parseCheckCommandDetails(cmd, graph.repoRoot);
+  if (parsed?.kind !== 'bun-test' || parsed.extraArgs.some(arg => arg.startsWith('--bail')))
+    return null;
+  const misses = lookupCommandCas(graph, cmd, options)?.uncachedTestRelPaths;
+  if (!misses || misses.length < 2) return null;
+  const timings = loadTestTimings(resolveTestTimingsPath(options?.env));
+  const batches = planLptTestBatches(misses, timings, {
+    maxWorkers: 3,
+    singleBatchThresholdMs: 8000,
+    defaultDurationMs: 3000,
+  });
+  return batches.length > 1 ? batches.map(batch => testCommand(graph, parsed, batch.files)) : null;
+}
+
+export function lookupCommandCas(
+  graph: TestDependencyGraph,
+  cmd: string,
+  options?: CasOptions
+): CommandCasLookup | null {
   const parsed = parseCheckCommandDetails(cmd, graph.repoRoot);
   if (!parsed) return null;
   if (parsed.kind === 'type-check') {
-    const r = readSignedCas(resolveCasDirOpt(options), 'type-check', buildTypecheckKey(graph, options));
-    return { hit: r.hit, duration_ms: r.duration_ms, keys: [r.key], cachedCount: r.hit ? 1 : 0, totalCount: 1, uncachedTestRelPaths: [], uncachedCmd: null };
+    const r = readSignedCas(
+      resolveCasDirOpt(options),
+      'type-check',
+      buildTypecheckKey(graph, options)
+    );
+    return {
+      hit: r.hit,
+      duration_ms: r.duration_ms,
+      keys: [r.key],
+      cachedCount: r.hit ? 1 : 0,
+      totalCount: 1,
+      uncachedTestRelPaths: [],
+      uncachedCmd: null,
+    };
   }
-  const extraArgs = [...parsed.extraArgs, ...(options?.extraArgs ?? [])], results = parsed.testRelPaths.map(f => lookupTestFileCas(graph, f, { ...options, extraArgs }));
-  const uncachedTestRelPaths = parsed.testRelPaths.filter((_, i) => !results[i].hit), totalCount = parsed.testRelPaths.length, cachedCount = totalCount - uncachedTestRelPaths.length, hit = cachedCount === totalCount;
+  const extraArgs = [...parsed.extraArgs, ...(options?.extraArgs ?? [])],
+    results = parsed.testRelPaths.map(f => lookupTestFileCas(graph, f, { ...options, extraArgs }));
+  const uncachedTestRelPaths = parsed.testRelPaths.filter((_, i) => !results[i].hit),
+    totalCount = parsed.testRelPaths.length,
+    cachedCount = totalCount - uncachedTestRelPaths.length,
+    hit = cachedCount === totalCount;
   let uncachedCmd: string | null = null;
   if (cachedCount > 0 && cachedCount < totalCount) {
-    const cmdCwd = parsed.inWetamp ? join(graph.repoRoot, 'wetamp') : graph.repoRoot;
-    const cmdArgs = ['bun', 'test', ...parsed.timeoutArgs, ...parsed.extraArgs, ...uncachedTestRelPaths.map(rel => toPosix(relative(cmdCwd, join(graph.repoRoot, rel))))].map(shellQuoteArg).join(' ');
-    uncachedCmd = parsed.inWetamp ? `cd wetamp && ${cmdArgs}` : cmdArgs;
+    uncachedCmd = testCommand(graph, parsed, uncachedTestRelPaths);
   }
-  return { hit, duration_ms: hit ? results.reduce((s, r) => s + r.duration_ms, 0) : 0, keys: results.map(r => r.key), cachedCount, totalCount, uncachedTestRelPaths, uncachedCmd };
+  return {
+    hit,
+    duration_ms: hit ? results.reduce((s, r) => s + r.duration_ms, 0) : 0,
+    keys: results.map(r => r.key),
+    cachedCount,
+    totalCount,
+    uncachedTestRelPaths,
+    uncachedCmd,
+  };
 }
 // prettier-ignore
 export function recordCommandCas(graph: TestDependencyGraph, cmd: string, durationMs: number, options?: CasOptions): boolean {

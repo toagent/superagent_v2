@@ -58,7 +58,7 @@ export interface Milestone {
 
 let validator: ValidateFunction | undefined;
 
-export const scratch = createRequire(import.meta.url)('../hooks/scratch.cjs') as {
+export const scratch = createRequire(import.meta.url)('../hooks/scratch-paths.cjs') as {
   scratchRoots: () => string[];
   isScratchPath: (path: string | undefined) => boolean;
   engineProbeRoot: () => string;
