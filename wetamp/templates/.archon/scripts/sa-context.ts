@@ -344,9 +344,6 @@ export function roleContext(input: {
 }
 
 export type RoleContext = ReturnType<typeof roleContext>;
-export function prepareContext(input: Parameters<typeof roleContext>[0]): string {
-  return freezeContext(input.artifacts, roleContext(input));
-}
 
 const privatePath = (path: string) =>
   path

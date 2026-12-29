@@ -307,9 +307,3 @@ export function reclaimOnce(): ReclaimResult {
 export function reclaimTick(now = Date.now(), r = new Reclaimer(reclaimCoord(), () => now)): void {
   r.tick();
 }
-export const observe = (now = Date.now()): Observation[] =>
-  new Reclaimer(reclaimCoord(), () => now).observe();
-export const complete = (now = Date.now()): ReclaimResult =>
-  new Reclaimer(reclaimCoord(), () => now).complete();
-export const reclaim = (now = Date.now()): ReclaimResult =>
-  new Reclaimer(reclaimCoord(), () => now).reclaim();

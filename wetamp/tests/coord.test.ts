@@ -35,7 +35,7 @@ import {
 } from '../src/coord';
 import { ownerLost } from '../src/archon';
 import * as native from '../src/archon';
-import * as landing from '../src/land';
+import { integrationLockTimeout } from '../src/integration';
 import { broadcastCommand, main, parseArgs, scopeOverlaps, waitRun, type Ledger } from '../src/cli';
 import { loadPlan } from '../src/plan';
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
@@ -135,7 +135,7 @@ test.each(['release', 'truncated', 'timeout', 'default'])('delivery scope wait: 
     }
   });
   try {
-    const budget = kind === 'default' ? undefined : landing.integrationLockTimeout();
+    const budget = kind === 'default' ? undefined : integrationLockTimeout();
     const action = () => s.c.mutate(s.scope, a, () => { entered = true; return 'delivered'; }, undefined, budget);
     if (['release', 'truncated'].includes(kind)) {
       expect(action()).toBe('delivered');

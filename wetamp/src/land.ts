@@ -2,22 +2,10 @@ export {
   captureDelivery,
   captureRunDelivery,
   checkoutChanges,
-  integrationLockPath,
-  integrationLockTimeout,
-  integrationNodeTimeout,
-  IntegrationError,
-  LandError,
-  publish,
-  sync,
   targetCheckout,
   type DeliveryOutcome,
   type DeliveryReceipt,
   type DeliveryTarget,
-  type PublishExpected,
-  type PublishRun,
-  type PublishReceipt,
-  type PublishResult,
-  type SyncResult,
 } from './integration';
 
 import { createHash } from 'node:crypto';

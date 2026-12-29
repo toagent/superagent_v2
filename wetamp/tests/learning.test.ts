@@ -7,7 +7,7 @@ import { injectMemory, memoryWrite, type Lesson } from '../src/memory';
 import type { Ledger } from '../src/cli';
 import { executionTable } from '../src/execution';
 import { loadTiers } from '../src/config';
-import { prepareContext } from '../templates/.archon/scripts/sa-context';
+import { freezeContext, roleContext } from '../templates/.archon/scripts/sa-context';
 import type { Plan } from '../src/plan';
 import { tmp } from './helpers';
 import { testTimeout } from '@archon/paths/test-utils';
@@ -157,15 +157,18 @@ v['checksum']=m.digest(v); print(json.dumps(v))`,
       const contexts = Object.entries(table)
         .filter(([, e]) => e.role === 'code' || e.role === 'review')
         .map(([node]) =>
-          prepareContext({
-            gen,
-            artifacts: art,
-            node,
-            cwd: root,
-            base: 'base',
-            head: 'head',
-            environment: 'fixture',
-          })
+          freezeContext(
+            art,
+            roleContext({
+              gen,
+              artifacts: art,
+              node,
+              cwd: root,
+              base: 'base',
+              head: 'head',
+              environment: 'fixture',
+            })
+          )
         );
       expect(contexts.length).toBeGreaterThan(1);
       const bytes = contexts.map(p => readFileSync(p, 'utf8'));
@@ -188,15 +191,18 @@ v['checksum']=m.digest(v); print(json.dumps(v))`,
       const [node] = Object.entries(table).find(([, e]) => e.role === 'code')!;
       expect(
         readFileSync(
-          prepareContext({
-            gen: next,
-            artifacts: art,
-            node,
-            cwd: root,
-            base: 'base',
-            head: 'head',
-            environment: 'fixture',
-          }),
+          freezeContext(
+            art,
+            roleContext({
+              gen: next,
+              artifacts: art,
+              node,
+              cwd: root,
+              base: 'base',
+              head: 'head',
+              environment: 'fixture',
+            })
+          ),
           'utf8'
         )
       ).not.toContain('Preserve complete contract boundaries');

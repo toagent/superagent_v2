@@ -206,10 +206,6 @@ export function stateAsks<T>(db: Db): Record<string, T> {
   );
 }
 
-export function ensureStateImported(): void {
-  importState();
-}
-
 export function stateLedgers() {
   importState();
   const db = openStateDb();

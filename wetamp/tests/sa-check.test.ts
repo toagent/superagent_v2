@@ -19,7 +19,7 @@ import type { CommandResult } from '../src/contract';
 import type { Check } from '../src/plan';
 import {
   budgetUsage,
-  netLinesFromNumstat,
+  netLineBudgetFromNumstat,
   reviewRoundLimit,
   decide as rawDecide,
   disposition as rawDisposition,
@@ -2977,8 +2977,8 @@ describe('sa-check script', () => {
       'OrderTest.kt',
     ];
     const numstat = (paths: string[]) => paths.map(path => `10\t0\t${path}`).join('\0');
-    expect(netLinesFromNumstat(numstat(testPaths), [])).toBe(0);
-    expect(netLinesFromNumstat(numstat(['Contest.java', 'Latest.java']), [])).toBe(20);
+    expect(netLineBudgetFromNumstat(numstat(testPaths), []).used).toBe(0);
+    expect(netLineBudgetFromNumstat(numstat(['Contest.java', 'Latest.java']), []).used).toBe(20);
   });
   test('accept: line budget excludes lock and generated files but keeps scope evidence', () => {
     const root = tmp(),

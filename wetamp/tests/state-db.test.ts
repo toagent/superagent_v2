@@ -3,14 +3,7 @@ import { Database } from 'bun:sqlite';
 import { readPolicyAttempts, writePolicyAttempts } from '../src/spi/policy-attempts';
 import { importState } from '../src/state-import';
 import { DecisionStore } from '../src/decisions';
-import {
-  getStateRun,
-  listStateAsks,
-  listStateRunIds,
-  openStateDb,
-  upsertRun,
-  withStateTransaction,
-} from '../src/state-db';
+import { getStateRun, openStateDb, upsertRun, withStateTransaction } from '../src/state-db';
 import { mutateLedger, saveLedger, type Ledger } from '../src/ledger';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +13,28 @@ const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+const runIds = (path?: string): string[] => {
+  const db = openStateDb(path);
+  try {
+    return (
+      db.query('SELECT run_id FROM runs ORDER BY started_at, run_id').all() as { run_id: string }[]
+    ).map(r => r.run_id);
+  } finally {
+    db.close();
+  }
+};
+
+const activeAsks = (path?: string): { status: string }[] => {
+  const db = openStateDb(path);
+  try {
+    return db.query("SELECT status FROM asks WHERE status!='removed' ORDER BY key").all() as {
+      status: string;
+    }[];
+  } finally {
+    db.close();
+  }
+};
 
 describe('state db', () => {
   test('creates WAL schema and writes atomically', () => {
@@ -42,7 +57,7 @@ describe('state db', () => {
         }),
       path
     );
-    expect(listStateRunIds(path)).toEqual(['r1']);
+    expect(runIds(path)).toEqual(['r1']);
     const db = openStateDb(path);
     expect((db.query('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode).toBe(
       'wal'
@@ -60,7 +75,7 @@ describe('state db', () => {
         throw new Error('stop');
       }, path)
     ).toThrow('stop');
-    expect(listStateRunIds(path)).toEqual([]);
+    expect(runIds(path)).toEqual([]);
   });
 });
 
@@ -82,10 +97,10 @@ test('legacy asks and attempt settlement survive repeated imports and receipt ro
         { 'r:approval': { status: 'yes' } }
       )
     ).toThrow('abort');
-    expect(listStateAsks()[0]?.status).toBe('pending');
+    expect(activeAsks()[0]?.status).toBe('pending');
     store.transaction(() => {}, { 'r:approval': { status: 'yes' } });
     expect(importState().asks).toBe(0);
-    expect(listStateAsks()[0]?.status).toBe('yes');
+    expect(activeAsks()[0]?.status).toBe('yes');
     const attempt = {
       id: 'one',
       node: 'code',

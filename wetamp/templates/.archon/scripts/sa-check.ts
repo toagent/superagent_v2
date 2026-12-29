@@ -25,7 +25,6 @@ export {
   deliveryDecision,
   ledgerOf,
   readAttempt,
-  type Entry,
   type Ledger,
 } from './sa-decision';
 import reasons from './reasons.json';
@@ -66,7 +65,7 @@ import type {
   ReviewerOutput,
   StructuredCases,
 } from '../../../src/contract';
-export type { Accept, CheckFailure, Completion, DeliveryDecision } from '../../../src/contract';
+export type { Accept, DeliveryDecision } from '../../../src/contract';
 import type { Ledger as OperatorLedger } from '../../../src/cli';
 import { budgetReason, readPolicyAttempts, type PolicyAttempt } from './policy-attempts';
 import { FAILURE_CLASSES, failureClass } from './failure-class';
@@ -126,7 +125,7 @@ export const engineLoopIteration = (): number => {
   }
 };
 
-export interface LogicalLoopState {
+interface LogicalLoopState {
   logicalRound: number;
   physicalRound: number;
   replay: boolean;
@@ -233,16 +232,13 @@ export const logicalLoopState = (milestone: string): LogicalLoopState => {
   return logicalLoopStateFromEvents(runEvents(), milestone, physicalRound);
 };
 
-export const logicalLoopIteration = (milestone: string): number =>
-  logicalLoopState(milestone).logicalRound;
-
-export const loopIteration = (): number => {
+const loopIteration = (): number => {
   const physical = engineLoopIteration();
   const explicit = Number(env('ROUND'));
   return physical && Number.isInteger(explicit) && explicit > 0 ? explicit : physical;
 };
 
-export const dynamicArtifactTag = (tag: string): string => {
+const dynamicArtifactTag = (tag: string): string => {
   // ROUND is the logical loop round. ARTIFACT_ROUND is retained for older
   // callers, but must not let a physical retry iteration rename fresh output.
   const logicalRound = Number(env('ROUND'));
@@ -662,36 +658,6 @@ const conflictingResourceCachePaths = (
   }
   return conflicts;
 };
-export function acceptanceCacheReady(cwd = process.cwd()): boolean {
-  const p = plan(),
-    ids = env('PKGS').split(',').filter(Boolean);
-  const packages = p.packages.filter(pkg => ids.includes(pkg.id));
-  const checks = packages.flatMap(pkg => pkg.accept);
-  const envKey = acceptanceEnvKey(p, packages);
-  const revision = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', 'HEAD', 'HEAD^{tree}'], {
-    stdout: 'pipe',
-    stderr: 'pipe',
-    timeout: CHECK_AUX_TIMEOUT_MS,
-  });
-  if (revision.exitCode !== 0) return false;
-  const [head, tree] = revision.stdout.toString().trim().split('\n');
-  const projectEnv = projectEnvironment(process.env);
-  const environmentFor = (check: Check) => environmentIdentity(projectEnv, [check]);
-  const conflicts = conflictingResourceCachePaths(checks, head, tree, envKey, environmentFor);
-  return checks.every(check => {
-    if (check.cache === false) return false;
-    const path = acceptanceCachePath(head, tree, check, envKey, environmentFor(check));
-    if (conflicts.has(path) || !existsSync(path)) return false;
-    try {
-      return completeCachedResult(
-        JSON.parse(readFileSync(path, 'utf8')) as CachedCommandResult,
-        !!check.report
-      );
-    } catch {
-      return false;
-    }
-  });
-}
 
 async function recordFlaky(
   check: Check,
@@ -1431,7 +1397,7 @@ function isTestPath(path: string): boolean {
 }
 
 /** Count only authored source growth; exclusions are structural or generator-declared. */
-function netLineBudgetFromNumstat(raw: string, generated: readonly string[]) {
+export function netLineBudgetFromNumstat(raw: string, generated: readonly string[]) {
   const excluded = (path: string): boolean => {
     return (
       isTestPath(path) ||
@@ -1453,9 +1419,6 @@ function netLineBudgetFromNumstat(raw: string, generated: readonly string[]) {
   }
   return { used: Math.max(0, net), excluded: exclusions };
 }
-
-export const netLinesFromNumstat = (raw: string, generated: readonly string[]): number =>
-  netLineBudgetFromNumstat(raw, generated).used;
 
 export const budgetExceeded = (limit: number | undefined, used: number): boolean =>
   limit !== undefined && used > limit;
@@ -1514,30 +1477,12 @@ export function scopeRisk(
   };
 }
 
-const completeCommandResults = (prior: Accept | undefined, checks: readonly Check[]): boolean =>
-  cacheJson(prior?.command_results?.map(r => r.check)) === cacheJson(checks) &&
-  prior?.command_results?.every(
-    r =>
-      r.pass === true &&
-      r.exit === 0 &&
-      !!r.started_at &&
-      !!r.ended_at &&
-      !!r.attempts?.length &&
-      !!r.summary &&
-      !r.flaky
-  ) === true;
-
 // prettier-ignore
-export function acceptanceContractHash(base = env('BASE'), targetTip = env('TARGET_TIP')): string {
+function acceptanceContractHash(base = env('BASE'), targetTip = env('TARGET_TIP')): string {
   const p = plan(),
     ids = env('PKGS').split(',').filter(Boolean),
     checks = p.packages.filter(k => ids.includes(k.id)).flatMap(k => k.accept);
   return sha(cacheJson([p, ids, (env('SCOPE_PKGS') || env('PKGS')).split(','), base, targetTip, env('RISK'), environmentIdentity(projectEnvironment(process.env), checks), env('POLICY') ? readFileSync(env('POLICY'), 'utf8') : null]));
-}
-// prettier-ignore
-export function reusableAcceptance(prior: Accept | undefined, head: string): boolean {
-  const checks = plan().packages.filter(k => env('PKGS').split(',').includes(k.id)).flatMap(k => k.accept);
-  return prior?.ok === true && prior.workspace_clean === true && prior.head === head && prior.contract_hash === acceptanceContractHash() && checks.every(c => c.cache !== false) && completeCommandResults(prior, checks);
 }
 
 function readAcceptance(path: string): Accept | undefined {
@@ -3419,7 +3364,7 @@ function gate(): void {
 }
 
 // prettier-ignore
-export function landTarget(repo: string, base: string, launch: () => string | undefined): string | undefined {
+function landTarget(repo: string, base: string, launch: () => string | undefined): string | undefined {
   const local = (name: string): boolean => {
     const p = auxiliary(['git', '-C', repo, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`]);
     if (p.exitCode !== 0 && p.exitCode !== 1) throw new Error(p.stderr.toString());
