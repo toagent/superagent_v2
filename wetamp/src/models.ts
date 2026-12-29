@@ -2,9 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Kind } from './jobs';
 
-export const { agyTranscript } = createRequire(import.meta.url)(
-  '../hooks/context-advisory.cjs'
-) as {
+export const { agyTranscript } = createRequire(import.meta.url)('../hooks/context-usage.cjs') as {
   agyTranscript: (file: string | null) => string | null;
 };
 

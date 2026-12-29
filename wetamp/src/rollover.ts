@@ -42,7 +42,7 @@ interface Deps {
 }
 
 const taskBin = join(process.env.HOME ?? '', '.wetamp/bin/tasks.sh');
-const context = createRequire(import.meta.url)('../hooks/context-advisory.cjs') as {
+const context = createRequire(import.meta.url)('../hooks/context-usage.cjs') as {
   recentUsage: (file: string, client?: string) => { tokens: number; window: number | null } | null;
   contextLimits: (
     role: string,

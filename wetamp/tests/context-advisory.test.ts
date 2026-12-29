@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { buildTestDependencyGraph } from '../templates/.archon/scripts/test-graph';
 import { tmp } from './helpers';
 
 // prettier-ignore
@@ -159,5 +160,32 @@ test('Codex main emits rollover instructions once per dynamic step', () => {
     );
   } finally {
     process.env = prior;
+  }
+});
+
+test('context-usage.cjs is a pure hook leaf and decouples models/rollover from context-advisory', () => {
+  const usage = createRequire(import.meta.url)('../hooks/context-usage.cjs') as Record<
+    string,
+    unknown
+  >;
+  for (const key of [
+    'agyTranscript',
+    'recentUsage',
+    'latestAgyInput',
+    'roleLimit',
+    'contextLimits',
+    'LIMIT',
+  ])
+    expect((advisory as Record<string, unknown>)[key]).toBe(usage[key]);
+  const graph = buildTestDependencyGraph(resolve(import.meta.dir, '../..'));
+  const usageDeps = graph.nodes.get('wetamp/hooks/context-usage.cjs')?.imports ?? [];
+  expect(usageDeps.filter(dep => dep.startsWith('wetamp/hooks/'))).toEqual([]);
+  for (const src of ['wetamp/src/models.ts', 'wetamp/src/rollover.ts']) {
+    const direct = graph.nodes.get(src)?.imports ?? [];
+    expect(direct).toContain('wetamp/hooks/context-usage.cjs');
+    expect(direct).not.toContain('wetamp/hooks/context-advisory.cjs');
+    const transitive = graph.testInputs(src);
+    expect(transitive).not.toContain('wetamp/hooks/context-advisory.cjs');
+    expect(transitive).not.toContain('wetamp/hooks/guard.cjs');
   }
 });
