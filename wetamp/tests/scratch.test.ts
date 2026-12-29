@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -744,4 +745,41 @@ test('maintenance-tick persists a 15-minute GC throttle while scratch cleanup ru
   expect(collections).toBe(2);
   expect(cleanups).toBe(3);
   expect(existsSync(f.dir)).toBe(true);
+});
+
+test('empty .git marker files and HEAD-less .git dirs are collected on dryRun and clean', () => {
+  const f = setup(),
+    uv = join(f.dir, '.uv-cache', 'sdists-v11'),
+    ws = join(f.dir, 'ws-marker');
+  mkdirSync(uv, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(join(f.dir, 'fake-repo', '.git'), { recursive: true });
+  writeFileSync(join(uv, '.git'), '');
+  writeFileSync(join(ws, '.git'), ' \n\t ');
+  f.exited();
+  expect(current().cleanOne(f.dir, true, () => false).action).toBe('would_remove');
+  expect(scratchClean(f.session)[0].action).toBe('removed');
+  expect(existsSync(f.dir)).toBe(false);
+});
+
+test('self-contained drifted worktree is collected while external drifted worktree is refused', () => {
+  const f = setup(),
+    parent = gitRepo(f.dir),
+    cold = join(f.dir, 'cold');
+  git(parent, 'worktree', 'add', '-b', 'cold-branch', cold);
+  renameSync(cold, join(f.dir, 'cold-moved'));
+  f.exited();
+  expect(current().cleanOne(f.dir, true, () => false).action).toBe('would_remove');
+  expect(scratchClean(f.session)[0].action).toBe('removed');
+  expect(existsSync(f.dir)).toBe(false);
+  current().start({ session_id: f.session }, f.owner.client, {});
+  const extWt = join(f.dir, 'ext-wt'),
+    extMoved = join(f.dir, 'ext-moved');
+  git(gitRepo(f.root), 'worktree', 'add', '-b', 'ext-branch', extWt);
+  renameSync(extWt, extMoved);
+  f.exited();
+  expect(current().cleanOne(f.dir, false, () => false).reason).toBe(
+    'scratch linked worktree registration mismatch'
+  );
+  expect(existsSync(extMoved)).toBe(true);
 });

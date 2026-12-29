@@ -175,11 +175,11 @@ function createScratch(ROOT) {
           restores.push({ file, mode });
           fs.chmodSync(file, mode | need);
         };
-        const isDanglingGitfile = (file, parent) => {
+        const isIgnorableGitfile = (file, parent) => {
           ensureReadable(file, 0o400);
-          const match = /^gitdir:[ \t]*([^\r\n\0]+?)[ \t]*\r?\n?$/.exec(
-            fs.readFileSync(file, 'utf8')
-          );
+          const text = fs.readFileSync(file, 'utf8');
+          if (!text.trim()) return true;
+          const match = /^gitdir:[ \t]*([^\r\n\0]+?)[ \t]*\r?\n?$/.exec(text);
           return Boolean(match) && !fs.existsSync(path.resolve(parent, match[1]));
         };
         const makeWritable = d => {
@@ -198,9 +198,12 @@ function createScratch(ROOT) {
             const f = path.join(d, e.name);
             if (e.name === '.git') {
               if (e.isFile()) {
-                if (!isDanglingGitfile(f, d)) linked.push(d);
-              } else if (e.isDirectory()) repos.push(d);
-              else throw new Error('scratch .git symlink refused');
+                if (!isIgnorableGitfile(f, d)) linked.push(d);
+              } else if (e.isDirectory()) {
+                ensureReadable(f, 0o500);
+                if (fs.existsSync(path.join(f, 'HEAD'))) repos.push(d);
+                else walk(f);
+              } else throw new Error('scratch .git symlink refused');
             } else if (e.isSymbolicLink() && e.name === 'node_modules') modules.push(f);
             else if (e.isDirectory()) walk(f);
           }
@@ -221,15 +224,17 @@ function createScratch(ROOT) {
           for (const repo of repos)
             if (trees(repo).some(w => !within(w, real)))
               throw new Error('scratch repository has an outside worktree');
-          const removals = linked
-            .sort((a, b) => b.length - a.length)
-            .map(w => {
-              const common = path.resolve(w, git(w, 'rev-parse', '--git-common-dir').trim());
-              const main = path.basename(common) === '.git' ? path.dirname(common) : common;
-              if (!within(resolvePath(w), real) || !trees(main).includes(w))
-                throw new Error('scratch linked worktree registration mismatch');
-              return { main, w };
-            });
+          const removals = [];
+          for (const w of linked.sort((a, b) => b.length - a.length)) {
+            const common = path.resolve(w, git(w, 'rev-parse', '--git-common-dir').trim());
+            const main = path.basename(common) === '.git' ? path.dirname(common) : common;
+            const rw = resolvePath(w);
+            if (!within(rw, real)) throw new Error('scratch linked worktree registration mismatch');
+            if (within(resolvePath(main), real)) continue;
+            if (!trees(main).includes(rw))
+              throw new Error('scratch linked worktree registration mismatch');
+            removals.push({ main, w });
+          }
           if (!dryRun) {
             deleting = true;
             makeWritable(real);
