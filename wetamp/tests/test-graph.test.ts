@@ -98,6 +98,10 @@ test('R1: 真实仓库 <250ms 构建依赖图、engine/index 推导正确且模�
   expect(wetampPkg).toContain('wetamp/tests/test-graph.test.ts');
   expect(wetampPkg.some(f => f.startsWith('packages/'))).toBe(false);
   expect(g.affectedTests(['README.md'])).toEqual([]);
+  const installAffected = g.affectedTests(['wetamp/scripts/install.sh']);
+  expect(installAffected.length).toBeLessThanOrEqual(5);
+  expect(installAffected).toContain('wetamp/tests/hf6-r2.test.ts');
+  expect(installAffected).toContain('wetamp/tests/secrets-core.test.ts');
 });
 
 // prettier-ignore
@@ -263,4 +267,29 @@ test('hook literals distinguish configuration from module loads', () => {
   const options = { casDir: null };
   expect(tg.planUncachedCommandBatches(graph, cmd, options)).toHaveLength(3);
   expect(tg.planUncachedCommandBatches(graph, cmd + ' --bail', options)).toBeNull();
+});
+
+test('src script path literals do not amplify hook tests while preserving real script edges', () => {
+  const root = makeTempDir('src-script-edge-');
+  createFixtureRepo(root);
+  for (const [rel, content] of Object.entries({
+    'wetamp/hooks/stop-gate.cjs': 'module.exports = { ok: true };\n',
+    'wetamp/hooks/guard.cjs': 'module.exports = require("./stop-gate.cjs");\n',
+    'wetamp/scripts/install.sh': '#!/usr/bin/env bash\necho hooks/guard.cjs\n',
+    'wetamp/src/cli.ts': 'export const fix = "wetamp/scripts/install.sh";\n',
+    'wetamp/src/script-loader.ts': 'export const load = () => require("scripts/install.sh");\n',
+    'wetamp/tests/cli.test.ts': 'import "../src/cli";\n',
+    'wetamp/tests/script-loader.test.ts': 'import "../src/script-loader";\n',
+    'wetamp/tests/install.test.ts': 'export const s = "scripts/install.sh";\n',
+  }))
+    writeFileSync(join(root, rel), content);
+  const graph = tg.buildTestDependencyGraph(root),
+    byInstall = graph.affectedTests(['wetamp/scripts/install.sh']);
+  expect(byInstall).toContain('wetamp/tests/install.test.ts');
+  expect(byInstall).toContain('wetamp/tests/script-loader.test.ts');
+  expect(byInstall).not.toContain('wetamp/tests/cli.test.ts');
+  for (const hook of ['wetamp/hooks/stop-gate.cjs', 'wetamp/hooks/guard.cjs']) {
+    expect(graph.affectedTests([hook])).toContain('wetamp/tests/install.test.ts');
+    expect(graph.affectedTests([hook])).not.toContain('wetamp/tests/cli.test.ts');
+  }
 });

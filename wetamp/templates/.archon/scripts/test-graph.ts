@@ -152,14 +152,20 @@ function scanLiteralDeps(relPath: string, text: string, nodes: Map<string, TestG
       if (localOnly) return;
     }
   };
+  const src = relPath.startsWith('wetamp/src/'),
+    prev = (i: number) => text.slice(Math.max(0, i - 60), i),
+    allowSrcScript = (target: string, i: number) => !src || !target.startsWith('wetamp/scripts/') || /require|import/i.test(prev(i));
   for (const m of text.matchAll(LITERAL_DEP_RE)) {
-    if (m[1]) tryAdd(m[1], target => !relPath.startsWith('wetamp/src/') || !target.startsWith('wetamp/hooks/') ||
-      /require/i.test(text.slice(Math.max(0, m.index - 60), m.index)));
+    if (m[1]) tryAdd(m[1], target => allowSrcScript(target, m.index) && (!src || !target.startsWith('wetamp/hooks/') || /require/i.test(prev(m.index))));
     else if (m[2]) tryAdd(`templates/.archon/scripts/${m[2]}`);
     else if (m[3] === 'tiers.json') tryAdd('tiers.json');
     else if (m[3] === 'rules.json') tryAdd('.superagent/rules.json');
   }
-  for (const m of text.matchAll(FIXTURE_LITERAL_RE)) { if (m[2]) tryAdd(m[2], isFixtureTarget); else if (m[3]) tryAdd(m[3], isFixtureTarget, !m[3].includes('/')); }
+  for (const m of text.matchAll(FIXTURE_LITERAL_RE)) {
+    const ok = (target: string) => isFixtureTarget(target) && allowSrcScript(target, m.index);
+    if (m[2]) tryAdd(m[2], ok);
+    else if (m[3]) tryAdd(m[3], ok, !m[3].includes('/'));
+  }
   if (relPath.endsWith('.sh')) for (const m of text.matchAll(/SCRIPT_DIR\/([\w.-]+)/g)) tryAdd(`${posix.dirname(relPath)}/${m[1]}`);
 }
 // prettier-ignore
