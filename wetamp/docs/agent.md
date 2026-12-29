@@ -256,8 +256,13 @@ Claude 的 Agent 和 Task 在此模式下会被拒绝。
 
 ## 评审
 
-只有实际 diff 命中 `tiers.json` 的 `policy.risk_paths`，或用户本轮明确要求时才触发独立
-评审。`quick` 用 `--review-reason` 保存用户原话：
+只有实际 diff 命中 `tiers.json` 的 `policy.risk_paths`、包含 git mode `160000`（子模块）或
+`120000`（符号链接）变更，或用户本轮明确要求时才触发独立评审。合格独立评审结果为 `PASS`，
+且评审模型不同于全部实际作者。评审池耗尽时对抗自审结果为 `DEGRADED_PASS`，带评审债集成，
+不算合格独立评审。`quick` 用 `--review-reason` 保存用户原话：
+
+报告概览中的 `efficiency_telemetry` 累积四维面板，分别按角色首次编辑、未识别动作排行、
+仓库/验收工具链和版本/规模展示。
 
 ```bash
 superagent quick --card <card.md> --accept "<cmd>" --scope "<glob>" --review-reason "<用户原话>"

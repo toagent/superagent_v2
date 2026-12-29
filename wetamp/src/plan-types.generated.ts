@@ -160,7 +160,7 @@ export interface Plan {
      */
     signoff?: 'auto' | 'human';
     /**
-     * Legacy review request; ignored unless review_reason is present
+     * Historical compatibility only; always ignored for review triggering. Review is determined by review_reason, gemini_review, policy.risk_paths, and git mode 160000 or 120000 changes.
      */
     review?: boolean;
     /**

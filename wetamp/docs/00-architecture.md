@@ -56,17 +56,18 @@ v2.0.0 由 `DynamicLoopController` 按未关闭的阻断项动态安排修复与
 
 ## 评审与交付
 
-独立评审由运行时事实触发：实际 diff 命中 `tiers.json policy.risk_paths`，或包有非空
-`review_reason`。声明 risk、mode 或布尔 review 不单独触发。触发后评审模型必须不同于全部
-实际作者；评审读取完整首轮证据，后续只核验遗留 finding 和本轮 diff。
+独立评审由运行时事实触发：实际 diff 命中 `tiers.json policy.risk_paths`，包含 git mode
+`160000`（子模块）或 `120000`（符号链接）变更，或包有非空 `review_reason`。声明 risk、mode
+或布尔 review 不单独触发。合格独立评审的结果为 `PASS`，且评审模型必须不同于全部实际作者。
+评审池耗尽时允许对抗自审，结果为 `DEGRADED_PASS`，带评审债集成，不算合格独立评审。
 
 冒烟或行为验收通过且核心目标完成即可形成交付决定。非阻断 finding 作为 debt 写入回执，
 不要求为零。`signoff:"human"` 才生成显式人工签收节点。
 
-delivery 先记录候选提交与启动目标身份。集成在目标锁内重新读取目标分支 tip，把候选与当前
-tip 组合到临时检出并重跑要求的验收。目标分支沿原启动历史正常前进可以集成；历史重写、
-目标检出变化或评审证据失效时停止。v2.0.0 使用 `mergiraf` 尝试语法感知合并，
-仍有冲突时保留现场。成功回执记录目标提交，`land` 只在本地合入。
+delivery 先记录候选提交与启动目标身份。目标未前进时直接快进候选 HEAD。目标前进且免审、
+无交集时经 `git merge-tree` 内存合成并一步快进。出现冲突或需要检出验证时，使用临时检出、
+`mergiraf` 和定向验收。历史重写、目标检出变化或评审证据失效时停止。成功回执记录目标提交，
+`land` 只在本地合入。
 
 ## Caps 与动作护栏
 
@@ -83,7 +84,8 @@ tip 组合到临时检出并重跑要求的验收。目标分支沿原启动历�
 ## 预算与报告
 
 预算是观测合同。`weighted_tokens`、cost、launches、deadline 预测和 p50 用于预警、排序与
-报告，不因达到阈值自动停止正常执行。明确的 package `max_net_lines` 是交付规模门禁，超限
+报告，不因达到阈值自动停止正常执行。`efficiency_telemetry` 概览积累四维面板：按角色首次编辑、
+未识别动作排行、按仓库/验收工具链和按版本/规模。明确的 package `max_net_lines` 是交付规模门禁，超限
 需要签收或缩小实现。
 
 `report` 从 ledger、Archon 事件、provider usage 和交付回执折叠 episode，展示完成率、耗时、
