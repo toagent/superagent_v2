@@ -243,6 +243,102 @@ export function runProjections(ids: string[]): Map<string, RunView> | null {
 const startedSql = (col: string): string =>
   `COALESCE(strftime('%Y-%m-%d %H:%M:%f', ${col}), replace(substr(${col}, 1, 19), 'T', ' '))`;
 
+const liveEvents = 'remote_agent_workflow_events';
+const triggerArchive = 'remote_agent_workflow_event_archive';
+function eventTables(db: SqliteLeaseDatabase, prefix = '') {
+  const exists = db.query(`SELECT 1 FROM ${prefix}sqlite_master WHERE type='table' AND name=?`);
+  return [
+    liveEvents,
+    ...[triggerArchive, 'workflow_events_archive'].filter(name => exists.get(name)),
+  ];
+}
+
+// prettier-ignore
+export function compactWorkflowEvents(dryRun = false, { retentionMs = 7 * 86400_000, maxPayloadBytes = 4096 } = {}) {
+  const root = home().archon;
+  const stats = { deleted: 0, compacted: 0, vacuumed: false };
+  if (process.env.DATABASE_URL || !existsSync(join(root, 'archon.db')))
+    return { action: 'skipped', ...stats };
+  let db: SqliteLeaseDatabase | undefined;
+  try {
+    const sql = openSqliteLeaseDatabase(root, dryRun ? { readonly: true } : { readwrite: true, create: false });
+    db = sql;
+    const cutoff = new Date(Date.now() - retentionMs).toISOString();
+    const tables = eventTables(sql);
+    const triggered = tables.includes(triggerArchive);
+    if (triggered && !dryRun)
+      sql.run(`CREATE TEMP TABLE batch AS SELECT rowid AS rid,id,workflow_run_id,event_order FROM ${liveEvents} LIMIT 0`);
+    for (const table of tables) {
+      // 按 rowid 前进，避免每批重扫已处理过的历史事件。
+      let cursor = 0;
+      const select = sql.query<{ rid: number; event_type: string }, [number, string, number]>(
+        `SELECT rowid AS rid, event_type FROM ${table} WHERE rowid > ?
+         AND workflow_run_id IN (SELECT id FROM remote_agent_workflow_runs
+           WHERE status IN ('completed','failed','cancelled') AND julianday(completed_at) < julianday(?))
+         AND (event_type='provider_event' OR (event_type IN ('workflow_parse_warnings','workflow_failed')
+           AND length(CAST(data AS BLOB)) > ?)) ORDER BY rowid LIMIT 5000`);
+      const batch = sql.transaction(() => {
+        const rows = select.all(cursor, cutoff, maxPayloadBytes);
+        if (!rows.length) return;
+        cursor = rows[rows.length - 1].rid;
+        const ids = rows.filter(r => r.event_type === 'provider_event').map(r => r.rid);
+        let deleted = ids.length, compacted = 0;
+        if (ids.length && !dryRun) {
+          const batchIds = JSON.stringify(ids);
+          if (table === liveEvents && triggered) {
+            // BEFORE DELETE 会把整行插进归档，必须先释放唯一键，再清掉触发器的副本。
+            sql.run('DELETE FROM temp.batch');
+            sql.run(`INSERT INTO temp.batch SELECT rowid,id,workflow_run_id,event_order FROM ${liveEvents}
+              WHERE rowid IN (SELECT value FROM json_each(?))`, [batchIds]);
+            const clearArchive = `DELETE FROM ${triggerArchive} WHERE event_type='provider_event' AND
+              (id IN (SELECT id FROM temp.batch) OR (workflow_run_id,event_order) IN (SELECT workflow_run_id,event_order FROM temp.batch))`;
+            deleted += sql.run(clearArchive).changes;
+            sql.run(`DELETE FROM ${liveEvents} WHERE rowid IN (SELECT rid FROM temp.batch)`);
+            sql.run(clearArchive);
+          } else sql.run(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`, [batchIds]);
+        }
+        for (const row of rows) {
+          if (row.event_type === 'provider_event') continue;
+          const [{ data }] = sql.query<{ data: string }, [number]>(`SELECT data FROM ${table} WHERE rowid=?`).all(row.rid);
+          let value: unknown;
+          try { value = JSON.parse(data); } catch { value = null; } // 历史记录可能已截断，仍保留原始字节数。
+          const scalars: Record<string, unknown> = {};
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            if ('claim_check' in value) continue;
+            for (const [key, v] of Object.entries(value)) {
+              if (typeof v === 'string') scalars[key] = Buffer.byteLength(v) > maxPayloadBytes ? v.slice(0, 512) : v;
+              else if (v === null || typeof v !== 'object') scalars[key] = v;
+            }
+          }
+          const summary = JSON.stringify({ ...scalars, claim_check: { original_bytes: Buffer.byteLength(data) } });
+          if (!dryRun) sql.run(`UPDATE ${table} SET data=? WHERE rowid=?`, [summary, row.rid]);
+          compacted++;
+        }
+        return { deleted, compacted };
+      });
+      for (;;) {
+        const result = dryRun ? batch() : batch.immediate();
+        if (!result) break;
+        stats.deleted += result.deleted;
+        stats.compacted += result.compacted;
+      }
+    }
+    if (!dryRun && (stats.deleted || stats.compacted)) {
+      sql.run('PRAGMA wal_checkpoint(TRUNCATE)');
+      if (sql.query(`SELECT 1 FROM pragma_freelist_count, pragma_page_size WHERE freelist_count * page_size >= 67108864
+        AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_runs WHERE status='running')`).get()) {
+        sql.run('VACUUM');
+        stats.vacuumed = true;
+      }
+    }
+    return { action: dryRun ? 'dry-run' : 'compacted', ...stats };
+  } catch (error) {
+    return { action: 'skipped', ...stats, reason: error instanceof Error ? error.message : String(error) };
+  } finally {
+    db?.close();
+  }
+}
+
 /** Report snapshot: read-only SQLite, complete histories of runs selected by started_at.
  * No provider/CLI processes, and no truncation of attempts crossing the window boundary. */
 // prettier-ignore
@@ -259,25 +355,39 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
   const end = toSqlUtcTimestamp(until, '--until');
   try {
     return db.transaction(() => {
-      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
-        `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE ${startedSql('started_at')} < ? AND (${startedSql('started_at')} >= ? ${opts?.history ? "OR status='paused'" : ''})`
-      ).all(end, start);
-      const archive = db.query(`SELECT 1 FROM ${prefix}sqlite_master WHERE type='table' AND name='workflow_events_archive'`).get();
-      const windowEvents = (table:string) => `SELECT e.*,e.rowid AS source_order FROM ${prefix}remote_agent_workflow_runs r CROSS JOIN ${prefix}${table} e
-         ON r.id = e.workflow_run_id WHERE ${startedSql('r.started_at')} >= $since AND ${startedSql('r.started_at')} < $until
-         AND e.event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND e.event_type != 'provider_event'" : ''}`;
-      const rows = db.query<Omit<import('@archon/workflows/schemas/workflow-event').WorkflowEventRow, 'data'> & { data: string;source_order:number }, [{$since:string;$until:string}]>(
-        `${windowEvents('remote_agent_workflow_events')}
-         ${archive ? 'UNION ALL '+windowEvents('workflow_events_archive') : ''}
-         ORDER BY workflow_run_id, event_order, created_at, source_order`
-      ).all({$since:start,$until:end});
-      const by = new Map<string, import('@archon/workflows/schemas/workflow-event').WorkflowEventRow[]>();
-      for (const row of rows) {
-        const events = by.get(row.workflow_run_id) ?? [];
-        if (!by.has(row.workflow_run_id)) by.set(row.workflow_run_id, events);
-        events.push({ ...row, data: JSON.parse(row.data) as import('@archon/workflows/schemas/workflow-event').WorkflowEventRow['data'] });
+      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null; in_window: number }, [string, string]>(
+        `SELECT *, (${startedSql('started_at')} >= ?1) AS in_window FROM ${prefix}remote_agent_workflow_runs WHERE ${startedSql('started_at')} < ?2 AND (${startedSql('started_at')} >= ?1 ${opts?.history ? "OR status='paused'" : ''})`
+      ).all(start, end);
+      type Event = import('@archon/workflows/schemas/workflow-event').WorkflowEventRow;
+      const result = new Map<string, RunView & { workflow_name: string; events: Event[] }>();
+      const windowIds: string[] = [];
+      for (const { in_window, ...row } of runs) {
+        if (in_window) windowIds.push(row.id);
+        result.set(row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: [] });
       }
-      return new Map(runs.map(row => [row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: by.get(row.id) ?? [] }]));
+      if (!windowIds.length) return result;
+      const tables = eventTables(db, prefix);
+      for (let i = 0; i < windowIds.length; i += 400) {
+        const ids = windowIds.slice(i, i + 400);
+        const queries = tables.map((table, rank) => `SELECT *, rowid AS source_order, ${String(rank)} AS source_rank FROM ${prefix}${table}
+          WHERE workflow_run_id IN (${ids.map((_, n) => '?' + String(n + 1)).join(',')})
+          AND event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND event_type != 'provider_event'" : ''}`);
+        const rows = db.query<Omit<Event, 'data'> & { data: string; source_order:number; source_rank:number }, string[]>(
+          queries.join(' UNION ALL ') + ' ORDER BY workflow_run_id, event_order, created_at, source_rank, source_order'
+        ).all(...ids);
+        const seen = new Set<string>();
+        for (const row of rows) {
+          const key = row.id || [row.workflow_run_id, row.event_order, row.created_at].join(':');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const events = result.get(row.workflow_run_id)?.events;
+          if (!events) continue;
+          const event = { ...row, data: JSON.parse(row.data) as Event['data'] };
+          Reflect.deleteProperty(event, 'source_rank');
+          events.push(event);
+        }
+      }
+      return result;
     })();
   } finally { if(!opts?.state) db.close(); }
 }

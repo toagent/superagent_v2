@@ -134,6 +134,7 @@ import {
   archonDetached,
   archonJson,
   admitRun,
+  compactWorkflowEvents,
   dueWorkflowContinuations,
   getRun,
   lastJson,
@@ -3201,6 +3202,7 @@ export function maintenanceTick(
       );
       if (skipped?.action === 'skipped')
         record.gc = { ...(record.gc as object), engine_snapshot_skip: skipped };
+      record.gc = { ...(record.gc as object), archon_events: compactWorkflowEvents() };
     } else record.gc = { ok: true, duration_ms: 0, skipped: 'not-due' };
     run('scratch', tasks.scratch);
     if (tasks.nightly) {
@@ -4826,7 +4828,10 @@ export function main(argv: string[]): number {
       return historical ? display() : controlled(l, display);
     }
     case 'gc':
-      print({ gc: gc(a.flags['dry-run']) });
+      print({
+        gc: gc(a.flags['dry-run']),
+        archon_events: compactWorkflowEvents(a.flags['dry-run']),
+      });
       return 0;
     case 'scratch-clean':
       print({ scratch: scratchClean(a.flags.session, a.flags['dry-run']) });

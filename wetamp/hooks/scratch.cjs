@@ -6,22 +6,10 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const identity = require('./identity.cjs'),
   live = require('./live.cjs');
-const { resolvePath, saHome, within } = require('./redline.cjs');
+const { resolvePath, within } = require('./redline.cjs');
+const { scratchRoot, scratchRoots, isScratchPath, engineProbeRoot } = require('./scratch-paths.cjs');
 const { withLock, atomicWrite } = require('./hook-state.cjs');
-const scratchRoot = (env = process.env) => path.resolve(saHome(env), 'scratch');
-const scratchRoots = (env = process.env) => [scratchRoot(env)];
 const canonicalRoot = root => path.join(resolvePath(path.dirname(root)), path.basename(root));
-const isScratchPath = file => {
-  if (!file) return false;
-  const root = scratchRoot();
-  return within(file, root) || within(file, canonicalRoot(root));
-};
-const engineProbeRoot = () => {
-  const root = scratchRoot(), probes = path.join(root, '.engine-probes');
-  if ([root, probes].some(dir => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false))
-    throw new Error('engine probe root invalid');
-  return probes;
-};
 
 function createScratch(ROOT) {
   if (

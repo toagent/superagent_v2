@@ -28,6 +28,34 @@ import {
 import type { Job } from '../src/jobs';
 import type { UsageSession } from '../src/usage';
 import { archonRunIds, reportRuns } from '../src/archon';
+
+test('报表按运行分块合并两种归档，重复事件优先取主表', () => {
+  const root = tmp(),
+    saved = process.env.ARCHON_HOME;
+  process.env.ARCHON_HOME = root;
+  const db = new Database(join(root, 'archon.db'));
+  try {
+    db.exec(`
+      CREATE TABLE remote_agent_workflow_runs (id TEXT PRIMARY KEY, started_at TEXT, metadata TEXT);
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<401)
+        INSERT INTO remote_agent_workflow_runs SELECT 'r'||n,'2026-01-01','{}' FROM seq;
+      CREATE TABLE remote_agent_workflow_events (id TEXT, workflow_run_id TEXT, event_type TEXT, event_order INTEGER, created_at TEXT, data TEXT);
+      CREATE INDEX idx_workflow_events_run_id ON remote_agent_workflow_events(workflow_run_id);
+      CREATE TABLE remote_agent_workflow_event_archive AS SELECT * FROM remote_agent_workflow_events;
+      CREATE TABLE workflow_events_archive AS SELECT * FROM remote_agent_workflow_events;
+      INSERT INTO remote_agent_workflow_events VALUES ('b','r401','node_completed',2,'2026-01-02','{}');
+      INSERT INTO remote_agent_workflow_event_archive VALUES ('b','r401','node_completed',2,'2026-01-02','invalid'),('a','r401','node_started',1,'2026-01-01','{}');
+      INSERT INTO workflow_events_archive VALUES ('c','r401','workflow_completed',3,'2026-01-02','{}');
+    `);
+    const runs = reportRuns('20260101', '20260102');
+    expect(runs.size).toBe(401);
+    expect(runs.get('r401')?.events.map(e => e.id)).toEqual(['a', 'b', 'c']);
+  } finally {
+    db.close();
+    if (saved === undefined) delete process.env.ARCHON_HOME;
+    else process.env.ARCHON_HOME = saved;
+  }
+});
 import { main, report as cliReport, reportSince, summarize, type Ledger } from '../src/cli';
 import { recoveryOutputHashes, summary } from '../src/cli-classify';
 import { gitRepo, tmp } from './helpers';

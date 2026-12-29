@@ -64,6 +64,26 @@ import {
 } from './cli-harness';
 
 describe('verbs (archon stub)', () => {
+  test('gc 透传预览参数，定时维护到期时汇总事件清理结果', () => {
+    stub([]);
+    const compact = spyOn(archonMod, 'compactWorkflowEvents');
+    try {
+      for (const dry of [true, false]) {
+        const { out } = captured(() => main(['gc', ...(dry ? ['--dry-run'] : []), '--json']));
+        expect(JSON.parse(out)).toMatchObject({ gc: [], archon_events: { action: 'skipped' } });
+        expect(Boolean(compact.mock.calls.at(-1)?.[0])).toBe(dry);
+      }
+      const result = cliMod.maintenanceTick(process.env.SUPERAGENT_HOME!, {
+        memory: () => {},
+        gc: () => [],
+        scratch: () => [],
+      });
+      expect(result.gc).toMatchObject({ archon_events: { action: 'skipped' } });
+      expect(compact).toHaveBeenCalledTimes(3);
+    } finally {
+      compact.mockRestore();
+    }
+  });
   const abandon = (...ids: string[]) =>
     captured(() => main(['abandon', ...ids, '--reason', 'obsolete']));
   // prettier-ignore
