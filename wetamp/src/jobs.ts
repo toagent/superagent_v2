@@ -463,7 +463,7 @@ async function exec(
               retries: chunk.failure?.retries, model: job.model ?? undefined, run: job.id,
               evidence: chunk.failure?.evidence,
             });
-            if (!recorded.persisted) console.error(`job: Neon outcome was not persisted: ${String(recorded.error)}`);
+            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error}`);
             const model = chunk.resolvedModel?.id, session = chunk.sessionId;
             if (!code && cardHash && model?.trim() && session?.trim() &&
               nativeInit.length === 1 && nativeInit[0].conversation_id === session &&
