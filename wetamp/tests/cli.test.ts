@@ -49,7 +49,6 @@ import { redact } from '../src/redact';
 import { budgetSeconds } from '../src/node-progress';
 import { buildWorkflow, engineHash, generate, renderBrief } from '../src/generate';
 import { capsOf, loadPlan, milestones, type Plan } from '../src/plan';
-import { redact as boardRedact } from '../src/redact';
 
 import { fixturePlan, gitRepo, sh, tmp } from './helpers';
 import { fixtureOptions } from './fixtures/archon-stub';
@@ -168,21 +167,26 @@ describe('P3 engine lifecycle contracts', () => {
   });
 });
 
-describe('redact (shared redact (cli and board))', () => {
-  test('board re-exports the shared implementation and redacts the corpus identically', () => {
-    expect(boardRedact).toBe(redact);
-    const corpus = [
-      'Authorization: Bearer abc.def\ntoken=xyz123 "api_key": "s3cr3t" PASSWORD=hunter2 ok=1',
-      'Authorization: ApiKey synthetic_credential',
-      'password="alpha beta"',
-      "secret='a b'",
-      '{"api_key":"k k"}',
-      '"token":"a \\"b\\" c" tail',
-      '{"h":"Authorization: Basic zz\\"q","n":1}',
-      'run Bearer abc.def now',
-      'worker spawn failed: client_secret=x; refresh-token: y, plain text',
+describe('redact', () => {
+  test('redacts credential values and tokens across the corpus', () => {
+    const cases: [string, string][] = [
+      [
+        'Authorization: Bearer abc.def\ntoken=xyz123 "api_key": "s3cr3t" PASSWORD=hunter2 ok=1',
+        'Authorization: ***\ntoken=*** "api_key": *** PASSWORD=*** ok=1',
+      ],
+      ['Authorization: ApiKey synthetic_credential', 'Authorization: ***'],
+      ['password="alpha beta"', 'password=***'],
+      ["secret='a b'", 'secret=***'],
+      ['{"api_key":"k k"}', '{"api_key":***}'],
+      ['"token":"a \\"b\\" c" tail', '"token":*** tail'],
+      ['{"h":"Authorization: Basic zz\\"q","n":1}', '{"h":"Authorization: ***","n":1}'],
+      ['run Bearer abc.def now', 'run Bearer *** now'],
+      [
+        'worker spawn failed: client_secret=x; refresh-token: y, plain text',
+        'worker spawn failed: client_secret=***; refresh-token: ***, plain text',
+      ],
     ];
-    expect(corpus.map(redact)).toEqual(corpus.map(boardRedact));
+    expect(cases.map(([raw]) => redact(raw))).toEqual(cases.map(([, out]) => out));
   });
 });
 

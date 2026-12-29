@@ -736,7 +736,7 @@ describe('supervise-tick (archon + supervisor stubs)', () => {
     );
     expect(fs.lstatSync(log).isSymbolicLink()).toBe(true);
   });
-  test('HF8 CLI still ticks when refreshConsole rejects an ambiguous legacy owner', async () => {
+  test('HF8 CLI still ticks when refreshConsole rejects a console restart', async () => {
     const s = stub([humanWait()]);
     // Parent spies do not cross the CLI process boundary. Keep real cleanup confined
     // to this fixture, as scratch.test.ts does, rather than scanning operator sessions.
@@ -753,6 +753,9 @@ scratch.LEGACY_ROOT = ${JSON.stringify(join(s.root, 'scratch'))};\n`
         port: 0,
         token: 'synthetic',
         started_at: new Date().toISOString(),
+        engine_hash: 'stale',
+        socket: join(s.root, 'home', 'console', 'archon.sock'),
+        label: process.env.SA_CONSOLE_LABEL ?? 'com.wetamp.superagent.console',
       })
     );
     const p = Bun.spawn([BIN, 'supervise-tick', '--json'], {
@@ -768,7 +771,7 @@ scratch.LEGACY_ROOT = ${JSON.stringify(join(s.root, 'scratch'))};\n`
     expect(await p.exited).toBe(0);
     const result = JSON.parse(out);
     expect(result.errors).toEqual([
-      'console refresh failed: console owner ambiguous; legacy PID migration refused: argv',
+      expect.stringContaining('console refresh failed: launchd mutation refused:'),
     ]);
     expect(result).toMatchObject({ action_count: 1, error_count: 1 });
     expect(result.details[0]).toMatchObject({ action: 'ask', ok: true });
