@@ -986,6 +986,13 @@ async function run(
     }
     const effectiveCmd = casCtx && l2 && !l2.hit && l2.uncachedCmd ? l2.uncachedCmd : c.cmd;
     const partialCas = effectiveCmd !== c.cmd && l2 ? l2 : null;
+    const batches =
+      casCtx && l2 && l2.uncachedTestRelPaths.length >= 2
+        ? casCtx.tg.planUncachedCommandBatches(casCtx.graph, c.cmd, {
+            casDir: casCtx.casDir,
+            env: casEnv,
+          })
+        : null;
     const execute = async (command = effectiveCmd, outputReport = reportPath) => {
       const executionStarted = Date.now();
       if (outputReport) rmSync(outputReport, { force: true });
@@ -1015,6 +1022,16 @@ async function run(
           signalCode: failure?.signal ?? (failure?.killed ? 'SIGTERM' : null),
           stdout: readFileSync(stdoutPath), stderr: readFileSync(stderrPath),
         };
+      } else if (batches) {
+        const child = Bun.spawn(['python3', '-c', AUX_WATCHDOG, String(remaining * 2), 'bash', '-c', command, '__SA_SIGNAL_TIMEOUT__'], {
+          cwd, env: commandEnvironment, stdout: 'pipe', stderr: 'pipe', timeout: remaining + 500, killSignal: 'SIGKILL',
+        });
+        const [exitCode, stdout, stderr] = await Promise.all([
+          child.exited, new Response(child.stdout).arrayBuffer(), new Response(child.stderr).arrayBuffer(),
+        ]);
+        p = { exitCode: child.signalCode ? null : exitCode, signalCode: child.signalCode ?? null, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
+        if (casCtx && exitCode === 0 && !child.signalCode && isCleanSameTree(cwd, tree))
+          casCtx.tg.recordCommandCas(casCtx.graph, command, Date.now() - executionStarted, { casDir: casCtx.casDir, env: casEnv });
       } else {
         const result = Bun.spawnSync(['python3', '-c', AUX_WATCHDOG, String(remaining * 2), 'bash', '-c', command, '__SA_SIGNAL_TIMEOUT__'], {
           cwd, env: commandEnvironment, stdout: 'pipe', stderr: 'pipe', timeout: remaining + 500, killSignal: 'SIGKILL',
@@ -1065,7 +1082,14 @@ async function run(
           log,
           `$ ${c.cmd}\n# partial global-cas hit: skipped ${String(partialCas.cachedCount)}/${String(partialCas.totalCount)} cached tests -> ${effectiveCmd}\n`
         );
-      first = await execute();
+      if (batches && l2) {
+        appendFileSync(
+          log,
+          `$ ${c.cmd}\n# lpt-parallel global-cas miss: running ${String(l2.uncachedTestRelPaths.length)} uncached tests across ${String(batches.length)} batches\n`
+        );
+        const runs = await Promise.all(batches.map(cmd => execute(cmd)));
+        first = runs.find(run => !run[3]) ?? runs[0];
+      } else first = await execute();
       attempt = first;
       // prettier-ignore
       if (
@@ -1107,7 +1131,7 @@ async function run(
           attempt = [last, passed ? 0 : 1, merged, passed, Date.now() - t0] as const;
         }
       } else if (
-        !reportPath &&
+        !batches && !reportPath &&
         !first[3] &&
         !first[0]?.signalCode &&
         c.cache !== false &&
@@ -1191,7 +1215,7 @@ async function run(
         attempts,
         summary: { pass: 1, fail: 0, skip: 0, retry: 0 },
       });
-      if (casCtx && code === 0 && isCleanSameTree(cwd, tree))
+      if (!batches && casCtx && code === 0 && isCleanSameTree(cwd, tree))
         casCtx.tg.recordCommandCas(casCtx.graph, effectiveCmd, duration, {
           casDir: casCtx.casDir,
           env: casEnv,

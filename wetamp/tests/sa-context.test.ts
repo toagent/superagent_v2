@@ -138,7 +138,7 @@ const packWith = (
 test('anchors inline ahead of scope entries and survive 48KB cap', () => {
   const pack = packWith(
     {
-      anchors: ['src/anchor.ts#targetFn'],
+      anchors: ['src/anchor.ts#targetFn', 'src/anchor.ts:2-2'],
       scope: { write: ['src/huge.ts'], read_hint: ['src/anchor.ts'] },
     },
     {
@@ -149,7 +149,8 @@ test('anchors inline ahead of scope entries and survive 48KB cap', () => {
   expect(pack.indexOf('## 源码 src/anchor.ts#targetFn')).toBeLessThan(
     pack.indexOf('## 源码 src/huge.ts')
   );
-  expect(pack).toContain('return 42;');
+  expect(pack.match(/return 42;/g)).toHaveLength(2);
+  expect(pack).toContain('## 源码 src/anchor.ts\n已由锚点切片内联');
   expect(pack).toContain('## 源码 src/huge.ts\n共 1 行；不内联（48KB 上限）');
 });
 

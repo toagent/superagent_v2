@@ -32,7 +32,7 @@ function createFixtureRepo(root: string): void {
     'wetamp/scripts/engine-acceptance.sh': '#!/usr/bin/env bash\necho ok\n',
     'wetamp/templates/.archon/scripts/tool.ts': '#!/usr/bin/env bun\nexport const TOOL = 2;\n',
     'wetamp/src/leaf.ts': 'import { BAR } from "@archon/foo/bar";\nexport const leaf = BAR;\n',
-    'wetamp/src/mid.ts': '#!/usr/bin/env bun\nimport { leaf } from "./leaf.js";\nexport const refs = [leaf, "templates/.archon/scripts/tool.ts", "hooks/guard.cjs", "schemas/plan.schema.json", "secrets/gitleaks.toml", "tiers.json", ".superagent/rules.json"];\n',
+    'wetamp/src/mid.ts': '#!/usr/bin/env bun\nimport { leaf } from "./leaf.js";\nexport const refs = [leaf, "templates/.archon/scripts/tool.ts", require("hooks/guard.cjs"), "schemas/plan.schema.json", "secrets/gitleaks.toml", "tiers.json", ".superagent/rules.json"];\n',
     'wetamp/tests/a.test.ts': 'import { refs } from "../src/mid";\nconsole.log(refs);\n',
     'wetamp/tests/b.test.ts': 'export const b = "scripts/engine-acceptance.sh";\n',
     'wetamp/tests/c.test.ts': 'export const c = 3;\n',
@@ -242,4 +242,25 @@ test('R1: lookupCommandCas 部分命中裁剪构造 uncachedCmd 并保留前缀�
 
   expect(tg.recordCommandCas(g, 'bun test wetamp/tests/a.test.ts', 50, { casDir, env })).toBe(true);
   expect(tg.lookupCommandCas(g, 'bun test --timeout=60000 wetamp/tests/a.test.ts wetamp/tests/b.test.ts', { casDir, env })).toMatchObject({ hit: false, cachedCount: 1, totalCount: 2, uncachedTestRelPaths: ['wetamp/tests/b.test.ts'], uncachedCmd: 'bun test --timeout=60000 wetamp/tests/b.test.ts' });
+});
+
+test('hook literals distinguish configuration from module loads', () => {
+  const root = makeTempDir('hook-edge-');
+  createFixtureRepo(root);
+  for (const [name, expr] of Object.entries({
+    config: '"hooks/guard.cjs"',
+    loader: 'createRequire(import.meta.url)("hooks/guard.cjs")',
+  })) {
+    writeFileSync(join(root, 'wetamp/src', name + '.ts'), expr);
+    writeFileSync(join(root, 'wetamp/tests', name + '.test.ts'), `import "../src/${name}";`);
+  }
+  const graph = tg.buildTestDependencyGraph(root);
+  const affected = graph.affectedTests(['wetamp/hooks/guard.cjs']);
+  expect(affected).not.toContain('wetamp/tests/config.test.ts');
+  expect(affected).toContain('wetamp/tests/loader.test.ts');
+  const cmd =
+    'cd wetamp && bun test --timeout 100 tests/a.test.ts tests/b.test.ts tests/config.test.ts';
+  const options = { casDir: null };
+  expect(tg.planUncachedCommandBatches(graph, cmd, options)).toHaveLength(3);
+  expect(tg.planUncachedCommandBatches(graph, cmd + ' --bail', options)).toBeNull();
 });

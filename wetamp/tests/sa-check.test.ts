@@ -6151,6 +6151,15 @@ test('L2 Global Test CAS: partial hit skips cached test files, records only unca
   const failRes = runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag: 'v-fail', base: start, risk: 'G1', policy: pol }, SCRIPT, casEnv('fail'));
   expect(failRes.out).toMatchObject({ ok: false, failures: [{ command: cmd }] });
   expect(readFileSync(counter, 'utf8').trim().split('\n').filter(x => x === 'a')).toHaveLength(1);
+  commit('tests/c.test.ts', "import { test } from 'bun:test'; test('c', () => {});", 'tc');
+  commit('tests/d.test.ts', "import { test } from 'bun:test'; test('d', () => {});", 'td');
+  const multi = cmd + ' tests/c.test.ts tests/d.test.ts';
+  writeFileSync(p, JSON.stringify({ packages: [{ id: 'a', scope: { write: ['src/', 'tests/'] }, accept: [{ cmd: multi, timeout_s: 15, cache: true }] }] }));
+  const run = (tag: string) => runScript(repo, { kind: 'accept', plan: p, pkgs: 'a', tag, base: start, risk: 'G1', policy: pol }, SCRIPT, casEnv(tag));
+  expect(run('lpt').out).toMatchObject({ ok: false });
+  expect(readFileSync(join(root, 'lpt/lpt.log'), 'utf8')).toContain('running 3 uncached tests across 3 batches');
+  expect(run('again').out).toMatchObject({ ok: false });
+  expect(readFileSync(join(root, 'again/again.log'), 'utf8')).toContain('skipped 3/4 cached tests');
 });
 
 // prettier-ignore

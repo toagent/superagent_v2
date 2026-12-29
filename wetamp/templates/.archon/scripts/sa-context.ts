@@ -522,6 +522,7 @@ export function contextPack(
   if (warm) sections.push(warm);
   const entries = new Set<string>([...anchorEntries, ...scopeEntries]);
   const briefSymbols = extractBriefSymbols(briefTexts);
+  const anchoredRealPaths = new Set<string>();
   let used = 0;
   for (const entry of entries) {
     const range = /:(\d+)-(\d+)$/.exec(entry);
@@ -576,6 +577,10 @@ export function contextPack(
     }
     const lines = text ? text.split('\n') : [];
     if (text.endsWith('\n')) lines.pop();
+    if (!range && !symbol && anchoredRealPaths.has(real)) {
+      sections.push(`${title}\n已由锚点切片内联（共 ${String(lines.length)} 行），省略重复内联`);
+      continue;
+    }
     const symbolHit = symbol ? findSymbolLine(lines, symbol) : -1;
     const focused =
       !range && !symbol && lines.length > 400 ? focusBriefWindows(lines, briefSymbols) : undefined;
@@ -597,6 +602,7 @@ export function contextPack(
       sections.push(`${title}\n共 ${String(lines.length)} 行；不内联（48KB 上限）`);
       continue;
     }
+    if (range || symbolHit >= 0) anchoredRealPaths.add(real);
     used += bytes;
     if (focused) {
       const span = focused.ranges.map(([s, e]) => `${String(s)}-${String(e)}`).join(', ');
