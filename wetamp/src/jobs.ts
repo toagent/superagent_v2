@@ -546,7 +546,7 @@ async function exec(
             const recorded = recordClaudeOutcome({ provider: 'claude', source: 'job', model: job.model ?? undefined,
               run: job.id, ok: value.ok === true, class: failure?.class as string | undefined,
               retries: failure?.retries as number | undefined, resetAt: failure?.resetAt as string | undefined });
-            if (!recorded.persisted) console.error(`job: Claude outcome was not persisted: ${String(recorded.error)}`);
+            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${String(recorded.error)}`);
           } catch (error) {
             console.error(`job: Claude outcome unavailable: ${(error as Error).message}`);
           }
