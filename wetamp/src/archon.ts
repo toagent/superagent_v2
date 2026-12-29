@@ -355,15 +355,20 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
   const end = toSqlUtcTimestamp(until, '--until');
   try {
     return db.transaction(() => {
-      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null }, [string, string]>(
-        `SELECT * FROM ${prefix}remote_agent_workflow_runs WHERE ${startedSql('started_at')} < ? AND (${startedSql('started_at')} >= ? ${opts?.history ? "OR status='paused'" : ''})`
-      ).all(end, start);
+      const runs = db.query<Omit<RunView, 'metadata'> & Pick<import('@archon/workflows/schemas/workflow-run').WorkflowRun, 'workflow_name'> & { metadata: string | null; in_window: number }, [string, string]>(
+        `SELECT *, (${startedSql('started_at')} >= ?1) AS in_window FROM ${prefix}remote_agent_workflow_runs WHERE ${startedSql('started_at')} < ?2 AND (${startedSql('started_at')} >= ?1 ${opts?.history ? "OR status='paused'" : ''})`
+      ).all(start, end);
       type Event = import('@archon/workflows/schemas/workflow-event').WorkflowEventRow;
-      const by = new Map<string, Event[]>();
-      if (!runs.length) return new Map<string, RunView & { workflow_name: string; events: Event[] }>();
+      const result = new Map<string, RunView & { workflow_name: string; events: Event[] }>();
+      const windowIds: string[] = [];
+      for (const { in_window, ...row } of runs) {
+        if (in_window) windowIds.push(row.id);
+        result.set(row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: [] });
+      }
+      if (!windowIds.length) return result;
       const tables = eventTables(db, prefix);
-      for (let i = 0; i < runs.length; i += 400) {
-        const ids = runs.slice(i, i + 400).map(run => run.id);
+      for (let i = 0; i < windowIds.length; i += 400) {
+        const ids = windowIds.slice(i, i + 400);
         const queries = tables.map((table, rank) => `SELECT *, rowid AS source_order, ${String(rank)} AS source_rank FROM ${prefix}${table}
           WHERE workflow_run_id IN (${ids.map((_, n) => '?' + String(n + 1)).join(',')})
           AND event_type != 'workflow_parse_warnings'${opts?.includeProviderEvents === false ? " AND event_type != 'provider_event'" : ''}`);
@@ -375,14 +380,14 @@ export function reportRuns(since: string, until: string, opts?: { includeProvide
           const key = row.id || [row.workflow_run_id, row.event_order, row.created_at].join(':');
           if (seen.has(key)) continue;
           seen.add(key);
-          const events = by.get(row.workflow_run_id) ?? [];
-          if (!by.has(row.workflow_run_id)) by.set(row.workflow_run_id, events);
+          const events = result.get(row.workflow_run_id)?.events;
+          if (!events) continue;
           const event = { ...row, data: JSON.parse(row.data) as Event['data'] };
           Reflect.deleteProperty(event, 'source_rank');
           events.push(event);
         }
       }
-      return new Map(runs.map(row => [row.id, { ...row, metadata: JSON.parse(row.metadata ?? '{}') as RunView['metadata'], events: by.get(row.id) ?? [] }]));
+      return result;
     })();
   } finally { if(!opts?.state) db.close(); }
 }
