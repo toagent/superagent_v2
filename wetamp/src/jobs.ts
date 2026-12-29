@@ -47,7 +47,7 @@ import { envPrecheck, provisionEnvironment } from '../templates/.archon/scripts/
 import { memoryReading, type MemoryReading } from './memory-pressure';
 import type { TokenUsage } from '@archon/provider-contract/result';
 export { memoryReading, type MemoryReading } from './memory-pressure';
-export { TIERS, isTier, type Tier } from './roles';
+export { isTier, type Tier } from './roles';
 
 export type Kind = Launcher['client'] | 'other';
 /** tiers.json 的档位键（元帅/将军/军师）；中文只在展示层。 */
@@ -463,7 +463,7 @@ async function exec(
               retries: chunk.failure?.retries, model: job.model ?? undefined, run: job.id,
               evidence: chunk.failure?.evidence,
             });
-            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error}`);
+            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error ?? ''}`);
             const model = chunk.resolvedModel?.id, session = chunk.sessionId;
             if (!code && cardHash && model?.trim() && session?.trim() &&
               nativeInit.length === 1 && nativeInit[0].conversation_id === session &&
@@ -546,7 +546,7 @@ async function exec(
             const recorded = recordClaudeOutcome({ provider: 'claude', source: 'job', model: job.model ?? undefined,
               run: job.id, ok: value.ok === true, class: failure?.class as string | undefined,
               retries: failure?.retries as number | undefined, resetAt: failure?.resetAt as string | undefined });
-            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${String(recorded.error)}`);
+            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${recorded.error}`);
           } catch (error) {
             console.error(`job: Claude outcome unavailable: ${(error as Error).message}`);
           }

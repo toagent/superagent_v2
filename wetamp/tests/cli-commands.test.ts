@@ -13,7 +13,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
@@ -38,6 +37,7 @@ import {
   type Ledger,
   type Policy,
 } from '../src/cli';
+import { mergeCli } from '../src/cli-subcommands';
 import { renderAliases, loadTiers, resolveRoute, WETAMP } from '../src/config';
 
 import { engineHash } from '../src/generate';
@@ -219,7 +219,7 @@ describe('run (archon stub)', () => {
     expect(existsSync(path)).toBe(false);
     const out = spyOn(console, 'log').mockImplementation(() => undefined);
     try {
-      expect(await cliMod.mergeCli(['merge', linked, '--dry-run', '--json'])).toBe(3);
+      expect(await mergeCli(['merge', linked, '--dry-run', '--json'])).toBe(3);
       expect(JSON.parse(String(out.mock.calls.at(-1)?.[0]))).toMatchObject({
         reason: 'run_not_terminal', run_id: 'migration',
       });
@@ -491,22 +491,17 @@ describe('run (archon stub)', () => {
     });
     return s.calls().filter(c => c.startsWith('workflow run'));
   };
-  test.each([undefined, { fake: true }, { expires_at: '2020-01-01' }])(
-    'delivery defaults: launch succeeds with selftest receipt %j',
-    receipt => {
-      const s = stub([]),
-        repo = featureRepo(s.root);
-      fixtureSpies.push(spyOn(generatorModule, 'generate').mockImplementation(fastGenerate));
-      process.env.SUPERAGENT_WRITE_ROOTS = s.root;
-      const plan = fixturePlan(s.root, repo, p => {
-        delete p.deadline;
-        delete p.budget;
-      });
-      if (receipt) writeFileSync(join(s.root, 'home', 'selftest.json'), JSON.stringify(receipt));
-      else rmSync(join(s.root, 'home', 'selftest.json'), { force: true });
-      expect(captured(() => main(['run', plan])).code).toBe(0);
-    }
-  );
+  test('delivery defaults: launch succeeds without deadline or budget', () => {
+    const s = stub([]),
+      repo = featureRepo(s.root);
+    fixtureSpies.push(spyOn(generatorModule, 'generate').mockImplementation(fastGenerate));
+    process.env.SUPERAGENT_WRITE_ROOTS = s.root;
+    const plan = fixturePlan(s.root, repo, p => {
+      delete p.deadline;
+      delete p.budget;
+    });
+    expect(captured(() => main(['run', plan])).code).toBe(0);
+  });
   /** workflow run 的 --config 文件里钉住的别名。 */
   const pinned = (call: string): Record<string, unknown> => {
     const m = /--config (\S+)/.exec(call);

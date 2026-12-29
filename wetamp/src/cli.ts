@@ -97,7 +97,6 @@ import {
 import { heartbeat, shouldWriteHeartbeat, tickHealth } from './heartbeat';
 import { coordinationCommand } from './coord/commands';
 import { scopeOverlaps } from './scope-overlap';
-export { scopeOverlaps } from './scope-overlap';
 import { answerHeldOwnerAsk, reclaimOnce, reclaimTick } from './reclaim';
 import { responsibilityList, waitingAsks } from './resume-card';
 import {
@@ -271,12 +270,10 @@ import {
   planContinuation,
 } from './cli-classify';
 export {
-  print,
   EXIT,
   EXIT_USAGE,
   planOf,
   asksOf,
-  type Classified,
   classify,
   type Gate,
   gatesOf,
@@ -284,21 +281,15 @@ export {
   decisionOf,
   decisionVerdict,
   decisionsOf,
-  currentDecisions,
   needsOf,
   ledgerIds,
-  lastActivity,
   reasonHold,
   holdOf,
   classifyRun,
-  recoveryReviewCheckpoint,
-  recoveryOutputHashes,
   continuation,
-  CLASSIFIED_HOLD_REASONS,
 } from './cli-classify';
 import { type Retro, retroHints, retroCommand, reportSince, report } from './cli-report';
 export {
-  type Retro,
   validateRetro,
   applyRetro,
   retroHints,
@@ -345,12 +336,9 @@ export {
   notifyCli,
   ntfyCli,
   heartbeatEngineExitCode,
-  exitCli,
-  mergeCli,
   CLI_COMMAND_USAGE,
   USAGE,
   allUsage,
-  runSuperviseTickCli,
   broadcastCommand,
 } from './cli-subcommands';
 
@@ -2072,7 +2060,7 @@ const resyncMilestone = (node: string): string | undefined => {
     /^gate-(.+)-rresync\d+$/.exec(local)?.[1] ??
     /^(?:fix|diff|review|gate|handoff)-resync-(.+?)(?:-r\d+)?$/.exec(local)?.[1] ??
     /^(?:attempt-review|review-context)-resync-(.+)-r\d+$/.exec(local)?.[1] ??
-    /^resync-(?:base|review)-(.+)$/.exec(local)?.[1] ??
+    /^resync-review-(.+)$/.exec(local)?.[1] ??
     /^(?:resolve-context-|resolve-)?resync-(.+?)(?:-decision|-ready)?$/.exec(local)?.[1]
   );
 };
@@ -2557,7 +2545,6 @@ function brief(
 
 // supervise-tick：无人值守巡检（cron/launchd 周期调用 `superagent supervise-tick`）：唤醒到期的事件门、恢复 owner-lost，
 // 其余非终态按 HOLD_POLICY 处置；需要拍板的通过 ntfy 投递，按回答执行。
-export const ANSWERS = ['pending', 'yes', 'no', 'expired', 'superseded'];
 type Action = Record<string, unknown> & { run_id: string; action: string; ok: boolean };
 type DecisionEffect =
   | { action: 'approve' | 'reject' | 'resume' | 'adopt' | 'restart' | 'wait'; engine_run: string }

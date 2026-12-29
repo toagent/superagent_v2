@@ -37,14 +37,7 @@ import { artifactsOf, evidenceJson, ledgerPath, loadLedger, readJson } from './l
 import type { NodeLeaseRecord } from './node-lease';
 import { nodeProgress } from './node-progress';
 import type { Plan } from './plan';
-import {
-  CLASSIFIED_HOLD_REASONS,
-  HOLD_POLICY,
-  holdAction,
-  reasonOf,
-  type ClassifiedHold,
-  type Hold,
-} from './reasons';
+import { HOLD_POLICY, holdAction, reasonOf, type ClassifiedHold, type Hold } from './reasons';
 import { ownershipUnknown, recoveryAdmissionAction, recoveryAdmissionUnknown } from './recovery';
 import { redact } from './redact';
 
@@ -83,7 +76,7 @@ export const pastDeadline = (l: Ledger, allowNoDeadline = false): boolean => {
     : typeof deadline === 'string' && Date.now() > Date.parse(deadline);
 };
 
-export const asksPath = (): string => join(home().sa, 'asks.json');
+const asksPath = (): string => join(home().sa, 'asks.json');
 
 /** 读不出就抛错：把截断或损坏的 asks.json 当空表，会让每个挂起再投一遍提醒。 */
 export const loadAsks = (): Asks => {
@@ -114,7 +107,7 @@ export const withFileLock = <T>(path: string, label: string, operation: () => T)
   throw new Error(`${label}: lock busy`);
 };
 
-export const withAsksLock = <T>(operation: () => T): T =>
+const withAsksLock = <T>(operation: () => T): T =>
   withFileLock(join(home().sa, 'asks.lock'), 'asks', operation);
 
 export const writeAsks = (asks: Asks): void => {
@@ -135,7 +128,7 @@ export const saveAsk = (asks: Asks, key: string): void => {
 export const asksOf = (run: string): Asks =>
   Object.fromEntries(Object.entries(loadAsks()).filter(([k]) => k.startsWith(`${run}:`)));
 
-export function decisionSummary(run: string): Asks | { error: string } {
+function decisionSummary(run: string): Asks | { error: string } {
   try {
     return asksOf(run);
   } catch (e) {
@@ -150,7 +143,6 @@ export interface Classified {
   event?: string;
 }
 
-export { CLASSIFIED_HOLD_REASONS };
 export const heldState = <T extends ClassifiedHold>(hold: T): `held:${T}` => `held:${hold}`;
 
 /** archon run 状态 → superagent 状态。environment 失败是“待决策”而非终局失败：decide retry 可 resume。 */
@@ -397,10 +389,10 @@ export function lastActivity(l: Pick<Ledger, 'archon_run_id' | 'adoptions' | 're
   return { latest, complete: missing.length === 0, missing };
 }
 
-export const reasonToken = (v: unknown): string | undefined =>
+const reasonToken = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_:+-]{0,79}$/.test(v) ? v : undefined;
 
-export function targetCheckoutAction(l: Ledger, delivery: DeliveryTarget): string {
+function targetCheckoutAction(l: Ledger, delivery: DeliveryTarget): string {
   const listed = Bun.spawnSync(
     ['git', '-C', delivery.checkout, 'worktree', 'list', '--porcelain', '-z'],
     { stdout: 'pipe', stderr: 'pipe', timeout: QUERY_TIMEOUT_MS }
@@ -414,7 +406,7 @@ export function targetCheckoutAction(l: Ledger, delivery: DeliveryTarget): strin
   return `${prefix}把 ${delivery.checkout} 切回 ${delivery.branch} 后执行 superagent land --apply ${l.run_id}`;
 }
 
-export const coderBudgetExceeded = (run: RunView, c: Classified): boolean => {
+const coderBudgetExceeded = (run: RunView, c: Classified): boolean => {
   const lifecycle = run.nodes?.find(n => n.nodeId === c.node)?.execution?.lifecycle;
   return (
     /^(code|fix|repair)-/.test(authoredNodeId(c.node ?? '')) &&
@@ -633,11 +625,7 @@ export function summary(
  * failed 的原因：有失败节点取节点 error；没有（启动失败、executor 在节点外出错、进程被信号终止）则取引擎写的
  * run 级 error（终局记录优先）与停止原因类别，并给出能看到全文的证据路径。错误文本先脱敏再截断。
  */
-export function failure(
-  l: Ledger,
-  run: RunView,
-  node: string | undefined
-): Record<string, unknown> {
+function failure(l: Ledger, run: RunView, node: string | undefined): Record<string, unknown> {
   const cut = (s: string): string => errorExcerpt(redact(s), 200);
   if (node) return { error: cut(run.nodes?.find(n => n.nodeId === node)?.error ?? '') };
   const why = run.metadata?.stop_reason;

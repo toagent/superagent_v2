@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import * as fs from 'node:fs';
 import * as archonMod from '../src/archon';
 import * as cliMod from '../src/cli';
+import { lastActivity } from '../src/cli-classify';
 
 import * as boardData from '../src/board/data';
 
@@ -1504,7 +1505,7 @@ test('last_activity aggregates adopted runs and exposes missing history honestly
   });
   const old = row('old', 'tool_called', '2026-10-16 01:00:00');
   const query = (args: string[]) => ({ events: args[2] === 'old' ? [old] : [] });
-  expect(cliMod.lastActivity(ledger, query)).toEqual({
+  expect(lastActivity(ledger, query)).toEqual({
     latest: { run_id: 'old', node: 'code', at: old.created_at, type: 'tool_called' },
     complete: true,
     missing: [],
@@ -1518,14 +1519,14 @@ test('last_activity aggregates adopted runs and exposes missing history honestly
       event: { type: 'agent_message_chunk', text: 'PRIVATE' },
     },
   };
-  const activity = cliMod.lastActivity(ledger, args => ({
+  const activity = lastActivity(ledger, args => ({
     events: args[2] === 'new' ? [current] : [old],
   }));
   expect(activity.latest?.run_id).toBe('new');
   expect(activity.latest?.type).toBe('agent_message_chunk');
   expect(JSON.stringify(activity)).not.toContain('PRIVATE');
   expect(
-    cliMod.lastActivity(ledger, () => {
+    lastActivity(ledger, () => {
       throw new Error('offline');
     })
   ).toEqual({ latest: null, complete: false, missing: ['old', 'new'] });

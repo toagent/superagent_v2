@@ -32,7 +32,7 @@ test('真实 export 对管道和普通文件完整写出大 JSON', async () => {
 // prettier-ignore
 test('exitCli 排空 stdout 和 stderr 并保留退出码', () => {
   const root = tmp(), script = join(root, 'exit.ts'), payload = 4 * 1024 * 1024;
-  writeFileSync(script, `import { exitCli } from ${JSON.stringify(cli)}; const value = 'x'.repeat(${payload}); process.stdout.write(value); process.stderr.write(value); await exitCli(7);`);
+  writeFileSync(script, `import { exitCli } from ${JSON.stringify(join(wetamp, 'src/cli-subcommands.ts'))}; const value = 'x'.repeat(${payload}); process.stdout.write(value); process.stderr.write(value); await exitCli(7);`);
   const result = Bun.spawnSync([process.execPath, script], { stdout: 'pipe', stderr: 'pipe' });
   expect([result.exitCode, result.stdout.byteLength, result.stderr.byteLength]).toEqual([7, payload, payload]);
 });
