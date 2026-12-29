@@ -67,7 +67,6 @@ wetamp/scripts/check-upstream-clean.sh
 - `superagent health --cwd <repo>` 检查 Archon、别名、安装角色、能力映射与 upstream 差异。
 - `reason:"upstream_dirty"` 表示当前差异未被 `wetamp/FORK` 精确登记；加 `--verbose` 查看路径。
 - `capability_drift` 表示 `capabilities.json` 引用的外部能力缺失。
-- `preflight: no valid selftest receipt` 时运行不带 `--fake` 的 `scripts/selftest.sh`。
 - repo 必须位于 `SUPERAGENT_WRITE_ROOTS` 指定的根目录内。
 - 节点证据目录由 `superagent brief <run>` 返回；完整状态用 `superagent status <run>`。
 

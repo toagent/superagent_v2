@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Superagent task export v1 (proposed)",
-  "description": "候选接口；字段语义及 Schema 外约束见 REQUIREMENTS.md。",
+  "title": "Superagent task export v1",
+  "description": "现行 superagent export v1 输出契约。",
   "type": "object",
   "required": [
     "schema_version",

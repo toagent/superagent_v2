@@ -14,12 +14,15 @@
    自动补环境后仍缺外部资源的 held:environment，等价于带 needs 的 blocked。
    普通任务不得因排队、准入、配额、预算或未声明的人工 hold 等待。
 2. 一次做对：coder 在交付前跑通验收命令；verify 只做独立确认。
-   仅实际 diff 命中评审白名单（risk_paths 等运行期高危变更）或包声明非空 review_reason 时执行评审；
-   声明 G2、strict 或 review:true 均不单独触发评审。
+   仅实际 diff 命中评审白名单（risk_paths 等运行期高危变更）、包含 git mode 160000（子模块）或
+   120000（符号链接）变更，或包声明非空 review_reason 时执行评审。合格独立评审结果为 PASS，评审
+   模型必须不同于全部实际作者。评审池耗尽时对抗自审结果为 DEGRADED_PASS，带评审债集成，不算
+   合格独立评审。声明 G2、strict 或 review:true 均不单独触发评审。
 3. 引擎零误伤：内部辅助步骤故障不得被判成工作包 acceptance_failed。
    诊断缺失如实记录为引擎或诊断问题，不冒充产品验收失败。
 4. 故障即改派：可分类的厂商故障换厂商继续，AI 节点使用 transient retry。
-5. 测量驱动：每次 run 的 report 用 efficiency budget 与 slow_nodes 暴露回退。
+5. 测量驱动：每次 run 的 report 用 efficiency budget 与 slow_nodes 暴露回退，并积累
+   efficiency_telemetry 的四维面板：按角色首次编辑、未识别动作排行、按仓库/验收工具链和按版本/规模。
 
 ## 修改规则
 
