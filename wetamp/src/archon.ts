@@ -471,9 +471,6 @@ export function pidAlive(pid: number): boolean {
 export function ownerLost(run: RunView): boolean {
   return run.status === 'running' && executionOwnership(run).state === 'offline';
 }
-export function reusedOwnerPid(run: RunView): boolean {
-  return executionOwnership(run).reused === true;
-}
 
 /** Reuse Archon's exact-run owner endpoint before changing lifecycle state. */
 function liveOwnerAnswering(id: string): boolean | undefined {

@@ -16,9 +16,9 @@ import {
 } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { lastJson, recover, reusedOwnerPid, type RunView } from '../src/archon';
+import { lastJson, recover, type RunView } from '../src/archon';
 import { classify, EXIT, main, loadLedger, type Ledger } from '../src/cli';
-import { recoverySnapshot, unknownEffects } from '../src/recovery';
+import { executionOwnership, recoverySnapshot, unknownEffects } from '../src/recovery';
 import { loadTiers, snapshotPolicy, WETAMP } from '../src/config';
 import { gitRepo, fixtureEnv, sh, tmp } from './helpers';
 import {
@@ -517,7 +517,7 @@ describe('recovery ownership and effects', () => {
       started_at: '2000-01-01T00:00:00Z',
       metadata: { execution_owner: { host: hostname(), pid: process.pid } },
     };
-    expect(reusedOwnerPid(reused)).toBe(true);
+    expect(executionOwnership(reused).reused).toBe(true);
     expect(classify(reused).state).toBe('held:owner_unknown');
   });
 

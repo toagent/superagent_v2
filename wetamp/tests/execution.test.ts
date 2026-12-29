@@ -5,12 +5,13 @@ import {
   codingEffortFor,
   describeExecution,
   executionContract,
+  executionForNode,
   executionLaunch,
   executionNode,
   executionRoute,
   executionTable,
   nodePackages,
-  readExecution,
+  readExecutionTable,
   resolvePackageScaling,
 } from '../src/execution';
 import { effortFor, loadTiers } from '../src/config';
@@ -64,18 +65,26 @@ test('new runs read persisted identities; only missing tables use the historical
   const path = join(tmp(), 'execution.json');
   const table = executionTable(plan, tiers);
   const [node, descriptor] = Object.entries(table)[0];
-  expect(readExecution(path, plan, tiers, node)).toEqual(descriptor);
+  expect(executionForNode(readExecutionTable(path, plan, tiers), node, tiers)).toEqual(descriptor);
   table['resolve-resync-m1'] = { ...table['resolve-sync-m1'], scope: ['old-scope'] };
   // Deliberately change the input plan: a new run must not reconstruct it at dispatch.
   writeFileSync(path, JSON.stringify(table));
-  expect(readExecution(path, { ...plan, packages: [] }, tiers, node)).toEqual(descriptor);
-  expect(readExecution(path, plan, tiers, 'resolve-resync-m1').scope).toEqual(['old-scope']);
-  expect(() => readExecution(path, plan, tiers, 'unknown')).toThrow('unknown node');
+  expect(
+    executionForNode(readExecutionTable(path, { ...plan, packages: [] }, tiers), node, tiers)
+  ).toEqual(descriptor);
+  expect(
+    executionForNode(readExecutionTable(path, plan, tiers), 'resolve-resync-m1', tiers).scope
+  ).toEqual(['old-scope']);
+  expect(() => executionForNode(readExecutionTable(path, plan, tiers), 'unknown', tiers)).toThrow(
+    'unknown node'
+  );
   writeFileSync(path, '{');
-  expect(() => readExecution(path, plan, tiers, node)).toThrow();
+  expect(() => executionForNode(readExecutionTable(path, plan, tiers), node, tiers)).toThrow();
   const missing = join(tmp(), 'execution.json');
   writeFileSync(join(missing, '..', 'engine.json'), JSON.stringify({ execution_contract: 1 }));
-  expect(() => readExecution(missing, plan, tiers, node)).toThrow('execution table missing');
+  expect(() => executionForNode(readExecutionTable(missing, plan, tiers), node, tiers)).toThrow(
+    'execution table missing'
+  );
 });
 
 test('explicit unlimited tokens ignores reserves and spend while preserving launch admission', async () => {

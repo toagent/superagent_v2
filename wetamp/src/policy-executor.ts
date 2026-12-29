@@ -11,14 +11,7 @@ import {
   type SendQueryOptions,
   mergeTokenUsage,
 } from '@archon/provider-contract';
-import {
-  getRegistration,
-  InvalidProviderRunConfigError,
-  isRegisteredProvider,
-  registerProvider,
-} from '@archon/providers';
-import { registerBuiltinProviders } from '@archon/providers/in-process';
-import { isGeminiModel, routeState, vendorOf, type Alias, type Route, type Tiers } from './config';
+import { routeState, vendorOf, type Alias, type Route, type Tiers } from './config';
 import {
   claudeOutcomeTrips,
   isAgyAvailable,
@@ -50,11 +43,11 @@ import {
   SUPERAGENT_DISPATCH_PROVIDERS,
   superagentAttemptIndexPath,
 } from './spi/policy-attempts';
-import { geminiCapabilities, reviewWithGemini, type GeminiReview } from './gemini-review';
+import { reviewWithGemini, type GeminiReview } from './gemini-review';
 import { settledRoleResult } from './gemini-role';
 import { compileOutputSchema, validateStructuredOutput } from '@archon/workflows/structured-output';
 import { reviewerOutputFormat } from './contract';
-import { agyCapabilities, agyLaunch, createAgyProvider } from './agy-provider';
+import { agyCapabilities, agyLaunch } from './agy-provider';
 
 const { loadPolicy } = createRequire(import.meta.url)('../bin/policy-snapshot.cjs') as {
   loadPolicy: (path: string) => ReturnType<typeof import('./config').snapshotPolicy>;
@@ -63,7 +56,6 @@ import {
   executePolicy as dispatchPolicy,
   type DispatchExecution,
 } from '@archon/workflows/policy-dispatch';
-export { MODEL_FAILURE_COOLDOWN_MS } from '@archon/workflows/policy-dispatch';
 type Events = Parameters<typeof budgetUsage>[0];
 interface Execution extends Omit<DispatchExecution<Alias>, 'usage'> {
   floor: number;
@@ -608,10 +600,8 @@ function validatedReview(send: IAgentProvider['sendQuery']): IAgentProvider['sen
 export function wrapPolicyProvider(
   native: IAgentProvider,
   provider: Alias['provider'] | 'gemini',
-  sendQueryFor: NonNullable<Execution['sendQueryFor']> = candidate => {
-    const native = nativeFactories[candidate.provider]?.();
-    if (!native) throw new Error('policy: native failover factory missing');
-    return native.sendQuery.bind(native);
+  sendQueryFor: NonNullable<Execution['sendQueryFor']> = () => {
+    throw new Error('policy: native failover factory missing');
   }
 ): IAgentProvider {
   const send = native.sendQuery.bind(native);
@@ -664,54 +654,3 @@ const failedReview = (tokens?: ResultChunk['tokens']): ResultChunk => ({
   tokens,
   failure: { class: 'unknown', evidence: 'all eligible review attempts failed' },
 });
-const nativeFactories: Partial<Record<Alias['provider'], () => IAgentProvider>> = {};
-const antigravityCredentials = {
-  kind: 'static',
-  specs: [{ vendor: 'antigravity', displayName: 'Antigravity gateway', kinds: ['ambient'] }],
-  vendorFor: () => 'antigravity',
-} satisfies Parameters<typeof registerProvider>[0]['credentials'];
-
-function parseNeonConfig(raw: Record<string, unknown>, role: string) {
-  const keys = Reflect.ownKeys(raw);
-  if (keys.length === 0) return {};
-  if (keys.length !== 1 || keys[0] !== 'model')
-    throw new Error(`${role} uses the native gateway environment`);
-  const { model } = raw;
-  if (!isGeminiModel(model))
-    throw new InvalidProviderRunConfigError('model', 'expected a Gemini model name');
-  return { model };
-}
-
-export function installPolicyExecutor(): void {
-  registerBuiltinProviders();
-  if (!isRegisteredProvider('agy'))
-    registerProvider({
-      id: 'agy',
-      displayName: 'Antigravity CLI',
-      builtIn: true,
-      capabilities: agyCapabilities,
-      credentials: antigravityCredentials,
-      parseConfig: raw => parseNeonConfig(raw, 'agy'),
-      factory: () => createAgyProvider(),
-    });
-  // prettier-ignore
-  if (!isRegisteredProvider('gemini'))
-    registerProvider({
-      id: 'gemini', displayName: 'Gemini Neon', builtIn: true,
-      capabilities: geminiCapabilities,
-      credentials: antigravityCredentials,
-      parseConfig: raw => parseNeonConfig(raw, 'Gemini review'),
-      factory: () => wrapPolicyProvider({
-        getType: () => 'gemini',
-        getCapabilities: () => geminiCapabilities,
-        checkCredential: () => Promise.resolve({ state: 'not_checked', source: 'native' }),
-        sendQuery() { throw new Error('Gemini is available only to opted-in review nodes'); },
-      }, 'gemini'),
-    });
-  for (const provider of ['agy', 'codex', 'claude'] as const) {
-    const registration = getRegistration(provider),
-      factory = nativeFactories[provider] ?? registration.factory;
-    nativeFactories[provider] = factory;
-    registration.factory = () => wrapPolicyProvider(factory(), provider);
-  }
-}
