@@ -224,3 +224,22 @@ test('R2: 追踪字面量引用的非代码数据夹具并在单字节修改后�
   writeFileSync(join(repo, 'testdata/case1.yaml'), 'k: v2\n');
   expect(tg.buildTestDependencyGraph(repo).testMerkleRoot('wetamp/tests/fix.test.ts')).not.toBe(m2);
 });
+
+// prettier-ignore
+test('R1: lookupCommandCas 部分命中裁剪构造 uncachedCmd 并保留前缀与参数', () => {
+  const repo = makeTempDir('sa-tg-partial-'), casDir = join(makeTempDir('sa-tg-partial-cas-'), 'store'), env = { NODE_ENV: 'test' };
+  createFixtureRepo(repo);
+  const g = tg.buildTestDependencyGraph(repo);
+  const multi = 'cd wetamp && bun test --timeout 120000 -t "smoke test" --bail tests/a.test.ts tests/b.test.ts tests/c.test.ts';
+  expect(tg.lookupCommandCas(g, multi, { casDir, env })).toMatchObject({ hit: false, cachedCount: 0, totalCount: 3, uncachedTestRelPaths: ['wetamp/tests/a.test.ts', 'wetamp/tests/b.test.ts', 'wetamp/tests/c.test.ts'], uncachedCmd: null });
+  expect(tg.lookupCommandCas(g, 'cd wetamp && bun run type-check', { casDir, env })).toMatchObject({ hit: false, cachedCount: 0, totalCount: 1, uncachedTestRelPaths: [], uncachedCmd: null });
+
+  expect(tg.recordCommandCas(g, 'cd wetamp && bun test -t "smoke test" --bail tests/a.test.ts tests/c.test.ts', 200, { casDir, env })).toBe(true);
+  const partial = tg.lookupCommandCas(g, multi, { casDir, env });
+  expect(partial).toMatchObject({ hit: false, cachedCount: 2, totalCount: 3, uncachedTestRelPaths: ['wetamp/tests/b.test.ts'], uncachedCmd: "cd wetamp && bun test --timeout 120000 -t 'smoke test' --bail tests/b.test.ts" });
+  expect(tg.recordCommandCas(g, partial!.uncachedCmd!, 90, { casDir, env })).toBe(true);
+  expect(tg.lookupCommandCas(g, multi, { casDir, env })).toMatchObject({ hit: true, cachedCount: 3, totalCount: 3, uncachedTestRelPaths: [], uncachedCmd: null });
+
+  expect(tg.recordCommandCas(g, 'bun test wetamp/tests/a.test.ts', 50, { casDir, env })).toBe(true);
+  expect(tg.lookupCommandCas(g, 'bun test --timeout=60000 wetamp/tests/a.test.ts wetamp/tests/b.test.ts', { casDir, env })).toMatchObject({ hit: false, cachedCount: 1, totalCount: 2, uncachedTestRelPaths: ['wetamp/tests/b.test.ts'], uncachedCmd: 'bun test --timeout=60000 wetamp/tests/b.test.ts' });
+});
