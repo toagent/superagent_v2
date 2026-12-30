@@ -7,7 +7,7 @@ const fs = require('node:fs'),
   crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { tiers, policy } = require('../tiers.json');
-const { parse } = require('./shell.cjs');
+const { tokens, parse, unwrap, normalizeOptions } = require('./shell.cjs');
 const { classifyShellCall, toolReadLabel, fileReadTool, agyReadLabel } = require('./command-class.cjs');
 const microEdit = require('./micro-edit.cjs');
 const stopGate = require('./stop-gate.cjs');
@@ -333,9 +333,15 @@ function commanderGate(payload, client, env, text, root) {
 const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const STUCK_CMD_MSG =
   'G-S 检测到连续重复执行相同命令打转无新进展。禁止原样盲试：请立即换最小定位手段、回退死胡同改动，或将非阻断边缘项记入 deviations 直接收口提交。';
+const WORKER_BUDGET_DEFAULTS = { warn: 85, max: 120 };
+const WORKER_EXT_STEP = 25;
+const WORKER_EXT_MAX = 2;
+const WORKER_GRACE_CALLS = 12;
+const PROGRESS_GIT_TIMEOUT_MS = 1500;
+const WRAPUP_GIT_SUBS = new Set(['status', 'diff', 'add', 'commit', 'rev-parse', 'log']);
 function workerTurnBudget(env = process.env) {
   const cfg = policy.worker_turn_budget;
-  if (cfg === undefined) return { warn: 85, max: 120 };
+  if (cfg === undefined) return { ...WORKER_BUDGET_DEFAULTS };
   if (!cfg || typeof cfg !== 'object') return null;
   const size = env.SA_PKG_THOROUGH !== '1' && typeof env.SA_PKG_SIZE === 'string'
     ? env.SA_PKG_SIZE.trim().toUpperCase()
@@ -345,8 +351,10 @@ function workerTurnBudget(env = process.env) {
     cfg.by_size[size] && typeof cfg.by_size[size] === 'object'
       ? cfg.by_size[size]
       : cfg;
-  const warn = tier.warn === undefined ? (cfg.warn === undefined ? 85 : cfg.warn) : tier.warn;
-  const max = tier.max === undefined ? (cfg.max === undefined ? 120 : cfg.max) : tier.max;
+  const pick = key =>
+    tier[key] !== undefined ? tier[key] : cfg[key] !== undefined ? cfg[key] : WORKER_BUDGET_DEFAULTS[key];
+  const warn = pick('warn');
+  const max = pick('max');
   if (
     typeof warn !== 'number' || !Number.isFinite(warn) || warn <= 0 ||
     typeof max !== 'number' || !Number.isFinite(max) || max <= 0
@@ -429,16 +437,97 @@ function detectStuck(recent, edit, isEdit) {
     };
   return null;
 }
+function gitRun(cwd, args, deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) return null;
+  const r = spawnSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: left,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+  return !r.error && r.status === 0 ? r.stdout : null;
+}
+function gitHead(cwd) {
+  const out = gitRun(cwd, ['rev-parse', 'HEAD'], Date.now() + PROGRESS_GIT_TIMEOUT_MS);
+  return out ? out.trim() : '';
+}
+function sampleWorkspaceProgress(cwd, baseHead) {
+  const deadline = Date.now() + PROGRESS_GIT_TIMEOUT_MS;
+  const headOut = gitRun(cwd, ['rev-parse', 'HEAD'], deadline);
+  const head = headOut ? headOut.trim() : '';
+  if (!head) return null;
+  const statusOut = gitRun(cwd, ['status', '--porcelain'], deadline);
+  if (statusOut === null) return null;
+  const diffOut = gitRun(cwd, ['diff', '--stat'], deadline);
+  if (diffOut === null) return null;
+  if (!((baseHead && head !== baseHead) || statusOut.trim() || diffOut.trim())) return null;
+  const fp = crypto.createHash('sha256').update(`${head}\0${statusOut}\0${diffOut}`).digest('hex').slice(0, 16);
+  return { fp };
+}
+function isWrapUpClause(rawWords) {
+  if (!rawWords.length) return false;
+  const words = normalizeOptions(rawWords);
+  const { argv, lines, writes, heads } = unwrap(words);
+  if (!argv.length || lines.length || writes.length) return false;
+  const cmdStart = heads.at(-1);
+  const prefixes = heads.slice(0, -1);
+  const assigns = words.slice(0, heads[0]);
+  if (
+    prefixes.length > 1 ||
+    (prefixes.length === 1 &&
+      (path.posix.basename(words[prefixes[0]]) !== 'rtk' ||
+        !(cmdStart === prefixes[0] + 1 || (words[prefixes[0] + 1] === 'proxy' && cmdStart === prefixes[0] + 2))))
+  )
+    return false;
+  const cmd = path.posix.basename(argv[0]);
+  if (cmd === 'cd') return !prefixes.length && !assigns.length && argv.length === 2;
+  if (cmd === 'git') {
+    if (assigns.length) return false;
+    let i = 1;
+    while (i < argv.length) {
+      if (argv[i] === '-C' && i + 1 < argv.length) i += 2;
+      else if (argv[i].startsWith('-C') && argv[i].length > 2) i += 1;
+      else if (argv[i] === '--no-pager') i += 1;
+      else break;
+    }
+    return WRAPUP_GIT_SUBS.has(argv[i]);
+  }
+  if (cmd === 'bun')
+    return (
+      typeof argv[1] === 'string' &&
+      path.posix.basename(argv[1]) === 'sa-check.ts' &&
+      (assigns.some(a => /^INPUTS_KIND=(?:warmAccept|warm-accept)$/.test(a)) ||
+        argv.slice(2).some(a => a === 'warmAccept' || a === 'warm-accept'))
+    );
+  return false;
+}
 function isWrapUpShell(act) {
-  if (act.kind !== 'shell' || /[\\\r\n]/.test(act.shell.trim())) return false;
-  const command = act.action.replace(/^cmd:/, '');
-  if (/[|`&<>]|\$\(/.test(command)) return false;
-  const clauses = command.split(';').map(part => part.trim()).filter(Boolean);
-  return clauses.length > 0 && clauses.every(part =>
-    /^cd \S+$/.test(part) ||
-    /^git (status|diff|add|commit|rev-parse|log)( |$)/.test(part) ||
-    (/^(?:\w+=\S+ )*(?:\S+\/)?bun /.test(part) && /(?:^|[ /'"])sa-check\.ts['"]?(?: |$)/.test(part) && /warmAccept|warm-accept/.test(part))
-  );
+  if (act.kind !== 'shell' || typeof act.shell !== 'string') return false;
+  let raw = act.shell.trim();
+  while (raw.startsWith(REDACT_PREFIX)) raw = raw.slice(REDACT_PREFIX.length).trim();
+  if (!raw) return false;
+  try {
+    const clauses = [];
+    let cur = [],
+      lastOp = '';
+    for (const tok of tokens(raw)) {
+      if (tok.operator) {
+        if (tok.value !== ';' && tok.value !== '&&') return false;
+        if (!cur.length) return false;
+        clauses.push(cur);
+        cur = [];
+        lastOp = tok.value;
+      } else {
+        if (tok.dynamic) return false;
+        cur.push(tok.value);
+      }
+    }
+    if (cur.length) clauses.push(cur);
+    else if (lastOp === '&&') return false;
+    return clauses.length > 0 && clauses.every(isWrapUpClause);
+  } catch {
+    return false;
+  }
 }
 function workerTurnGate(payload, client, env = process.env) {
   try {
@@ -461,6 +550,10 @@ function workerTurnGate(payload, client, env = process.env) {
         withState(file, state => {
           state.worker_tool_calls = 0;
           state.worker_warned = false;
+          state.worker_extensions = 0;
+          state.worker_progress_fp = null;
+          delete state.worker_base_head;
+          state.worker_grace_warned = false;
           state.recent_actions = [];
           state.consec_edit = null;
           state.stuck_notices = [];
@@ -472,19 +565,41 @@ function workerTurnGate(payload, client, env = process.env) {
     if (['StructuredOutput', 'structured_output'].includes(toolName) || (client === 'agy' && toolName === 'finish')) return null;
     const budget = workerTurnBudget(env);
     if (!budget) return null;
+    const cwd =
+      typeof payload.cwd === 'string' && path.isAbsolute(payload.cwd) ? payload.cwd : process.cwd();
     const act = workerAction(payload, client, env);
     return withState(file, state => {
       const calls = state.worker_tool_calls === undefined ? 0 : state.worker_tool_calls;
       if (!Number.isSafeInteger(calls) || calls < 0) return null;
+      if (state.worker_base_head === undefined) state.worker_base_head = gitHead(cwd);
       const count = calls + 1;
-      if (count > budget.max) {
-        const limit = budget.max + 12;
-        if (count <= limit && isWrapUpShell(act)) {
-          state.worker_tool_calls = count;
-          return client === 'agy' ? null : { systemMessage: `G-W 收口宽限期（${count}/${limit}），请完成提交和 warmAccept 后立即交回。` };
+      const ext =
+        Number.isSafeInteger(state.worker_extensions) && state.worker_extensions >= 0
+          ? state.worker_extensions
+          : 0;
+      let effectiveMax = budget.max + ext * WORKER_EXT_STEP;
+      let extMsg = null;
+      let nextExt = ext;
+      let nextFp = state.worker_progress_fp ?? null;
+      if (count > effectiveMax) {
+        const progress =
+          ext < WORKER_EXT_MAX ? sampleWorkspaceProgress(cwd, state.worker_base_head || '') : null;
+        if (progress && progress.fp !== nextFp) {
+          nextExt = ext + 1;
+          nextFp = progress.fp;
+          effectiveMax = budget.max + nextExt * WORKER_EXT_STEP;
+          extMsg = `SUPERAGENT 进展感知预算自动延期（${nextExt}/${WORKER_EXT_MAX}）：检测到工作区新进展，上限延至 ${effectiveMax} 次（封顶 ${budget.max + WORKER_EXT_MAX * WORKER_EXT_STEP} 次），请继续推进并尽早收口。`;
+        } else {
+          const limit = effectiveMax + WORKER_GRACE_CALLS;
+          if (count <= limit && isWrapUpShell(act)) {
+            state.worker_tool_calls = count;
+            if (client === 'agy' || state.worker_grace_warned) return null;
+            state.worker_grace_warned = true;
+            return { systemMessage: `G-W 收口宽限期（${count}/${limit}），请完成提交和 warmAccept 后立即交回。` };
+          }
+          const msg = `G-W budget_exhausted 已达上限（${effectiveMax} 次）。${count <= limit ? '仅可在第 ' + limit + ' 次以内执行 git status/add/commit 与 warmAccept。' : '收口宽限期已结束。'}请立即用 StructuredOutput/finish 交回，未完成填 status:"partial"、error_class:"budget_exhausted"。`;
+          return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
         }
-        const msg = `G-W budget_exhausted 已达上限（${budget.max} 次）。${count <= limit ? '仅可在第 ' + limit + ' 次以内执行 git status/add/commit 与 warmAccept。' : '收口宽限期已结束。'}请立即用 StructuredOutput/finish 交回，未完成填 status:"partial"、error_class:"budget_exhausted"。`;
-        return client === 'agy' ? { decision: 'deny', reason: msg } : deny(msg, 'budget');
       }
       const recent = Array.isArray(state.recent_actions) ? state.recent_actions : [];
       const notices = Array.isArray(state.stuck_notices) ? state.stuck_notices : [];
@@ -505,16 +620,22 @@ function workerTurnGate(payload, client, env = process.env) {
         state.stuck_notices = [...notices, stuck.key];
         return client === 'agy' ? { decision: 'deny', reason: stuck.reason } : deny(stuck.reason, 'stuck');
       }
-      const warnMsg = `SUPERAGENT 轮次收敛提醒（${count}/${budget.max}）：当前节点工具调用已达预警线，请停止支线探索，完成最小定向验证后立即输出最终结构化结果交回。`;
-      if (count >= budget.warn && client === 'agy' && !state.worker_warned) {
+      if (extMsg) {
+        state.worker_extensions = nextExt;
+        state.worker_progress_fp = nextFp;
+        if (client === 'agy') return agyNotice(extMsg);
+      }
+      const warnMsg = `SUPERAGENT 轮次收敛提醒（${count}/${effectiveMax}）：当前节点工具调用已达预警线，请停止支线探索，完成最小定向验证后立即输出最终结构化结果交回。`;
+      const shouldWarn = !extMsg && count >= budget.warn && !state.worker_warned;
+      if (shouldWarn) {
         state.worker_warned = true;
-        return agyNotice(warnMsg);
+        if (client === 'agy') return agyNotice(warnMsg);
       }
       state.worker_tool_calls = count;
       state.recent_actions = nextRecent;
       state.consec_edit = nextEdit;
-      if (count < budget.warn || client === 'agy') return null;
-      return { systemMessage: warnMsg };
+      if (extMsg) return { systemMessage: extMsg };
+      return shouldWarn ? { systemMessage: warnMsg } : null;
     });
   } catch {
     return null;

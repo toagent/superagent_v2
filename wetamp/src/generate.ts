@@ -1750,6 +1750,7 @@ export function renderBrief(
   const thorough =
     p.risk === 'G2' ||
     p.review === true ||
+    Boolean(p.review_reason?.trim()) ||
     p.scope.write.some(entry => matchesRiskPath(entry, risk_paths));
   const executionMode = thorough
     ? '执行模式：Thorough（高危深度核查——须核对真实调用方、生产者、持久化/恢复路径与重入/空值最小反例）'

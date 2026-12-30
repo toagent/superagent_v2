@@ -2306,7 +2306,12 @@ describe('renderBrief', () => {
     );
   });
   test('marks Pragmatic by default and Thorough for G2, explicit review, or risk_paths', () => {
-    const routine = { ...fixture.packages[0], risk: 'G1' as const, review: false };
+    const routine = {
+      ...fixture.packages[0],
+      risk: 'G1' as const,
+      review: false,
+      review_reason: undefined,
+    };
     const caps = capsOf(fixture, routine, []);
     const pragmatic =
       '执行模式：Pragmatic（务实直达——只改点名逻辑、禁止过度防御、accept 绿灯即刻提交结束）';
@@ -2318,6 +2323,12 @@ describe('renderBrief', () => {
     expect(base.indexOf(pragmatic)).toBeLessThan(base.indexOf('## 目标'));
     expect(renderBrief({ ...routine, risk: 'G2' }, '/H/core.md', caps)).toContain(thorough);
     expect(renderBrief({ ...routine, review: true }, '/H/core.md', caps)).toContain(thorough);
+    expect(renderBrief({ ...routine, review_reason: '安全审计' }, '/H/core.md', caps)).toContain(
+      thorough
+    );
+    expect(renderBrief({ ...routine, review_reason: '   ' }, '/H/core.md', caps)).toContain(
+      pragmatic
+    );
     for (const write of [['src/auth/login.ts'], ['db/migrations'], ['app/Dockerfile']]) {
       expect(
         renderBrief({ ...routine, scope: { ...routine.scope, write } }, '/H/core.md', caps)

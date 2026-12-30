@@ -445,7 +445,9 @@ test('worker turn budget: claude/codex soft warn keeps redact rewrite, hard stop
     expect(c2?.hookSpecificOutput?.updatedInput?.command).toStartWith(prefix);
     expect(c2?.systemMessage).toContain('SUPERAGENT 轮次收敛提醒（2/3）');
     if (client === 'codex') expect(c2?.hookSpecificOutput?.permissionDecision).toBe('allow');
-    expect(call(client, p, env)?.systemMessage).toContain('SUPERAGENT 轮次收敛提醒（3/3）');
+    const c3 = call(client, p, env);
+    expect(c3?.hookSpecificOutput?.updatedInput?.command).toStartWith(prefix);
+    expect(c3?.systemMessage).toBeUndefined();
     const c4 = call(client, p, env);
     expect(c4?.hookSpecificOutput?.permissionDecision).toBe('deny');
     expect(c4?.hookSpecificOutput?.permissionDecisionReason).toMatch(/G-W[\s\S]*budget_exhausted/);
@@ -532,8 +534,8 @@ test('worker turn budget: only wrap-up shells get twelve extra calls, delivery s
   expect(shell('cd wetamp; git add guard.cjs; git commit -m "wrap"')?.systemMessage).toContain(
     '2/13'
   );
-  expect(shell("INPUTS_KIND=warmAccept bun '/tmp/sa-check.ts'")?.systemMessage).toContain('3/13');
-  for (let i = 4; i <= 13; i++) expect(shell('git status')?.systemMessage).toContain(`${i}/13`);
+  expect(shell("INPUTS_KIND=warmAccept bun '/tmp/sa-check.ts'")).toBeNull();
+  for (let i = 4; i <= 13; i++) expect(shell('git status')).toBeNull();
   expect(deniedReason('codex', shell('git status'))).toContain('budget_exhausted');
   expect(deliver('structured_output')).toBeNull();
 });
@@ -554,8 +556,8 @@ test('worker turn budget: by_size S/M/L tiers, SA_PKG_THOROUGH=1 fallback, and u
     const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid, ...extra };
     for (let i = 1; i <= max; i++) {
       const res = call(client, shellCall(root, client, sid, `echo step-${i}`), env, unset);
-      if (i < warn) expect(res).toBeNull();
-      else expect(res?.systemMessage).toContain(`轮次收敛提醒（${i}/${max}）`);
+      if (i === warn) expect(res?.systemMessage).toContain(`轮次收敛提醒（${i}/${max}）`);
+      else expect(res).toBeNull();
     }
     expect(deniedReason(client, call(client, shellCall(root, client, sid, `echo step-${max + 1}`), env, unset))).toContain(`已达上限（${max} 次）`);
   }
@@ -623,4 +625,79 @@ test('stuck detector: 5 consecutive blind edits deny once, shell resets counter,
     expect(deniedReason(client, call(client, shellCall(root, client, sid2, 'bun test'), env2))).toBeUndefined();
     for (let i = 0; i < 4; i++) expect(deniedReason(client, call(client, edit(client, sid2), env2))).toBeUndefined();
   }
+});
+
+// prettier-ignore
+test('worker turn budget: wrap-up shell reuses shell.cjs for rtk/git -C/&&/quotes and rejects injection', () => {
+  const { root, call } = budgetFixture({ warn: 1, max: 1 });
+  const env = { SUPERAGENT_ROLE: 'general', SA_JOB_ID: 'wrapup-r1' };
+  const shell = (cmd: string) => call('codex', shellCall(root, 'codex', 'w1', cmd), env);
+  expect(shell('echo init')?.systemMessage).toContain('1/1');
+  for (const bad of [
+    'git status > /tmp/out', 'git status >> /tmp/out', 'git diff < /etc/passwd', 'git diff | cat',
+    'git add $(pwd)', 'git commit -m "$(id)"', 'git commit -m "`id`"', 'git push origin main',
+    'git reset --soft HEAD~1', 'git -C . push', 'git -c core.pager=sh diff', 'git status && echo no',
+    'git status || git diff', 'git status &', 'sudo git status', "bun -e '1' sa-check.ts warmAccept",
+  ])
+    expect(deniedReason('codex', shell(bad)), bad).toContain('budget_exhausted');
+  expect(deniedReason('codex', shell('git reset --hard'))).toMatch(/budget_exhausted|已拦截/);
+  const ok = [
+    'rtk git status -sb', 'rtk proxy git diff', `git -C '${root}' add a.ts`,
+    'git add x && git commit -m "a & b"', 'cd wetamp; git log -1 && git rev-parse HEAD',
+    "ARTIFACTS_DIR='/a' INPUTS_KIND=warmAccept bun '/tmp/sa-check.ts'",
+  ];
+  expect(shell(ok[0])?.systemMessage).toContain('2/13');
+  for (const cmd of ok.slice(1)) expect(shell(cmd), cmd).toBeNull();
+});
+
+// prettier-ignore
+test('worker turn budget: progress-aware extension extends +25 up to 2x, stops on clean/stalled repo, and deduplicates notices', async () => {
+  const { root } = budgetFixture({ warn: 2, max: 3 });
+  const req = createRequire(import.meta.url);
+  await req(join(root, 'hooks/redline.cjs')).init();
+  const fxGuard = req(join(root, 'hooks/guard.cjs')) as { decide: (p: object, c: string, e: Record<string, string>) => Record<string, any> | null };
+  const repo = join(root, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const git = (args: string[]) => {
+    const r = Bun.spawnSync(['git', '-C', repo, ...args], { stdout: 'pipe', stderr: 'pipe' });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+  };
+  git(['init', '-q']);
+  writeFileSync(join(repo, 'base.txt'), 'v0\n');
+  git(['add', 'base.txt']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init']);
+  const fxEnv = (sid: string) => ({ HOME: root, SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', SA_PKG_SIZE: '', SA_PKG_THOROUGH: '', SUPERAGENT_ROLE: 'general', SA_JOB_ID: sid });
+  const run = (sid: string, cmd: string) => fxGuard.decide(shellCall(repo, 'codex', sid, cmd), 'codex', fxEnv(sid));
+  // 1) 干净库无改动：达常规上限立即进宽限，不延期
+  expect(run('clean', 'echo s1')).toBeNull();
+  expect(run('clean', 'echo s2')?.systemMessage).toContain('轮次收敛提醒（2/3）');
+  expect(run('clean', 'echo s3')).toBeNull();
+  expect(deniedReason('codex', run('clean', 'echo s4'))).toContain('已达上限（3 次）');
+  expect(run('clean', 'git status')?.systemMessage).toContain('4/15');
+  expect(run('clean', 'git status')).toBeNull();
+  // 2) 有真实改动延期 1 次，之后无新推进不再给第 2 次延期
+  for (let i = 1; i <= 3; i++) run('once', `echo o-${i}`);
+  writeFileSync(join(repo, 'base.txt'), 'v0\nv1\n');
+  expect(run('once', 'echo o-4')?.systemMessage).toContain('1/2');
+  for (let i = 5; i <= 28; i++) expect(run('once', `echo o-${i}`)).toBeNull();
+  expect(deniedReason('codex', run('once', 'echo o-29'))).toContain('已达上限（28 次）');
+  expect(run('once', 'rtk git status -sb')?.systemMessage).toContain('29/40');
+  expect(run('once', 'git diff')).toBeNull();
+  // 3) 连续两次推进（未提交改动 + 新提交）：封顶 baseMax+50 (53)，再有新提交也进宽限
+  git(['checkout', '--', 'base.txt']);
+  for (let i = 1; i <= 3; i++) run('cap', `echo c-${i}`);
+  writeFileSync(join(repo, 'base.txt'), 'v0\nv2\n');
+  expect(run('cap', 'echo c-4')?.systemMessage).toContain('1/2');
+  for (let i = 5; i <= 28; i++) expect(run('cap', `echo c-${i}`)).toBeNull();
+  git(['add', 'base.txt']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'c1']);
+  expect(run('cap', 'echo c-29')?.systemMessage).toContain('2/2');
+  for (let i = 30; i <= 53; i++) expect(run('cap', `echo c-${i}`)).toBeNull();
+  writeFileSync(join(repo, 'extra.txt'), 'v3\n');
+  expect(deniedReason('codex', run('cap', 'echo c-54'))).toContain('已达上限（53 次）');
+  expect(run('cap', 'git status')?.systemMessage).toContain('54/65');
+  // 4) 重置钩子清零延期与宽限状态
+  expect(fxGuard.decide({ hook_event_name: 'UserPromptSubmit', session_id: 'cap', cwd: repo, prompt: 'next' }, 'codex', fxEnv('cap'))).toBeNull();
+  expect(run('cap', 'echo reset-1')).toBeNull();
+  expect(run('cap', 'echo reset-2')?.systemMessage).toContain('轮次收敛提醒（2/3）');
 });
