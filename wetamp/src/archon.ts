@@ -276,9 +276,9 @@ export function compactWorkflowEvents(dryRun = false, { retentionMs = 7 * 86400_
     if (triggered && !dryRun)
       sql.run(`CREATE TEMP TABLE batch AS SELECT rowid AS rid,id,workflow_run_id,event_order FROM ${liveEvents} LIMIT 0`);
     for (const table of tables) {
-      let cursor = 0;
       const types = table === liveEvents ? ['provider_event', 'workflow_parse_warnings', 'workflow_failed'] : ['*'];
       for (const type of types) {
+      let cursor = 0;
       const select = sql.query<{ rid: number; workflow_run_id: string; event_type: string; data: string; id: string; event_order: number | null }, [string, string, number, string, number]>(
         `SELECT rowid AS rid,workflow_run_id,event_type,data,id,event_order FROM ${table}
          WHERE (?='*' OR event_type=?) AND rowid > ? AND (? IN ('provider_event','*') OR length(CAST(data AS BLOB)) > ?)
