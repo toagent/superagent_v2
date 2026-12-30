@@ -410,12 +410,14 @@ test(
 
 // prettier-ignore
 function budgetFixture(budget: Record<string, unknown>) {
-  const root = tmp(), guard = join(root, 'hooks/guard.cjs'), scan = join(root, 'scan.cjs');
+  const root = tmp(), guard = join(root, 'hooks/guard.cjs'), scan = join(root, 'scan.cjs'), preload = join(root, 'preload.cjs');
   cpSync(join(WETAMP, 'hooks'), join(root, 'hooks'), { recursive: true });
   symlinkSync(join(WETAMP, 'node_modules'), join(root, 'node_modules'));
   const tiers = JSON.parse(readFileSync(join(WETAMP, 'tiers.json'), 'utf8')) as { policy: Record<string, unknown> };
   writeFileSync(join(root, 'tiers.json'), JSON.stringify({ ...tiers, policy: { ...tiers.policy, worker_turn_budget: budget } }));
   writeFileSync(scan, 'exports.scanText = s => s;\n');
+  writeFileSync(preload, `require(${JSON.stringify(join(root, 'hooks/live.cjs'))}).owner = () => null;\n`);
+  const nodeOptions = `${process.env.NODE_OPTIONS ?? ''} --require=${preload}`.trim();
   const pre = (client: string, sid: string) =>
     client === 'agy'
       ? { hookEventName: 'PreToolUse', conversationId: sid, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } } }
@@ -424,7 +426,7 @@ function budgetFixture(budget: Record<string, unknown>) {
     const argv = unset ? ['env', '-u', 'SUPERAGENT_HOME', '-u', 'ARCHON_HOME', 'node', guard, client] : ['node', guard, client];
     const p = Bun.spawnSync(argv, {
       stdin: Buffer.from(JSON.stringify(payload)),
-      env: { ...process.env, HOME: root, SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', SA_PKG_SIZE: '', SA_PKG_THOROUGH: '', ...env },
+      env: { ...process.env, ...hookFixtureEnv(root), SUPERAGENT_HOME: join(root, 'sa'), SA_SECRET_SCAN_MODULE: '', SA_PKG_SIZE: '', SA_PKG_THOROUGH: '', NODE_OPTIONS: nodeOptions, ...env },
       stdout: 'pipe', stderr: 'pipe',
     });
     expect(p.exitCode, p.stderr.toString()).toBe(0);
@@ -476,10 +478,12 @@ test('worker turn budget: agy warns once, retry keeps overwrite, finish exempts,
 
 // prettier-ignore
 test('worker turn budget: non-general roles unaffected and unset/empty/unwritable env fails open', () => {
-  const { root, pre, call } = budgetFixture({ warn: 1, max: 1 }), notDir = join(root, 'not-a-dir');
+  const { root, pre, call } = budgetFixture({ warn: 1, max: 1 }), notDir = join(root, 'not-a-dir'), bin = join(root, 'bin');
   writeFileSync(notDir, 'x');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'ps'), "#!/bin/sh\necho '1 tty001 agy_acp_server.par'\n", { mode: 0o755 });
   for (const role of ['', 'reviewer', 'strategist']) {
-    const env = { SUPERAGENT_ROLE: role, SA_JOB_ID: `r-${role || 'cmd'}` };
+    const env = { PATH: `${bin}:${process.env.PATH ?? ''}`, SUPERAGENT_ROLE: role, SA_JOB_ID: `r-${role || 'cmd'}` };
     for (let i = 0; i < 3; i++)
       for (const client of ['claude', 'codex', 'agy'])
         expect(call(client, pre(client, `s-${role}`), env)).toEqual(client === 'agy' ? { decision: 'allow' } : null);
