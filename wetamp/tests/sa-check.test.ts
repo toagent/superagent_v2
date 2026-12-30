@@ -5751,6 +5751,52 @@ test('unresolved completeness blocker prevents verified requirement summary', ()
   ).toBe('verified');
 });
 
+test('warmAccept reports only the final failed attempt with a bounded redacted tail', () => {
+  const root = tmp(),
+    repo = gitRepo(root),
+    marker = join(root, 'attempt');
+  const cmd = `if ! test -f '${marker}'; then touch '${marker}'; echo first; exit 2; fi
+    echo final; echo "token=fixture-value" >&2; exit 7`;
+  const plan = planFile(root, cmd),
+    p = JSON.parse(readFileSync(plan, 'utf8'));
+  p.packages[0].accept.unshift({ cmd: 'echo prior', timeout_s: 5 });
+  writeFileSync(plan, JSON.stringify(p));
+  const res = runScript(repo, { kind: 'warmAccept', plan, pkgs: 'a' });
+  expect(res.code).toBe(1);
+  expect(res.out).toMatchObject({
+    ok: false,
+    warmed: 1,
+    skipped: 0,
+    failed: [cmd],
+    details: [
+      {
+        cmd,
+        exit: 7,
+        failed_tests: [],
+        evidence: join(res.art, 'warm-accept.log'),
+        error_tail: expect.stringMatching(/^final\ntoken=\*\*\*\s*$/),
+      },
+    ],
+  });
+});
+
+test('warmAccept bounds multibyte output and reports structured failures', () => {
+  const root = tmp(),
+    repo = gitRepo(root);
+  const cmd = `printf '<testsuite tests="1"><testcase classname="suite" name="target"><failure/></testcase></testsuite>' > junit.xml
+    bun -e 'console.log("old\\n" + "行".repeat(1100) + "\\n末".repeat(29))'; exit 1`;
+  const plan = planFile(root, cmd),
+    p = JSON.parse(readFileSync(plan, 'utf8'));
+  p.packages[0].accept[0].report = { junit: 'junit.xml', collect: 'echo suite::target' };
+  writeFileSync(plan, JSON.stringify(p));
+  const res = runScript(repo, { kind: 'warmAccept', plan, pkgs: 'a' });
+  expect(res.out).toMatchObject({ details: [{ failed_tests: ['suite::target'] }] });
+  const tail = (res.out as { details: { error_tail: string }[] }).details[0].error_tail;
+  expect(tail.split('\n').length).toBeLessThanOrEqual(30);
+  expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(3072);
+  expect(tail).toMatch(/^行+(\n末){29}$/);
+});
+
 test('warmAccept uses normalized PATH and explicit cmd env allowlist across zsh/jail noise', () => {
   const root = tmp(),
     repo = gitRepo(root),

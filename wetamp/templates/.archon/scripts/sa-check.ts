@@ -260,11 +260,12 @@ const dynamicArtifactTag = (tag: string): string => {
 // prettier-ignore
 let subprocessOutputModule: Promise<typeof import('@archon/workflows/subprocess-output')> | undefined;
 // prettier-ignore
+const engineBases = () => [import.meta.dir, process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'engine/current/wetamp') : '', (() => { try { return dirname(dirname(realpathSync(join(dirname(env('PLAN')), 'archon')))); } catch { return ''; } })()].filter(Boolean);
+// prettier-ignore
 const subprocessOutput = async (): Promise<typeof import('@archon/workflows/subprocess-output')> => {
   if (subprocessOutputModule) return subprocessOutputModule;
-  const bases = [import.meta.dir, process.env.SUPERAGENT_HOME ? join(process.env.SUPERAGENT_HOME, 'engine/current/wetamp') : '', (() => { try { return dirname(dirname(realpathSync(join(dirname(env('PLAN')), 'archon')))); } catch { return ''; } })()].filter(Boolean);
   let path = '';
-  for (const base of bases) { try { path = Bun.resolveSync('@archon/workflows/subprocess-output', base); break; } catch { /* Try next engine root. */ } }
+  for (const base of engineBases()) { try { path = Bun.resolveSync('@archon/workflows/subprocess-output', base); break; } catch { /* Try next engine root. */ } }
   if (!path) throw new Error('engine subprocess-output.ts unavailable');
   subprocessOutputModule = import(pathToFileURL(path).href) as Promise<typeof import('@archon/workflows/subprocess-output')>;
   return subprocessOutputModule;
@@ -781,12 +782,37 @@ const writeL1Cache = (path: string, entry: CachedCommandResult): void => {
   renameSync(tmpPath, path);
 };
 
+type RunFailure = CheckFailure & { error_tail?: string };
+
+async function errorTail(output: string): Promise<string> {
+  const scan = [
+    resolve(import.meta.dir, '../../../src/secrets/scan.ts'),
+    ...engineBases()
+      .slice(1)
+      .map(base => join(base, 'src/secrets/scan.ts')),
+  ].find(existsSync);
+  if (!scan) return '[REDACTED]';
+  const { redactKeyValues } = (await import(
+    pathToFileURL(scan).href
+  )) as typeof import('../../../src/secrets/scan');
+  const { collectCredentialValues, redactCredentialValues } = (await import(
+    pathToFileURL(Bun.resolveSync('@archon/paths/credential-redaction', dirname(scan))).href
+  )) as typeof import('@archon/paths/credential-redaction');
+  const safe = redactKeyValues(
+    redactCredentialValues(output, collectCredentialValues(process.env))
+  );
+  const bytes = Buffer.from(safe.trimEnd().split(/\r?\n/).slice(-30).join('\n'));
+  let start = Math.max(0, bytes.length - 3072);
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.toString('utf8', start);
+}
+
 async function run(
   checks: Check[],
   log: string,
   cwd?: string,
   envKey = '',
-  failures: CheckFailure[] = [],
+  failures: RunFailure[] = [],
   results: CommandResult[] = [],
   retryFailure = true,
   artifactTag = env('TAG'),
@@ -1185,10 +1211,13 @@ async function run(
       } catch {
         /* Unstructured output fails closed. */
       }
-      const failure: CheckFailure = {
+      const failure: RunFailure = {
         command: c.cmd,
         failure_class: failureClass(classification),
         evidence: log,
+        ...(artifactTag === 'warm-accept' && {
+          error_tail: await errorTail(p ? p.stdout.toString() + p.stderr.toString() : ''),
+        }),
         ...(structured
           ? {
               failed_tests: structured.failures.map(f => f.id),
@@ -3510,7 +3539,7 @@ async function warmAccept() {
     environmentFor
   );
   const warmLog = join(artifacts, 'warm-accept.log'),
-    failures: CheckFailure[] = [],
+    failures: RunFailure[] = [],
     results: CommandResult[] = [],
     globalCas: GlobalCasState = {};
   let priorSkipped = false,
@@ -3551,7 +3580,14 @@ async function warmAccept() {
       globalCas
     );
     if (failed.length) {
-      emit({ ok: false, warmed, skipped, failed });
+      const details = failures.map(failure => ({
+        cmd: failure.command,
+        exit: results[results.length - 1].exit,
+        failed_tests: failure.failed_tests?.slice(0, 20) ?? [],
+        error_tail: failure.error_tail,
+        evidence: failure.evidence,
+      }));
+      emit({ ok: false, warmed, skipped, failed, details });
       process.exitCode = 1;
       return;
     }
