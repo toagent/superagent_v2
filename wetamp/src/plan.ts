@@ -280,6 +280,7 @@ export function coalescePlanPackages(
     });
     const write = [...new Set(group.flatMap(p => p.scope.write))];
     const readHint = [...new Set(group.flatMap(p => p.scope.read_hint ?? []))];
+    const anchors = [...new Set(group.flatMap(p => p.anchors ?? []))].slice(0, 16);
     const nonGoals = [...new Set(group.flatMap(p => p.non_goals ?? []))].slice(0, 5);
     const closesDebt = [...new Set(group.flatMap(p => p.closes_debt ?? []))];
     const envChecks = dedupChecks(group.map(p => p.environment ?? [])).checks;
@@ -329,6 +330,7 @@ export function coalescePlanPackages(
       ...(first.kind !== undefined ? { kind: first.kind } : {}),
       ...(deps.length ? { deps } : {}),
       ...(requirements.length ? { requirements } : {}),
+      ...(anchors.length ? { anchors } : {}),
       ...(nonGoals.length ? { non_goals: nonGoals } : {}),
       ...(closesDebt.length ? { closes_debt: closesDebt } : {}),
       ...(envChecks.length ? { environment: envChecks } : {}),

@@ -24,6 +24,6 @@ argument-hint: (inputs bound by the generated workflow)
 - `carry_over.debt` 只列本轮状态有变化的条目：已修复用原 `id`、`carry_over: true`、`status: closed` 并附 `evidence`；未变化的不必回抄，未列出的 debt 自动保持 open，没有 evidence 的 `closed` 仍按 open 计。
 - 新发现 `id` 用 `R<本轮轮次>-<序号>`（本轮为 R$INPUTS.round，序号从 1 起）、`carry_over: false`；新发现只有 blocker 才阻塞，其余写进 `debt`。
 - 本轮修复越出任务书预期范围又未在 `deviations[]`（manifest 的 `coder`）登记的文件，记一条 `medium` 新发现。
-- `status`：存在 open 的遗留 blocker、G2 的遗留 high 或新的 blocker → `FAIL`；medium/low 一律写入 `debt`，否则 `PASS`；无法完成 → `INCOMPLETE`。
+- `status`：存在 open 的遗留 blocker 或新的 blocker → `FAIL`；其余（high/medium/low）一律写入 `debt`，否则 `PASS`；无法完成 → `INCOMPLETE`。
 
 最后一条回复只输出符合 output_format 的 JSON。

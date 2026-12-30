@@ -156,6 +156,7 @@ test('oversized write or accept counts emit an informational split hint without 
     Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`),
     ['true']
   );
+  wideWrite.packages[0].anchors = ['src/f0.ts'];
   const wideWriteRes = planPrecheck(wideWrite, root);
   expect(wideWriteRes.blocking).toEqual([]);
   expect(wideWriteRes.info.join('\n')).toMatch(/\[core\].*scope\.write=13.*无重叠并行 S\/M/);
@@ -313,43 +314,48 @@ test('anchors allow safe file, range, and symbol paths while blocking unsafe pat
   );
 });
 
-test('divergent phrasing emits info for regular S/M packages without blocking or flagging G2/review/L', () => {
+test('double-runaway S/M packages block with override hint; G2/review_reason/L and legacy phrases do not block', () => {
   const root = fixture();
-  const hitGoal = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
-  hitGoal.packages[0].goal = '修改 precheck 并全面排查所有调用方';
-  const resGoal = planPrecheck(hitGoal, root);
-  expect(resGoal.blocking).toEqual([]);
-  expect(resGoal.info).toContain(
-    '[core] 检测到发散诱导措辞（全面排查所有）；常规 S/M 包请用 anchors 精确锚定符号并用 non_goals 锁死边界，避免诱导将军过度探索加戏'
+  const wideNoAnchors = plan(
+    root,
+    Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`),
+    ['bun test']
   );
+  expect(planPrecheck(wideNoAnchors, root).blocking.join('\n')).toMatch(/anchors.*--lint-override/);
+  expect(planPrecheck(wideNoAnchors, root, 'approved wide batch').blocking).toEqual([]);
 
-  const hitNotes = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
-  hitNotes.packages[0].risk = 'G1';
-  hitNotes.packages[0].size = 'M';
-  hitNotes.packages[0].notes = '实现后顺手重构并补充完备边界测试';
-  const resNotes = planPrecheck(hitNotes, root);
-  expect(resNotes.blocking).toEqual([]);
-  expect(resNotes.info.join('\n')).toContain('检测到发散诱导措辞（补充完备边界测试、顺手重构）');
-
-  const negated = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
-  negated.packages[0].notes = '严禁顺手重构，避免全面排查所有文件';
-  expect(planPrecheck(negated, root).info.join('\n')).not.toContain('检测到发散诱导措辞');
+  const overBudget = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
+  overBudget.packages[0].size = 'M';
+  overBudget.packages[0].max_net_lines = 401;
+  overBudget.packages[0].goal = '全面排查所有调用方并顺手重构';
+  expect(planPrecheck(overBudget, root).blocking.join('\n')).toMatch(/non_goals.*--lint-override/);
+  expect(planPrecheck(overBudget, root, 'approved budget').blocking).toEqual([]);
+  overBudget.packages[0].non_goals = ['keep API'];
+  const clearedBudget = planPrecheck(overBudget, root);
+  expect(clearedBudget.blocking).toEqual([]);
+  expect(clearedBudget.info.join('\n')).not.toContain('检测到发散诱导措辞');
 
   for (const patch of [
     (pkg: Plan['packages'][number]) => {
       pkg.risk = 'G2';
     },
     (pkg: Plan['packages'][number]) => {
-      pkg.review = true;
+      pkg.review_reason = '用户明确要求';
     },
     (pkg: Plan['packages'][number]) => {
       pkg.size = 'L';
     },
   ]) {
-    const exempt = plan(root, ['wetamp/src/foo.ts'], ['bun test']);
-    exempt.packages[0].goal = '彻底检查全仓并覆盖所有极端情况';
+    const exempt = plan(
+      root,
+      Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`),
+      ['bun test']
+    );
+    exempt.packages[0].max_net_lines = 1000;
+    exempt.packages[0].goal = '彻底检查全仓并顺手重构';
     patch(exempt.packages[0]);
     const res = planPrecheck(exempt, root);
+    expect(res.blocking).toEqual([]);
     expect(res.info.join('\n')).not.toContain('检测到发散诱导措辞');
   }
 });

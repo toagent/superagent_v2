@@ -418,6 +418,7 @@ describe('coalescePlanPackages', () => {
       title: 'Part A',
       goal: 'Do A',
       scope: { write: ['src/a.ts', 'src/shared.ts'], read_hint: ['docs/x.md'] },
+      anchors: Array.from({ length: 10 }, (_, i) => `src/a.ts#fn${i}`),
       accept: [shared, { cmd: 'bun test a.test.ts', timeout_s: 10 }],
       requirements: [{ id: 'R1', text: 'req A', verified_by: [0, 1] }],
       non_goals: ['ng1', 'ng2', 'ng3'],
@@ -430,6 +431,7 @@ describe('coalescePlanPackages', () => {
       goal: 'Do B',
       deps: ['a'],
       scope: { write: ['src/shared.ts', 'src/b.ts'], read_hint: ['docs/x.md', 'docs/y.md'] },
+      anchors: ['src/a.ts#fn0', ...Array.from({ length: 8 }, (_, i) => `src/b.ts#fn${i}`)],
       accept: [
         { timeout_s: 30, cmd: 'bun run type-check' },
         { cmd: 'bun test b.test.ts', timeout_s: 10 },
@@ -458,6 +460,10 @@ describe('coalescePlanPackages', () => {
         write: ['src/a.ts', 'src/shared.ts', 'src/b.ts'],
         read_hint: ['docs/x.md', 'docs/y.md'],
       },
+      anchors: [
+        ...Array.from({ length: 10 }, (_, i) => `src/a.ts#fn${i}`),
+        ...Array.from({ length: 6 }, (_, i) => `src/b.ts#fn${i}`),
+      ],
       non_goals: ['ng1', 'ng2', 'ng3', 'ng4', 'ng5'],
       review_reason: 'reason A；reason B',
     });
