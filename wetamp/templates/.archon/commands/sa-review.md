@@ -12,7 +12,7 @@ argument-hint: (inputs bound by the generated workflow)
 先读取职责证据指针 `$INPUTS.context`，再完整读取其 `path` 指向的不可变 manifest。`tasks` 保留全部关键需求/验收不变量，`execution` 给出本轮职责和权限，`refs` 已解析，`acceptance` 与 `evidence` 是本轮结构化证据。按 `principles` 执行。
 读取 `diff` 与 `acceptance.log`，源码按需读。前置验收已通过的测试与构建命令直接采信 `acceptance` 与 `acceptance.log` 证据，严禁在评审会话中复跑测试或构建。不要重读所有任务书、累计台账或 glob 全部历史输出。refs 或所需证据缺失时返回 `INCOMPLETE`，不得猜测 PASS。核验 checkout HEAD 等于 `refs.head`，陈旧候选返回 `INCOMPLETE`。
 
-逐项核对：目标是否实现、改动范围、正确性、安全（注入、XSS、LLM 信任边界、硬编码 secret）、测试是否真的覆盖所述行为。测试有度：G0/G1 只要求主路径有测试证明，边角场景缺测试记 `low` 进 `debt`，不要求额外测试轮次；G2 或特别难的改动才要求失败模式全覆盖。
+逐项核对：目标是否实现、改动范围、正确性、安全（注入、XSS、LLM 信任边界、硬编码 secret）、测试是否真的覆盖所述行为。测试有度：G0/G1 只要求主路径有测试证明，边角场景缺测试记 `low` 进 `debt`，不要求额外测试轮次；仅 G2 要求失败模式全覆盖。
 编码端自报的格式或标签问题只写入 `notes`；只有实际需求、正确性或安全缺口形成 blocking 发现。测试产物应写入 run artifacts，不得覆盖已跟踪文件。
 反膨胀：禁要求卡片外新功能、说明文案或假想兜底；AI 味大杂烩、冗余小字、DEMO 残留、跨层耦合、重复造轮子和卡片外多余代码记 finding，判删减而非增补。
 `blocker` 仅指会使冒烟/验收命令失败、造成数据丢失或安全/凭据事故、或未达卡片核心目标的问题（含 `coder_partial` 缺失）；其余发现一律记入 `debt`。

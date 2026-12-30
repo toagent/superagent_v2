@@ -1714,4 +1714,21 @@ test.each(['verify-a', 'settle-a', 'diff-m1-r3', 'gate-m1-r3'])(
   }
 );
 
+test('quick sets default max_net_lines by size and plan check honors double-runaway --lint-override', () => {
+  const root = tmp(), repo = gitRepo(root), budget = loadTiers().policy.net_lines_budget;
+  process.env.SUPERAGENT_HOME = join(root, 'sa');
+  process.env.SUPERAGENT_WRITE_ROOTS = root;
+  for (const size of ['S', 'M', 'L'] as const) {
+    const path = cliMod.quickPlan(cliMod.parseArgs(['quick', '--repo', repo, '--goal', 'g', '--accept', 'true', '--size', size]));
+    expect((JSON.parse(readFileSync(path, 'utf8')) as Plan).packages[0].max_net_lines).toBe(budget[size]);
+  }
+  const runaway = fixturePlan(root, repo, p => {
+    (p.packages as Record<string, unknown>[])[0].max_net_lines = budget.S * 2 + 1;
+  });
+  expect(() => main(['plan', 'check', runaway])).toThrow(/non_goals.*--lint-override/);
+  const log = spyOn(console, 'log').mockImplementation(() => undefined);
+  try { expect(main(['plan', 'check', runaway, '--lint-override', 'justified'])).toBe(0); }
+  finally { log.mockRestore(); }
+});
+
 // prettier-ignore
