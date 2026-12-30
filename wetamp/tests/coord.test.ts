@@ -2238,3 +2238,28 @@ while(!existsSync(root+'/release')) await Bun.sleep(10);
   },
   testTimeout(20000)
 );
+
+test('main handoff delivers valid --kind and rejects invalid or missing --kind', () => {
+  const s = setup();
+  isolated(s);
+  process.env.SUPERAGENT_ROLE = '';
+  s.c.claim(s.scope, a);
+  heartbeat(s.sa, a);
+  writeFileSync(join(s.root, 'b.md'), 'handoff body');
+  const spies = [
+    spyOn(console, 'error').mockImplementation(() => {}),
+    spyOn(console, 'log').mockImplementation(() => {}),
+    spyOn(launchers, 'launcher').mockReturnValue({ ...b, client: 'agy', tty: null, cwd: s.repo }),
+  ];
+  try {
+    const base = ['handoff', '--to', s.repo, '--title', 't', '--body-file', join(s.root, 'b.md')];
+    const kinds = 'bug|task|question|takeover-request';
+    expect(main([...base, '--kind', 'task'])).toBe(0);
+    expect(s.c.messages()).toMatchObject([{ kind: 'task', title: 't', body: 'handoff body' }]);
+    expect(main([...base, '--kind', 'frontend'])).toBe(64);
+    expect(spies[0].mock.calls.flat().join('\n')).toContain(`handoff --kind must be ${kinds}`);
+    expect(() => main(base)).toThrow(`--kind ${kinds}`);
+  } finally {
+    spies.forEach(spy => spy.mockRestore());
+  }
+});

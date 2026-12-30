@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { caller, coord, type Message } from './index';
+import { caller, coord, HANDOFF_KINDS, type HandoffKind, type Message } from './index';
 export const COORD_OPTIONS = {
   to: { type: 'string' },
   kind: { type: 'string' },
@@ -61,15 +61,15 @@ export function coordinationCommand(a: Args): unknown {
     !a.flags.to ||
     !a.flags.title ||
     !a.flags['body-file'] ||
-    !['bug', 'task', 'question', 'takeover-request'].includes(a.flags.kind ?? '')
+    !(HANDOFF_KINDS as readonly string[]).includes(a.flags.kind ?? '')
   )
     throw new Error(
-      'handoff --to <path|run> --kind bug|task|question|takeover-request --title <title> --body-file <md>'
+      `handoff --to <path|run> --kind ${HANDOFF_KINDS.join('|')} --title <title> --body-file <md>`
     );
   if (a.flags.severity && !['normal', 'urgent'].includes(a.flags.severity))
     throw new Error('--severity normal|urgent');
   return c.handoff(c.scope(a.flags.to), who, {
-    kind: a.flags.kind as Message['kind'],
+    kind: a.flags.kind as HandoffKind,
     title: a.flags.title,
     body: readFileSync(a.flags['body-file'], 'utf8'),
     evidence: a.flags.evidence ?? [],

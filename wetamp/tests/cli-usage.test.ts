@@ -72,3 +72,16 @@ test('CLI usage separates agent and operator surfaces', () => {
       expect(line).toContain(`--${flag}`);
   }
 });
+
+test('CLI_COMMAND_USAGE kind commands match parseArgs guard', () => {
+  const cmds = CLI_COMMAND_USAGE.filter(c =>
+    [...c.flags, ...(c.operatorFlags ?? [])].includes('kind')
+  ).map(c => c.command);
+  expect(cmds.sort()).toEqual(['handoff', 'models', 'quick']);
+  for (const k of ['bug', 'task', 'question', 'takeover-request'])
+    expect(parseArgs(['handoff', '--kind', k]).flags.kind).toBe(k);
+  expect(parseArgs(['quick', '--kind', 'frontend']).flags.kind).toBe('frontend');
+  expect(parseArgs(['models', 'share', '--kind', 'frontend']).flags.kind).toBe('frontend');
+  for (const s of ['handoff:frontend', 'models:frontend', 'quick:bug', 'status:frontend'])
+    expect(() => parseArgs(s.replace(':', ' --kind ').split(' '))).toThrow(/--kind/);
+});

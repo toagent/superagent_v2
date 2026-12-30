@@ -50,6 +50,8 @@ export interface DeliveryReauthorization {
   original_sha256: string;
   at: string;
 }
+export const HANDOFF_KINDS = ['bug', 'task', 'question', 'takeover-request'] as const;
+export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 export type MessageState = 'queued' | 'surfaced' | 'accepted' | 'rejected' | 'done' | 'escalated';
 export interface Message {
   id: string;
@@ -57,7 +59,7 @@ export interface Message {
   sender: Identity;
   recipient: Identity | null;
   generation: number;
-  kind: 'bug' | 'task' | 'question' | 'takeover-request';
+  kind: HandoffKind;
   title: string;
   body: string;
   evidence: string[];

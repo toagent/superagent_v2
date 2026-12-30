@@ -19,7 +19,7 @@ import { classifyRun, EXIT_USAGE, ledgers, loadAsks, print, saveAsk } from './cl
 import { home, WETAMP } from './config';
 import { INTAKE_USAGE } from './intake';
 import { ENGINE_ACTION_USAGE } from './engine';
-import { caller, coord, repoScope, same } from './coord';
+import { caller, coord, HANDOFF_KINDS, repoScope, same } from './coord';
 import { COORD_OPTIONS } from './coord/commands';
 import type { answerNtfyDecision } from './decisions';
 import { assertEngineAccess, currentEngineSnapshot } from './engine';
@@ -86,7 +86,6 @@ export const OPTIONS = {
   accept: { type: 'string', multiple: true },
   scope: { type: 'string', multiple: true },
   risk: { type: 'string' },
-  kind: { type: 'string' },
   size: { type: 'string', metavar: 'S|M|L' },
   bump: { type: 'string', metavar: 'level' },
   'review-reason': { type: 'string' },
@@ -420,9 +419,14 @@ export function parseArgs(argv: string[]): Args {
   const { values, positionals } = parse({ args: argv, options: OPTIONS, allowPositionals: true });
   if (values.kind !== undefined) {
     const [command, subcommand] = positionals;
-    if (command !== 'quick' && !(command === 'models' && subcommand === 'share'))
-      throw new Error('--kind is only supported by quick and models share');
-    if (values.kind !== 'frontend') throw new Error('--kind must be frontend');
+    if (command === 'handoff') {
+      if (!(HANDOFF_KINDS as readonly string[]).includes(values.kind))
+        throw new Error(`handoff --kind must be ${HANDOFF_KINDS.join('|')}`);
+    } else if (command === 'quick' || (command === 'models' && subcommand === 'share')) {
+      if (values.kind !== 'frontend') throw new Error('--kind must be frontend');
+    } else {
+      throw new Error('--kind is only supported by quick, models share, and handoff');
+    }
   }
   if (positionals[0] === 'quick') quickSize(values.size);
   return { _: positionals, flags: values };
