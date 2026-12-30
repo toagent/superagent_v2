@@ -68,6 +68,38 @@ test('事件清理在归档触发器和唯一序号下保留近期运行与核�
   }
 });
 
+// prettier-ignore
+test('compactWorkflowEvents 按事件类型重置 cursor，避免漏扫早于末尾 provider_event 的大事件', () => {
+  const root = tmp(), saved = process.env.ARCHON_HOME;
+  process.env.ARCHON_HOME = root;
+  const db = new Database(join(root, 'archon.db'));
+  try {
+    db.exec(`
+      CREATE TABLE remote_agent_workflow_runs (id TEXT PRIMARY KEY, status TEXT, completed_at TEXT);
+      INSERT INTO remote_agent_workflow_runs VALUES ('old','failed','2001-01-01');
+      CREATE TABLE remote_agent_workflow_events (id TEXT PRIMARY KEY, workflow_run_id TEXT, event_order INTEGER, event_type TEXT, data TEXT);
+    `);
+    const payload = JSON.stringify({ reason: 'large', details: ['中'.repeat(2000)] });
+    db.run(
+      "INSERT INTO remote_agent_workflow_events VALUES ('f1','old',1,'workflow_failed',?),('w1','old',2,'workflow_parse_warnings',?),('p1','old',3,'provider_event','{}')",
+      [payload, payload]
+    );
+    const readRows = () =>
+      db.query<{ id: string; data: string }, []>('SELECT id, data FROM remote_agent_workflow_events ORDER BY rowid').all();
+    expect(transport.compactWorkflowEvents(true)).toMatchObject({ action: 'dry-run', deleted: 1, compacted: 2 });
+    expect(readRows()).toEqual([{ id: 'f1', data: payload }, { id: 'w1', data: payload }, { id: 'p1', data: '{}' }]);
+    expect(transport.compactWorkflowEvents(false)).toMatchObject({ action: 'compacted', deleted: 1, compacted: 2 });
+    const remaining = readRows();
+    expect(remaining.map(r => r.id)).toEqual(['f1', 'w1']);
+    for (const row of remaining)
+      expect(JSON.parse(row.data)).toEqual({ reason: 'large', claim_check: { original_bytes: Buffer.byteLength(payload) } });
+    expect(transport.compactWorkflowEvents(false)).toMatchObject({ deleted: 0, compacted: 0 });
+  } finally {
+    db.close();
+    if (saved === undefined) delete process.env.ARCHON_HOME; else process.env.ARCHON_HOME = saved;
+  }
+});
+
 test('targeted batch query reads only requested database runs', async () => {
   const root = tmp(),
     savedBin = process.env.SA_ARCHON_BIN,
