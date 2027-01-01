@@ -15,9 +15,12 @@ import { routeState, vendorOf, type Alias, type Route, type Tiers } from './conf
 import {
   claudeOutcomeTrips,
   isAgyAvailable,
+  isGrokAvailable,
   readAgyHealth,
+  readGrokHealth,
   recordAgyOutcome,
   recordClaudeOutcome,
+  recordGrokOutcome,
   type ClaudeOutcome,
 } from './claude-health';
 import {
@@ -48,6 +51,7 @@ import { settledRoleResult } from './gemini-role';
 import { compileOutputSchema, validateStructuredOutput } from '@archon/workflows/structured-output';
 import { reviewerOutputFormat } from './contract';
 import { agyCapabilities, agyLaunch } from './agy-provider';
+import { grokCapabilities, grokLaunch } from './grok-provider';
 
 const { loadPolicy } = createRequire(import.meta.url)('../bin/policy-snapshot.cjs') as {
   loadPolicy: (path: string) => ReturnType<typeof import('./config').snapshotPolicy>;
@@ -361,22 +365,37 @@ function runtimeExecution(
       (route.role !== 'code' && route.role !== 'repair'))
   )
     throw new Error('policy: agy requires a Neon coder or repair node');
+  if (
+    provider === 'grok' &&
+    ((!live.distribution && !candidates.some(a => a.provider === 'grok')) ||
+      (route.role !== 'code' && route.role !== 'repair'))
+  )
+    throw new Error('policy: grok requires a Grok coder or repair node');
   let claudeAvailable =
     plan.mode === 'single:claude' ||
     (state.claude.state === 'up' && (!preserveCandidateOrder || !state.budget.degraded));
   const tracksAgy = live.candidates.some(candidate => candidate.provider === 'agy');
+  const tracksGrok = live.candidates.some(candidate => candidate.provider === 'grok');
   // 启动前提缺失（网关变量、hook、可执行文件）只跳过 agy，不归为 misconfigured 挡住后续候选，也不加冷却。
   let agyAvailable =
     !tracksAgy ||
     ((!preserveCandidateOrder || options.execContext?.kind !== 'container') &&
       isAgyAvailable(readAgyHealth()) &&
       !agyLaunch(cwd, buildProviderSubprocessEnv(options)).problem);
+  // 启动前提缺失（可执行文件、受管 hook）只跳过 grok，不触发冷却。
+  let grokAvailable =
+    !tracksGrok ||
+    ((!preserveCandidateOrder || options.execContext?.kind !== 'container') &&
+      isGrokAvailable(readGrokHealth()) &&
+      !('problem' in grokLaunch(cwd, buildProviderSubprocessEnv(options))));
   const isCandidateAvailable = (candidate: Alias): boolean =>
     !offline.includes(vendorOf(candidate.provider)) &&
     !live.distribution?.unavailable[vendorOf(candidate.provider)] &&
     (candidate.provider === 'agy'
       ? agyAvailable
-      : candidate.provider !== 'claude' || claudeAvailable);
+      : candidate.provider === 'grok'
+        ? grokAvailable
+        : candidate.provider !== 'claude' || claudeAvailable);
   let escalatedLead: Alias | undefined;
   if (escalateRepair && priorCoderModels.size > 0 && candidates.length > 1) {
     const untriedHealthy = candidates.filter(
@@ -401,19 +420,23 @@ function runtimeExecution(
     });
     return check.exitCode === 0 ? check.stdout.toString() : undefined;
   };
-  const agyContext = (send: IAgentProvider['sendQuery']): IAgentProvider['sendQuery'] =>
+  const isolatedContext = (
+    send: IAgentProvider['sendQuery'],
+    p: 'agy' | 'grok'
+  ): IAgentProvider['sendQuery'] =>
     async function* (prompt, dir, resume, opts) {
       const contractPack = join(artifacts, 'contexts', `${contract}.md`);
       const nodePack = join(artifacts, 'contexts', `${node}.md`);
       const pack = existsSync(contractPack) || node === contract ? contractPack : nodePack;
       const variant = `${pack}.no-skills.md`;
+      const hasSkills = p === 'agy' ? agyCapabilities.skills : grokCapabilities.skills;
       let next = prompt;
-      if (!agyCapabilities.skills && prompt.includes(pack)) {
+      if (!hasSkills && prompt.includes(pack)) {
         if (existsSync(variant)) next = prompt.replace(pack, () => variant);
         else
           yield {
             type: 'warning',
-            code: 'superagent.agy_no_skills_missing',
+            code: `superagent.${p}_no_skills_missing`,
             message: JSON.stringify({ run: run.id, node, expected: variant, fallback: pack }),
           };
       }
@@ -440,7 +463,11 @@ function runtimeExecution(
       }
     };
   const wrap = (send: IAgentProvider['sendQuery'], p: Alias['provider'] | 'gemini') =>
-    withCodingOutputRepair(p === 'agy' ? agyContext(send) : send, p, options.assistantConfig);
+    withCodingOutputRepair(
+      p === 'agy' || p === 'grok' ? isolatedContext(send, p) : send,
+      p,
+      options.assistantConfig
+    );
   const nativeSend: typeof sendQueryFor = c =>
     gemini
       ? validatedReview((...a) => sendQueryFor(c)(...a))
@@ -482,6 +509,7 @@ function runtimeExecution(
     gemini: review,
     ...(live.distribution ||
     tracksAgy ||
+    tracksGrok ||
     candidates.length !== live.candidates.length ||
     state.claude.state !== 'up' ||
     candidates.some(candidate => candidate.provider === 'claude')
@@ -489,7 +517,8 @@ function runtimeExecution(
       : {}),
     onSettled: (attempt, failure) => {
       const provider = attempt.provider;
-      if (provider !== 'claude' && provider !== 'agy') return Promise.resolve(undefined);
+      if (provider !== 'claude' && provider !== 'agy' && provider !== 'grok')
+        return Promise.resolve(undefined);
       const outcome: ClaudeOutcome = {
         provider,
         ok: attempt.status === 'completed',
@@ -502,9 +531,17 @@ function runtimeExecution(
         run: run.id,
         node,
       };
-      const saved = provider === 'agy' ? recordAgyOutcome(outcome) : recordClaudeOutcome(outcome);
+      const saved =
+        provider === 'agy'
+          ? recordAgyOutcome(outcome)
+          : provider === 'grok'
+            ? recordGrokOutcome(outcome)
+            : recordClaudeOutcome(outcome);
       if (provider === 'agy') {
         if (outcome.ok || failure?.class !== 'unknown') agyAvailable = isAgyAvailable(saved.health);
+      } else if (provider === 'grok') {
+        if (outcome.ok || failure?.class !== 'unknown')
+          grokAvailable = isGrokAvailable(saved.health);
       } else if (outcome.ok) claudeAvailable = true;
       else if (claudeOutcomeTrips(outcome)) claudeAvailable = false;
       if (!saved.persisted) {
@@ -538,7 +575,7 @@ function runtimeExecution(
                   options.env?.MAX_THINKING_TOKENS ?? (route.role === 'review' ? '4096' : '8192'),
               }
             : {}),
-          ...(candidate.provider === 'agy'
+          ...(candidate.provider === 'agy' || candidate.provider === 'grok'
             ? { SUPERAGENT_ROLE: route.role === 'review' ? 'reviewer' : 'general' }
             : {}),
         },

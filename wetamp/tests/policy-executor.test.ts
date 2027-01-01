@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import type {
   IAgentProvider,
@@ -12,9 +12,9 @@ import type {
 import { codexDescriptor } from '@archon/providers';
 import { executePolicy, wrapPolicyProvider } from '../src/policy-executor';
 import { loadTiers, snapshotPolicy, type Alias } from '../src/config';
-import { recordAgyOutcome } from '../src/claude-health';
+import { readGrokHealth, recordAgyOutcome } from '../src/claude-health';
 import { loadModelRouting } from '../src/model-routing';
-import { executionTable } from '../src/execution';
+import { describeExecution, executionNode, executionTable } from '../src/execution';
 import type { Plan } from '../src/plan';
 import {
   executePolicy as dispatchPolicy,
@@ -25,8 +25,8 @@ import {
   readPolicyAttempts,
   writePolicyAttempts,
 } from '../templates/.archon/scripts/policy-attempts';
-import { agyGuardCommand } from '../src/install-hooks';
-import { fixtureTiers, tmp } from './helpers';
+import { agyGuardCommand, grokGuardCommand, grokHooksFile } from '../src/install-hooks';
+import { fixtureTiers, gitRepo, tmp } from './helpers';
 
 const pool: Alias[] = [
   { provider: 'codex', model: 'gpt-6.1-sol', effort: 'high' },
@@ -1559,4 +1559,148 @@ test('repair and fix cascade past priorCoderModels, keep tail fallback, and resp
   expect(await runRepair(false, [pool[0].model, pool[1].model], { nodeId: 'fix-m1-r2' })).toEqual([
     pool[0].model,
   ]);
+});
+
+function grokReady(root: string): Record<string, string> {
+  const bin = join(root, 'bin'),
+    hooks = grokHooksFile(root, { GROK_HOME: '' });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(dirname(hooks), { recursive: true });
+  writeFileSync(join(bin, 'grok'), '#!/bin/sh\n', { mode: 0o700 });
+  writeFileSync(
+    hooks,
+    JSON.stringify({
+      superagent: {
+        PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: grokGuardCommand() }] }],
+      },
+    })
+  );
+  return {
+    HOME: root,
+    XDG_STATE_HOME: root,
+    GROK_HOME: '',
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+  };
+}
+
+test('grok skips missing launch prerequisites without cooldown, injects role/effort, and isolates executionNode', async () => {
+  const s = runtimeFixture(),
+    grok = 'grok-4.7',
+    claude = pool[2].model,
+    desc = describeExecution(s.tiers, 'code', 'G1');
+  expect(executionNode(desc, { provider: 'grok', model: grok, effort: 'high' })).toEqual({
+    effort: 'high',
+  });
+  expect(() => executionNode(desc, { provider: 'grok', model: grok, effort: 'bogus' })).toThrow(
+    'effort'
+  );
+  s.tiers.routing.coder.models = [pool[0].model, grok, claude];
+  s.tiers.routing.grok = { command: [grok], review: [grok], code: [grok] };
+  const calls: (string | undefined)[] = [];
+  await inRuntime(s.root, async () => {
+    const override = join(s.root, 'model-routing.json');
+    writeFileSync(override, JSON.stringify({ coder: s.tiers.routing.coder }));
+    writeFileSync(
+      s.policyPath,
+      JSON.stringify(snapshotPolicy(loadModelRouting('auto', s.tiers).tiers))
+    );
+    writeFileSync(override, JSON.stringify({ offline: ['codex'] }));
+    const send = () => fake(({ model }) => (calls.push(model), success));
+    const chunks = await collect(
+      wrapPolicyProvider(send(), 'codex', () => send().sendQuery).sendQuery(
+        'p',
+        s.root,
+        undefined,
+        {
+          model: pool[0].model,
+          env: {
+            ...grokReady(s.root),
+            SA_POLICY_PATH: s.policyPath,
+            HOME: join(s.root, 'no-hooks'),
+          },
+          nodeConfig: { nodeId: 'code-core' },
+        }
+      )
+    );
+    expect([calls, readGrokHealth().state]).toEqual([[claude], 'up']);
+    expect(
+      chunks.flatMap(c =>
+        c.type === 'warning' && c.code === 'superagent.vendor_skipped'
+          ? [(JSON.parse(c.message) as { model: string }).model]
+          : []
+      )
+    ).toEqual([pool[0].model, grok]);
+    s.plan.mode = 'single:grok';
+    writeFileSync(join(s.root, 'plan.json'), JSON.stringify(s.plan));
+    let seen: SendQueryOptions | undefined;
+    const f = fake(opts => ((seen = opts), success));
+    await collect(
+      wrapPolicyProvider(f, 'grok', () => f.sendQuery).sendQuery('p', s.root, undefined, {
+        env: { ...grokReady(s.root), SA_POLICY_PATH: s.policyPath },
+        nodeConfig: { nodeId: 'code-core' },
+      })
+    );
+    expect([
+      seen?.env?.SUPERAGENT_ROLE,
+      seen?.env?.MAX_THINKING_TOKENS,
+      seen?.nodeConfig?.denied_tools,
+    ]).toEqual(['general', undefined, undefined]);
+    expect(seen?.nodeConfig?.effort).toBeDefined();
+    expect(seen?.env?.SA_CODEX_EFFORT).toBe(seen?.nodeConfig?.effort);
+  });
+});
+
+test('grok dirty worktree downgrades to unknown without replay while clean quota failure trips and fails over', async () => {
+  const s = runtimeFixture(),
+    repo = gitRepo(s.root),
+    grok = 'grok-4.7',
+    claude = pool[2].model;
+  s.tiers.routing.coder.models = [grok, claude];
+  const db = new Database(join(s.root, 'archon.db'));
+  db.run('UPDATE remote_agent_workflow_runs SET working_path=?', [repo]);
+  db.close();
+  await inRuntime(s.root, async () => {
+    writeFileSync(
+      join(s.root, 'model-routing.json'),
+      JSON.stringify({ coder: s.tiers.routing.coder })
+    );
+    writeFileSync(
+      s.policyPath,
+      JSON.stringify(snapshotPolicy(loadModelRouting('auto', s.tiers).tiers))
+    );
+    let fallbackCalls = 0;
+    const dispatch = (dirty: boolean) =>
+      collect(
+        wrapPolicyProvider(
+          {
+            ...fake(() => success),
+            async *sendQuery(_p, dir) {
+              if (dirty) writeFileSync(join(dir, 'dirty.txt'), 'wip');
+              yield {
+                type: 'result',
+                isError: true,
+                failure: { class: 'quota_exhausted', evidence: 'insufficient credits' },
+              };
+              yield { type: 'settled' };
+            },
+          },
+          'grok',
+          () => fake(() => (fallbackCalls++, success)).sendQuery
+        ).sendQuery('p', repo, undefined, {
+          model: grok,
+          env: { ...grokReady(s.root), SA_POLICY_PATH: s.policyPath },
+          nodeConfig: { nodeId: 'code-core' },
+        })
+      );
+    expect((await dispatch(true)).at(-2)).toMatchObject({
+      failure: { class: 'unknown', evidence: expect.stringContaining('工作树已变更') },
+    });
+    expect([fallbackCalls, readGrokHealth().state]).toEqual([0, 'down']);
+    writeFileSync(
+      join(s.root, 'grok-health.json'),
+      JSON.stringify({ state: 'up', probe_failures: 0 })
+    );
+    expect((await dispatch(false)).at(-2)).toMatchObject({ type: 'result', text: 'done' });
+    expect([fallbackCalls, readGrokHealth().state]).toEqual([1, 'down']);
+  });
 });

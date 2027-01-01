@@ -3390,3 +3390,57 @@ test('generated resync records pre-merge HEAD and diff-resync passes it as INPUT
     engine.mockRestore();
   }
 });
+
+test('single:grok and offline grok-lead emit @sa-grok-coder while default auto allocates zero grok', async () => {
+  installSuperagentSpi();
+  const plan = { ...structuredClone(fixture), repo: gitRepo(tmp()) },
+    tiers = loadTiers();
+  const engine = spyOn(coord, 'cleanEngine').mockReturnValue('fixture');
+  try {
+    const autoGen = generate({ ...plan, mode: 'auto' }, 'grok-auto');
+    expect(
+      (await loadWorkflowRunConfigFile(autoGen.config)).layer.aliases?.['@sa-grok-coder']
+    ).toBeUndefined();
+    expect(Object.values(autoGen.coder_routes ?? {}).every(r => r.vendor !== 'grok')).toBe(true);
+    const singleGen = generate({ ...plan, mode: 'single:grok' }, 'grok-single');
+    const singleCfg = (await loadWorkflowRunConfigFile(singleGen.config)).layer.aliases ?? {};
+    expect(singleCfg['@sa-grok-coder']).toEqual({
+      provider: 'grok',
+      model: tiers.routing.grok!.code![0],
+    });
+    expect(singleCfg['@sa-coder'].provider).toBe('codex');
+    const wf = Bun.YAML.parse(
+      readFileSync(
+        join(singleGen.dir, '.archon/workflows', singleGen.workflow, `${singleGen.workflow}.yaml`),
+        'utf8'
+      )
+    );
+    expect(nodesOf(wf).find(n => n.id === 'code-core')).toMatchObject({
+      model: '@sa-grok-coder',
+      effort: expect.any(String),
+    });
+    const custom = structuredClone(tiers);
+    custom.routing.coder = { models: ['gpt-6.2-sol', 'grok-4.7', 'claude-opus-5-5'] };
+    const offState = {
+      budget: { degraded: false, notice: '' },
+      claude: { state: 'up' as const, probe_failures: 0 },
+      offline: ['codex' as const],
+    };
+    const offGen = generate(
+      { ...plan, mode: 'auto' },
+      'grok-offline',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      offState,
+      custom
+    );
+    expect(
+      (await loadWorkflowRunConfigFile(offGen.config)).layer.aliases?.['@sa-grok-coder']
+    ).toEqual({ provider: 'grok', model: 'grok-4.7' });
+  } finally {
+    engine.mockRestore();
+  }
+}, 60_000);

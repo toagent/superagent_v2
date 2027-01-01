@@ -9,6 +9,7 @@ import {
   type Tiers,
 } from './config';
 import { capsOf, milestones, type Caps, type Plan, type Pkg } from './plan';
+import { isEffortRung } from '@archon/provider-contract';
 import { workflowLaunchPolicy, type LaunchPolicy } from '@archon/providers/launch-policy';
 import { reviewRoundLimit } from '../templates/.archon/scripts/sa-check';
 
@@ -264,7 +265,11 @@ export function executionLaunch(descriptor: ExecutionDescriptor, candidate: Alia
 }
 
 export function executionNode(descriptor: ExecutionDescriptor, candidate: Alias) {
-  if (candidate.provider === 'agy' || candidate.provider === 'grok') return {};
+  if (candidate.provider === 'agy') return {};
+  if (candidate.provider === 'grok') {
+    if (!isEffortRung(candidate.effort)) throw new Error('execution: unsupported effort');
+    return { effort: candidate.effort };
+  }
   return {
     ...workflowLaunchPolicy(executionLaunch(descriptor, candidate), candidate.provider),
   };

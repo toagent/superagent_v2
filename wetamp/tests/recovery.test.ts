@@ -22,6 +22,7 @@ import { executionOwnership, recoverySnapshot, unknownEffects } from '../src/rec
 import { loadTiers, snapshotPolicy, WETAMP } from '../src/config';
 import { gitRepo, fixtureEnv, sh, tmp } from './helpers';
 import {
+  attemptIdentity,
   validateRecovery,
   recoveryHash,
   ledgerOf,
@@ -379,6 +380,57 @@ function checkRecovery(limit: number): void {
     setJob(job);
     actor.native.path += '.missing';
     expect(() => run(neon)).toThrow('native registry binding');
+    writeFileSync(path, originalJob);
+    expect(
+      attemptIdentity(
+        [{ id: 'g1', node: 'code-a', provider: 'grok', model: 'grok-4.7', status: 'started' }],
+        'code-a',
+        undefined,
+        true
+      )
+    ).toEqual({ model: 'grok-4.7', strength: 'pinned' });
+    expect(
+      attemptIdentity(
+        [{ id: 'g2', node: 'code-a', provider: 'grok', model: 'grok-4.7', status: 'completed' }],
+        'code-a',
+        undefined,
+        false
+      )
+    ).toEqual({ model: null, strength: 'unknown' });
+    const grokJob = {
+      ...JSON.parse(originalJob),
+      kind: 'grok',
+      model: 'grok-4.7',
+      grok_input_sha256: recoveryHash(job.card),
+    };
+    const grokNative = join(jobs, `${grokJob.id}.grok.jsonl`),
+      grokRec = structuredClone(e),
+      grokActor = grokRec.rounds[0].authors[0];
+    writeFileSync(
+      grokNative,
+      [
+        { type: 'system', subtype: 'init', session_id: grokJob.session_id, model: grokJob.model },
+        { type: 'result', subtype: 'success', result: 'ok', session_id: grokJob.session_id },
+      ]
+        .map(ev => JSON.stringify(ev))
+        .join('\n')
+    );
+    grokActor.native = { path: grokNative, sha256: recoveryHash(grokNative) };
+    const setGrokJob = (record: unknown) => {
+      writeFileSync(path, JSON.stringify(record));
+      grokActor.job.sha256 = recoveryHash(path);
+    };
+    setGrokJob(grokJob);
+    expect(run(grokRec).identity.authors).toContainEqual({
+      model: 'grok-4.7',
+      strength: 'provider',
+    });
+    setGrokJob({ ...grokJob, grok_input_sha256: '' });
+    expect(() => run(grokRec)).toThrow('native identity binding');
+    setGrokJob(grokJob);
+    writeFileSync(grokNative, readFileSync(grokNative, 'utf8') + '\n{"type":"assistant"}');
+    grokActor.native.sha256 = recoveryHash(grokNative);
+    expect(() => run(grokRec)).toThrow('recovery: grok event after result');
     writeFileSync(path, originalJob);
   }
   // prettier-ignore

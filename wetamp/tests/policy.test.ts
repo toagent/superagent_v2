@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import * as providerRegistry from '@archon/providers/registry';
 import { configurePolicyDispatchDefaults, executePolicy } from '@archon/workflows/policy-dispatch';
 import * as spi from '../src/spi';
+import { grokCapabilities } from '../src/grok-provider';
 import {
   assertSQLite,
   loadTiers,
@@ -524,4 +525,31 @@ test('worker_turn_budget policy defaults are snapshotted and hashed', () => {
     by_size: { ...expected.by_size, S: { warn: 20, max: 35 } },
   };
   expect(snapshotPolicy(altered).hash).not.toBe(frozen.hash);
+});
+
+test('grok SPI registration validates models and wires managed dispatch middleware', () => {
+  providerRegistry.clearRegistry();
+  try {
+    spi.registerSuperagentProviders();
+    spi.registerSuperagentProviders();
+    const reg = providerRegistry.getRegistration('grok');
+    expect(reg).toMatchObject({
+      displayName: 'Grok CLI',
+      builtIn: true,
+      capabilities: grokCapabilities,
+    });
+    expect(reg.credentials.kind === 'static' ? reg.credentials.specs[0].kinds : []).toEqual([
+      'ambient',
+    ]);
+    expect([reg.parseConfig({}, 'run'), reg.parseConfig({ model: 'grok-4.7' }, 'run')]).toEqual([
+      {},
+      { model: 'grok-4.7' },
+    ]);
+    expect(() => reg.parseConfig({ model: 'gpt-6.2-sol' }, 'run')).toThrow('Grok');
+    expect(() => reg.parseConfig({ model: 'grok-4.7', extra: true }, 'run')).toThrow();
+    const next = async function* () {};
+    expect(spi.createSuperagentDispatchMiddleware()('grok', next)).not.toBe(next);
+  } finally {
+    providerRegistry.clearRegistry();
+  }
 });

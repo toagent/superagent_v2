@@ -2674,8 +2674,8 @@ export function attemptIdentity(
   if (!attempt) return identityOf(binding);
   if (attempt.status !== 'completed' && !author) return { model: null, strength: 'unknown' };
   if (attempt.resolved) return { model: attempt.resolved, strength: 'provider' };
-  // agy 仅在收到 provider 回执时才有实际模型，派发时已钉住作者候选。
-  return (attempt.provider === 'agy' && author) ||
+  // agy 与 grok 仅在收到 provider 回执时才有实际模型，派发时已钉住作者候选。
+  return ((attempt.provider === 'agy' || attempt.provider === 'grok') && author) ||
     (attempt.provider === 'codex' &&
       (attempt.status === 'completed' || attempt.rerouted_models !== undefined))
     ? { model: attempt.model, strength: 'pinned' }
@@ -2913,21 +2913,24 @@ export function validateRecovery(
   ];
   const actor = (a: RecoveryActor, role: 'general' | 'strategist') => {
     require(a.job.path === join(jobs, `${a.job_id}.json`), 'job registry binding');
-    const j = source(a.job) as import('../../../src/jobs').Job;
+    const j = source(a.job) as Omit<import('../../../src/jobs').Job, 'kind'> & {
+      kind: import('../../../src/jobs').Kind | 'grok';
+      grok_input_sha256?: string;
+    };
     require(j.id === a.job_id &&
       j.state === 'done' &&
       j.exit_code === 0 &&
       j.role === role &&
       j.session_id &&
       j.card, 'job not qualified');
-    if (j.kind === 'agy')
+    if (j.kind === 'agy' || j.kind === 'grok')
       require(role === 'general' &&
-        a.native.path === join(jobs, `${j.id}.agy.jsonl`), 'native registry binding');
+        a.native.path === join(jobs, `${j.id}.${j.kind}.jsonl`), 'native registry binding');
     const n = nativeEvidence(bytes(a.native), j.kind);
+    const inputSha = j.kind === 'agy' ? j.agy_input_sha256 : j.grok_input_sha256;
     const inputBound =
-      j.kind === 'agy'
-        ? j.model === n.models[0] &&
-          Boolean(j.agy_input_sha256 && recoveryHash(j.card) === j.agy_input_sha256)
+      j.kind === 'agy' || j.kind === 'grok'
+        ? j.model === n.models[0] && Boolean(inputSha && recoveryHash(j.card) === inputSha)
         : n.inputs.includes(j.card);
     require(n.sessions.length === 1 &&
       n.sessions[0] === j.session_id &&

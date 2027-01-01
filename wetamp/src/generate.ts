@@ -313,8 +313,14 @@ export function buildWorkflow(
         ).candidates[0];
     return {
       ...executionNode(descriptor, candidate),
-      ...(descriptor.coder || candidate.provider === 'agy'
-        ? { model: descriptor.coder ? coderAlias(candidate.model, tiers) : '@sa-agy-coder' }
+      ...(descriptor.coder || candidate.provider === 'agy' || candidate.provider === 'grok'
+        ? {
+            model: descriptor.coder
+              ? coderAlias(candidate.model, tiers)
+              : candidate.provider === 'grok'
+                ? '@sa-grok-coder'
+                : '@sa-agy-coder',
+          }
         : {}),
       ...(descriptor.role !== 'review' && candidate.provider === 'claude'
         ? { maxBudgetUsd: tiers.policy.coder_budget_usd.claude }
@@ -2018,6 +2024,12 @@ export function generate(
   const lead = resolveRoute(tiers, plan.console ?? 'claude', plan.mode, 'code', 'G1', 1, [], state)
     .candidates[0];
   const neonCoder = lead.provider === 'agy' ? lead : undefined;
+  const grokCoder =
+    lead.provider === 'grok'
+      ? lead
+      : plan.mode === 'single:grok'
+        ? resolveRoute(tiers, 'grok', 'single:grok', 'code', 'G1', 1, [], state).candidates[0]
+        : undefined;
   const geminiOffline = state.offline?.includes('gemini');
   const gemini = plan.gemini_review && !geminiOffline ? tiers.routing.gemini?.review[0] : undefined;
   if (plan.gemini_review && !gemini)
@@ -2058,6 +2070,9 @@ export function generate(
       ),
       ...(neonCoder
         ? { '@sa-agy-coder': { provider: neonCoder.provider, model: neonCoder.model } }
+        : {}),
+      ...(grokCoder
+        ? { '@sa-grok-coder': { provider: grokCoder.provider, model: grokCoder.model } }
         : {}),
       ...(gemini ? { '@sa-gemini-review': { provider: 'gemini', model: gemini } } : {}),
     },
