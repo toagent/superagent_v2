@@ -9,6 +9,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -798,3 +799,60 @@ test('promote reuses acceptance receipt CAS with zero rerun and misses on script
   expect(promote(fifth, undefined, deps).sha).toBe(fifth);
   expect(readFileSync(trace, 'utf8').trim()).toBe('ok');
 }, testTimeout(180_000));
+
+// prettier-ignore
+test('autoPromote defers on active primary-checkout runs and resumes once completed', () => {
+  const f = sourceFixture(), first = f.sha(), sa = process.env.SUPERAGENT_HOME!, archonDir = process.env.ARCHON_HOME!;
+  promote(first, f.evidence);
+  delete process.env.SA_ENGINE_AUTO_PROMOTE;
+  const second = commit(f.source, 'second'), marker = join(sa, 'engine/promotions', `${second}.json`);
+  recordVerify(second, first);
+  mkdirSync(join(sa, 'runs'), { recursive: true });
+  mkdirSync(archonDir, { recursive: true });
+  const link = join(f.root, 'source-link');
+  symlinkSync(f.source, link);
+  const db = new Database(join(archonDir, 'archon.db'));
+  db.run('create table remote_agent_workflow_runs (id text, status text)');
+  db.run("insert into remote_agent_workflow_runs values ('archon-primary', 'running')");
+  writeFileSync(join(sa, 'runs', 'primary.json'), JSON.stringify({ run_id: 'primary', archon_run_id: 'archon-primary', repo: join(f.root, 'other'), delivery: { checkout: link } }));
+  let spawned = 0;
+  const deps = { spawn: () => (spawned++, { pid: 424242, unref: () => {} }), inspect: () => ({ state: 'online', start: 'Mon Oct 20 00:00:00 2026' } as const) };
+  try {
+    for (const status of ['running', 'pending', 'paused']) {
+      db.run('update remote_agent_workflow_runs set status = ? where id = ?', [status, 'archon-primary']);
+      expect(autoPromote(deps)).toEqual({ sha: second, promoted: false, deferred: 'active_runs' });
+      expect(spawned).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+    }
+    db.run("update remote_agent_workflow_runs set status = 'completed' where id = 'archon-primary'");
+    expect(autoPromote(deps)).toEqual({ sha: second, promoted: false });
+    expect(spawned).toBe(1);
+    expect(JSON.parse(readFileSync(marker, 'utf8')).status).toBe('running');
+  } finally { db.close(); }
+}, testTimeout(60_000));
+
+// prettier-ignore
+test('autoPromote ignores active runs in other repos, rejected runs, and unknown states', () => {
+  const f = sourceFixture(), first = f.sha(), sa = process.env.SUPERAGENT_HOME!, archonDir = process.env.ARCHON_HOME!;
+  promote(first, f.evidence);
+  delete process.env.SA_ENGINE_AUTO_PROMOTE;
+  const second = commit(f.source, 'second'), marker = join(sa, 'engine/promotions', `${second}.json`);
+  recordVerify(second, first);
+  mkdirSync(join(sa, 'runs'), { recursive: true });
+  mkdirSync(archonDir, { recursive: true });
+  const otherRepo = join(f.root, 'other-repo');
+  mkdirSync(otherRepo, { recursive: true });
+  const db = new Database(join(archonDir, 'archon.db'));
+  db.run('create table remote_agent_workflow_runs (id text, status text)');
+  db.run("insert into remote_agent_workflow_runs values ('archon-other', 'running'), ('archon-rej', 'running')");
+  writeFileSync(join(sa, 'runs', 'other.json'), JSON.stringify({ run_id: 'other', archon_run_id: 'archon-other', repo: otherRepo }));
+  writeFileSync(join(sa, 'runs', 'rej.json'), JSON.stringify({ run_id: 'rej', archon_run_id: 'archon-rej', repo: f.source, rejected: 'archon-rej' }));
+  writeFileSync(join(sa, 'runs', 'missing.json'), JSON.stringify({ run_id: 'missing', archon_run_id: 'archon-missing', repo: f.source }));
+  let spawned = 0;
+  const deps = { spawn: () => (spawned++, { pid: 424242, unref: () => {} }), inspect: () => ({ state: 'online', start: 'Mon Oct 20 00:00:00 2026' } as const) };
+  try {
+    expect(autoPromote(deps)).toEqual({ sha: second, promoted: false });
+    expect(spawned).toBe(1);
+    expect(JSON.parse(readFileSync(marker, 'utf8')).status).toBe('running');
+  } finally { db.close(); }
+}, testTimeout(60_000));

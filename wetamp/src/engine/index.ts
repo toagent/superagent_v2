@@ -51,7 +51,7 @@ export const ENGINE_PROTOCOL_VERSION = 1;
 export const POST_PROMOTION_VERIFY_SHARD_COUNT = 24;
 export const VERIFY_SHARD_CONCURRENCY = 3;
 export const ENGINE_ACTION_USAGE =
-  'promote <sha> [--bootstrap-evidence <path>] | verify <sha> --base <base-sha> | probe [G1|G2] | rollback | status | continuation <run> | hold <on|off|status> | adopt <run> <sha>';
+  'promote <sha> [--bootstrap-evidence <path>] | verify <sha> --base <base-sha> | probe [G1|G2] | rollback | status [--all] | continuation <run> | hold <on|off|status> | adopt <run> <sha>';
 
 export interface EngineReceipt {
   sha: string;
@@ -299,6 +299,7 @@ interface EngineLedger {
   run_id: string;
   archon_run_id: string;
   repo: string;
+  delivery?: { checkout?: string; branch?: string };
   engine_snapshot?: string;
   engine_snapshot_identity?: EngineSnapshotIdentity;
   rejected?: string;
@@ -1582,7 +1583,29 @@ export function adoptEngineSnapshot(
   }
 }
 
-export function engineStatus(): Record<string, unknown> {
+const ACTIVE_RUN_STATES = new Set(['running', 'pending', 'paused']);
+
+function hasActivePrimaryRun(): boolean {
+  const ledgers = runLedgers();
+  if (ledgers.length === 0) return false;
+  const primary = canonicalSnapshot(primaryCheckout());
+  const statuses = runStatuses();
+  return ledgers.some(ledger => {
+    if (ledger.rejected === ledger.archon_run_id) return false;
+    const target = ledger.delivery?.checkout ?? ledger.repo;
+    if (!target || canonicalSnapshot(target) !== primary) return false;
+    try {
+      const state = statuses
+        ? (statuses.get(ledger.archon_run_id) ?? 'unknown')
+        : getRun(ledger.archon_run_id, ledger.repo).status;
+      return ACTIVE_RUN_STATES.has(state);
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function engineStatus(options: { all?: boolean } = {}): Record<string, unknown> {
   const current = currentEngineSnapshot();
   const counts: Record<string, Record<string, number>> = {};
   const statuses = runStatuses();
@@ -1626,6 +1649,24 @@ export function engineStatus(): Record<string, unknown> {
     // Status remains available when the release ref is missing.
   }
   const verified = receipts();
+  const rejectedShas = rejected();
+  const presentSnapshot = (sha: string): boolean => existsSync(join(root(), sha));
+  const visibleReceipts = options.all
+    ? verified
+    : verified.filter(item => item.sha === currentSha || presentSnapshot(item.sha));
+  const recentReceiptShas = new Set(verified.slice(-10).map(item => item.sha));
+  const visibleRuns = options.all
+    ? counts
+    : Object.fromEntries(
+        Object.entries(counts).filter(
+          ([key, states]) =>
+            key === 'bootstrap' ||
+            key === currentSha ||
+            presentSnapshot(key) ||
+            recentReceiptShas.has(key) ||
+            Object.keys(states).some(state => ACTIVE_RUN_STATES.has(state))
+        )
+      );
   return {
     current,
     version,
@@ -1634,16 +1675,19 @@ export function engineStatus(): Record<string, unknown> {
     verify,
     hold: engineHold(),
     protocol_version: ENGINE_PROTOCOL_VERSION,
-    snapshots: verified.map(item => ({
+    snapshots: visibleReceipts.map(item => ({
       sha: item.sha,
       identity: item.sha === currentSha ? 'current' : 'served',
       receipt: item,
-      rejected: rejected().includes(item.sha),
+      rejected: rejectedShas.includes(item.sha),
       runs: counts[item.sha] ?? {},
     })),
-    receipts: verified,
-    rejected: rejected(),
-    runs: counts,
+    snapshots_total: verified.length,
+    receipts: visibleReceipts,
+    receipts_total: verified.length,
+    rejected: rejectedShas,
+    runs: visibleRuns,
+    runs_total: Object.keys(counts).length,
   };
 }
 
@@ -1671,7 +1715,12 @@ export function engineCommand(args: string[]): unknown {
     return runVerify(sha ?? '', args[baseIndex + 1]);
   }
   if (action === 'rollback') return rollback();
-  if (action === 'status') return engineStatus();
+  if (action === 'status') {
+    const rest = args.slice(1);
+    if (rest.length > 0 && (rest.length !== 1 || rest[0] !== '--all'))
+      throw new Error('usage: superagent engine status [--all]');
+    return engineStatus({ all: rest[0] === '--all' });
+  }
   if (action === 'continuation') return continuationOnCurrent(sha ?? '');
   if (action === 'hold') {
     if (sha === 'status') return { hold: engineHold() };
@@ -1709,7 +1758,9 @@ export interface AutoPromoteDependencies {
 
 export function autoPromote(
   dependencies: AutoPromoteDependencies = {}
-): { sha: string; promoted: boolean; held?: boolean; error?: string } | undefined {
+):
+  | { sha: string; promoted: boolean; held?: boolean; deferred?: 'active_runs'; error?: string }
+  | undefined {
   const current = currentEngineSnapshot();
   if (process.env.SA_ENGINE_AUTO_PROMOTE === '0' || current === undefined) return undefined;
   const hold = engineHold();
@@ -1751,6 +1802,7 @@ export function autoPromote(
         error: `${prior.error ?? 'promotion failed'}; retry: superagent engine promote ${sha}`,
       };
     }
+    if (hasActivePrimaryRun()) return { sha, promoted: false, deferred: 'active_runs' };
     const promotionLock = lock(join(root(), 'engine.lock'));
     if (!promotionLock.ok) return { sha, promoted: false };
     promotionLock.release();

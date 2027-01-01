@@ -21,7 +21,7 @@
 
 引擎首次晋升从 `1.0.0` 起步。后续以候选提交祖先中的最高版本为基准，取该版本之后已合入 run 的最高 bump。
 晋升成功时只打本地 annotated tag `superagent-vA.B.C`，绝不 push。
-`superagent engine status` 显示当前版本、主检出 HEAD 是否同步（`source_in_sync`）和打标签失败时的 `version_error`。
+`superagent engine status` 显示当前版本、主检出 HEAD 是否同步（`source_in_sync`）和打标签失败时的 `version_error`，默认精简已回收历史收据（保留现存快照、活跃 run 与最近 10 条收据 SHA，并附 `snapshots_total`/`receipts_total`/`runs_total`）；需查看全量历史时使用 `superagent engine status --all`。
 
 ## 全局工作入口
 

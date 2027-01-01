@@ -14,6 +14,7 @@ import {
   adoptEngineSnapshot,
   assertEngineAccess,
   continuationOnCurrent,
+  engineCommand,
   engineStatus,
   runningEngineSnapshot,
   type EngineReceipt,
@@ -257,4 +258,59 @@ test('snapshot gc resolves symlinked homes and fails closed on an unreadable led
     action: 'skipped',
   });
   expect(existsSync(join(engine, first))).toBe(true);
+});
+
+test('engineStatus compacts retired history by default and returns full view with --all', () => {
+  const { sa, engine } = engineHome();
+  const shas = Array.from({ length: 80 }, (_, i) => i.toString(16).padStart(40, '0'));
+  for (const [index, sha] of shas.entries()) {
+    const at = new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString();
+    writeFileSync(
+      join(engine, 'receipts', `${sha}.json`),
+      JSON.stringify({
+        sha,
+        protocol_version: 1,
+        acceptance_hash: 'accepted',
+        results: [{ command: 'wetamp/scripts/engine-acceptance.sh', exit: 0, duration_ms: 1200 }],
+        at,
+      })
+    );
+    ledger(sa, `done-${index}`, { snapshot: join(engine, sha) });
+  }
+  const activeSha = shas[0],
+    servedSha = shas[5],
+    currentSha = shas[79];
+  mkdirSync(join(engine, servedSha));
+  mkdirSync(join(engine, currentSha));
+  symlinkSync(join(engine, currentSha), join(engine, 'current'));
+  ledger(sa, 'active-old', { snapshot: join(engine, activeSha) });
+  ledger(sa, 'boot-run');
+  query = spyOn(archon, 'getRun').mockImplementation(id => ({
+    id,
+    status: id === 'archon-active-old' ? 'running' : 'completed',
+  }));
+
+  const compact = engineCommand(['status']) as {
+    snapshots: { sha: string }[];
+    snapshots_total: number;
+    receipts: { sha: string }[];
+    receipts_total: number;
+    runs: Record<string, Record<string, number>>;
+    runs_total: number;
+  };
+  const full = engineCommand(['status', '--all']) as typeof compact;
+
+  expect(compact.snapshots.map(item => item.sha)).toEqual([servedSha, currentSha]);
+  expect(compact.receipts.map(item => item.sha)).toEqual([servedSha, currentSha]);
+  expect(compact).toMatchObject({ snapshots_total: 80, receipts_total: 80, runs_total: 81 });
+  expect(compact.runs[activeSha]).toEqual({ completed: 1, running: 1 });
+  expect(compact.runs.bootstrap).toEqual({ completed: 1 });
+  expect(compact.runs[servedSha]).toEqual({ completed: 1 });
+  expect(compact.runs[shas[70]]).toEqual({ completed: 1 });
+  expect(compact.runs[shas[1]]).toBeUndefined();
+  expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length * 0.05);
+  expect(full.snapshots).toHaveLength(80);
+  expect(full.receipts).toHaveLength(80);
+  expect(Object.keys(full.runs)).toHaveLength(81);
+  expect(existsSync(join(engine, 'receipts', `${shas[1]}.json`))).toBe(true);
 });

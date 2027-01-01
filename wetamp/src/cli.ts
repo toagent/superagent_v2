@@ -4874,6 +4874,7 @@ export function main(argv: string[]): number {
           ? ['--bootstrap-evidence', a.flags['bootstrap-evidence']]
           : []),
         ...(a.flags.base ? ['--base', a.flags.base] : []),
+        ...(a.flags.all ? ['--all'] : []),
       ]);
       print(result);
       return a._[1] === 'probe' && !(result as { ok?: boolean }).ok ? 1 : 0;

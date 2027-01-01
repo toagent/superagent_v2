@@ -363,7 +363,7 @@ export const CLI_COMMAND_USAGE: readonly CommandUsage[] = [
     command: 'engine',
     audience: 'operator',
     positionals: ENGINE_ACTION_USAGE,
-    flags: ['bootstrap-evidence', 'base', 'console', 'scenario', 'matrix', 'parallel'],
+    flags: ['bootstrap-evidence', 'base', 'all', 'console', 'scenario', 'matrix', 'parallel'],
   },
   { command: 'heartbeat', audience: 'operator', flags: ['watch', 'cwd', 'all'] },
   {
