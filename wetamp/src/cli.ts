@@ -182,12 +182,15 @@ import {
 import {
   claudeAdmission,
   isAgyAvailable,
+  isGrokAvailable,
   localHealthTime,
   readAgyHealth,
   readClaudeHealth,
+  readGrokHealth,
   refreshClaudeHealth,
 } from './claude-health';
 import { agyLaunch } from './agy-provider';
+import { grokLaunch } from './grok-provider';
 import { launchAgent, orcaBin, syncOrcaDeliveries, type AgentLaunch } from './orca';
 import { mergeLock } from './merge';
 import { engineHash, generate, newRunId, type Continuation } from './generate';
@@ -421,7 +424,7 @@ export function probeOptions(a: Args):
   if (a._.length > 3 || (level !== 'G1' && level !== 'G2'))
     throw new Error('usage: superagent engine probe [G1|G2]');
   const console = CONSOLES.find(c => c === (client ?? 'claude'));
-  if (!console) throw new Error('engine probe --console must be claude|codex|gemini');
+  if (!console) throw new Error(`engine probe --console must be ${CONSOLES.join('|')}`);
   const scenario: ProbeScenario | undefined =
     name === undefined ? 'default' : PROBE_SCENARIOS.find(s => s === name);
   if (!scenario) throw new Error(`engine probe --scenario must be ${PROBE_SCENARIOS.join('|')}`);
@@ -1118,14 +1121,10 @@ export function quickPlan(a: Args): string {
   const acceptTimeout = Number(a.flags['accept-timeout'] ?? 900);
   if (!Number.isSafeInteger(acceptTimeout) || acceptTimeout <= 0)
     throw new Error('quick --accept-timeout must be a positive integer of seconds');
-  const consoleClient = a.flags.console;
-  if (
-    consoleClient !== undefined &&
-    consoleClient !== 'codex' &&
-    consoleClient !== 'claude' &&
-    consoleClient !== 'gemini'
-  )
-    throw new Error('quick --console must be claude|codex|gemini');
+  const consoleClient =
+    a.flags.console === undefined ? undefined : CONSOLES.find(c => c === a.flags.console);
+  if (a.flags.console !== undefined && !consoleClient)
+    throw new Error(`quick --console must be ${CONSOLES.join('|')}`);
   const risk = a.flags.risk ?? 'G1';
   if (risk !== 'G0' && risk !== 'G1' && risk !== 'G2')
     throw new Error('quick --risk must be G0|G1|G2');
@@ -1928,6 +1927,7 @@ function health(cwd?: string, verbose = false, daysRaw?: string): number {
     ...(verbose ? { upstream_files: upstreamFiles } : {}),
     codex_worker: worker ?? 'ok',
     neon_health: readAgyHealth(),
+    grok_health: readGrokHealth(),
     secrets: { ...secrets, transcripts },
     guard_selftest,
     tick,
@@ -4465,9 +4465,16 @@ export function main(argv: string[]): number {
           : refreshClaudeHealth(undefined, undefined, tiers).health,
         state = routeState(tiers, mode, Date.now(), health),
         neon_health = readAgyHealth(),
-        neon_problem = agyLaunch(process.cwd(), process.env).problem;
+        neon_problem = agyLaunch(process.cwd(), process.env).problem,
+        grok_health = readGrokHealth(),
+        grok_problem = grokLaunch(process.cwd(), process.env).problem;
       const distribution = (kind?: 'frontend') =>
-        coderDistribution(tiers, { ...state, agy: neon_health }, undefined, kind);
+        coderDistribution(
+          tiers,
+          { ...state, agy: neon_health, grok: grok_health },
+          undefined,
+          kind
+        );
       const coderShare = distribution();
       const frontendShare = tiers.routing.coder.by_kind?.frontend && distribution('frontend');
       // prettier-ignore
@@ -4478,7 +4485,9 @@ export function main(argv: string[]): number {
         general: (
           mode === 'single:gemini' && tiers.routing.gemini?.code
             ? overrides.gemini
-            : overrides.coder
+            : mode === 'single:grok' && tiers.routing.grok?.code
+              ? overrides.grok
+              : overrides.coder
         )
           ? 'user'
           : 'engine',
@@ -4489,8 +4498,9 @@ export function main(argv: string[]): number {
           ...models,
           sources: Object.fromEntries(Object.keys(models).map(c => [c, sources])),
           budget: state.budget,
-          route_state: { ...state, agy: neon_health },
+          route_state: { ...state, agy: neon_health, grok: grok_health },
           neon_launch_problem: neon_problem,
+          grok_launch_problem: grok_problem,
           coder_share: coderShare,
           ...(frontendShare ? { coder_share_by_kind: { frontend: frontendShare } } : {}),
         });
@@ -4514,15 +4524,20 @@ export function main(argv: string[]): number {
         if (frontendShare) printDistribution('·frontend', frontendShare);
         if (routeNotice(state)) console.log(routeNotice(state));
         if (state.offline?.length) console.log(`已下线厂商：${state.offline.join('、')}`);
-        if (neon_problem) console.log(`Neon 不可派发：${neon_problem}`);
-        if (neon_health.state === 'down')
-          console.log(
-            isAgyAvailable(neon_health)
-              ? 'Neon 冷却结束，下次派发尝试恢复'
-              : `Neon 冷却至 ${localHealthTime(neon_health.next_probe_at)}，跳过 Neon 候选`
-          );
-        else if (!neon_problem)
-          console.log(neon_health.state === 'up' ? 'Neon 可派发' : 'Neon 健康状态未知');
+        for (const [label, healthState, available, problem] of [
+          ['Neon', neon_health, isAgyAvailable(neon_health), neon_problem],
+          ['Grok', grok_health, isGrokAvailable(grok_health), grok_problem],
+        ] as const) {
+          if (problem) console.log(`${label} 不可派发：${problem}`);
+          if (healthState.state === 'down')
+            console.log(
+              available
+                ? `${label} 冷却结束，下次派发尝试恢复`
+                : `${label} 冷却至 ${localHealthTime(healthState.next_probe_at)}，跳过 ${label} 候选`
+            );
+          else if (!problem)
+            console.log(healthState.state === 'up' ? `${label} 可派发` : `${label} 健康状态未知`);
+        }
       }
       return 0;
     }

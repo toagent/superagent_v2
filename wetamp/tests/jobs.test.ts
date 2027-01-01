@@ -26,7 +26,8 @@ import {
 } from '../src/jobs';
 import { loadTiers } from '../src/config';
 import { caller } from '../src/coord';
-import { agyGuardCommand } from '../src/install-hooks';
+import { readGrokHealth } from '../src/claude-health';
+import { agyGuardCommand, grokGuardCommand, grokHooksFile } from '../src/install-hooks';
 import { codexFixtureEnv, gitRepo, hookFixtureEnv, sh, tmp } from './helpers';
 
 test('shell fixtures suppress inherited role/job and dotenv values, preserving explicit overrides', () => {
@@ -137,13 +138,9 @@ describe('ps parsing', () => {
   });
 
   test('classifies supported job clients and treats other commands as generic', () => {
-    expect(['claude', 'codex', 'agy', 'opencode', ''].map(name => kindOf(`/bin/${name}`))).toEqual([
-      'claude',
-      'codex',
-      'agy',
-      'other',
-      'other',
-    ]);
+    expect(
+      ['claude', 'codex', 'agy', 'grok', 'opencode', ''].map(name => kindOf(`/bin/${name}`))
+    ).toEqual(['claude', 'codex', 'agy', 'grok', 'other', 'other']);
   });
 });
 
@@ -1128,6 +1125,38 @@ if (fixture) process.exit(3);
       expect(await p.exited, await new Response(p.stderr as ReadableStream).text()).toBe(1);
       expect(readJobs().jobs.find(j => j.title === fixture)?.execution?.provider).toBe('agy');
     }
+  });
+  // prettier-ignore
+  test('Grok uses native launch flags, records outcome and persists native evidence', async () => {
+    const root = tmp(), prompt = join(root, 'prompt.md'), hooks = grokHooksFile(root, { GROK_HOME: '' });
+    mkdirSync(join(root, '.grok/hooks'), { recursive: true });
+    writeFileSync(hooks, JSON.stringify({ superagent: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: grokGuardCommand() }] }] } }));
+    writeFileSync(prompt, 'fixture grok prompt');
+    writeFileSync(join(root, 'grok'), `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+await Bun.write('args.json', JSON.stringify(args));
+await Bun.write('stdin.txt', await Bun.stdin.text());
+if (process.env.FIXTURE_GROK_FAIL) { console.error('quota_exceeded'); process.exit(2); }
+console.log((await Bun.file(${JSON.stringify(join(WETAMP, 'tests/fixtures/grok/success.ndjson'))}).text())
+  .replaceAll('grok-4', args[args.indexOf('--model') + 1]));
+`, { mode: 0o755 });
+    const env = { PATH: `${root}:${process.env.PATH!}`, ...hookFixtureEnv(root), XDG_STATE_HOME: root, GROK_HOME: '' };
+    const model = loadTiers().routing.grok!.code![0];
+    const auto = run([...promptArgs('grok-auto', 'general', prompt, '--mode', 'single:grok'), '--card', prompt], '', root, env);
+    expect(await auto.exited, await new Response(auto.stderr as ReadableStream).text()).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, 'args.json'), 'utf8'))).toContain('--model');
+    expect(readFileSync(join(root, 'stdin.txt'), 'utf8')).toContain('fixture grok prompt');
+    const rec = readJobs().jobs.find(j => j.title === 'grok-auto')!;
+    const digest = createHash('sha256').update('fixture grok prompt').digest('hex');
+    expect(rec).toMatchObject({ kind: 'grok', model, execution: { provider: 'grok' }, session_id: 's1', grok_input_sha256: digest, receipt: { tokens: { input: 7, output: 3, cacheRead: 4, cacheWrite: 1 } } });
+    expect(existsSync(join(jobsDir, `${rec.id}.grok.jsonl`))).toBe(true);
+    const explicit = run(['job', 'exec', '--title', 'grok-explicit', '--role', 'general', '--mode', 'single:grok', '--', join(root, 'grok'), '-p', 'fixture grok prompt', '--output-format', 'stream-json', '--model', model], '', root, env);
+    expect(await explicit.exited, await new Response(explicit.stderr as ReadableStream).text()).toBe(0);
+    const bad = run(['job', 'exec', '--title', 'grok-bad', '--role', 'general', '--mode', 'single:grok', '--', join(root, 'grok'), '--unknown'], '', root, env);
+    expect(await bad.exited).not.toBe(0);
+    const failed = run(promptArgs('grok-fail', 'general', prompt, '--mode', 'single:grok'), '', root, { ...env, FIXTURE_GROK_FAIL: '1' });
+    expect(await failed.exited).toBe(1);
+    expect(readGrokHealth().state).toBe('down');
   });
   test('automatic roles route to Codex while down and keep prompt bytes out of argv', async () => {
     const root = tmp(),

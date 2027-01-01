@@ -15,6 +15,7 @@ test('models 显示 Neon 冷却原因，models 与 health 输出同一份 JSON �
     cause: { source: 'dispatch', class: 'transient', retries: 0 },
   };
   writeFileSync(join(home, 'agy-health.json'), JSON.stringify(neon));
+  writeFileSync(join(home, 'grok-health.json'), JSON.stringify(neon));
   const run = (...args: string[]) =>
     Bun.spawnSync(
       [process.execPath, '--no-env-file', join(import.meta.dir, '../src/cli.ts'), ...args],
@@ -34,11 +35,20 @@ test('models 显示 Neon 冷却原因，models 与 health 输出同一份 JSON �
         stderr: 'pipe',
       }
     ).stdout.toString();
-  expect(run('models')).toMatch(/Neon 冷却至 .*，跳过 Neon 候选/);
-  expect(run('models')).toContain('Neon 不可派发：找不到 agy 可执行文件');
-  expect(JSON.parse(run('models', '--json')).route_state.agy).toEqual(neon);
-  for (const flags of [[], ['--json']])
-    expect(JSON.parse(run('health', ...flags)).neon_health).toEqual(neon);
+  const modelsText = run('models');
+  expect(modelsText).toMatch(/Neon 冷却至 .*，跳过 Neon 候选/);
+  expect(modelsText).toContain('Neon 不可派发：找不到 agy 可执行文件');
+  expect(modelsText).toMatch(/Grok 冷却至 .*，跳过 Grok 候选/);
+  expect(modelsText).toContain('Grok 不可派发：找不到 grok 可执行文件');
+  const modelsJson = JSON.parse(run('models', '--json'));
+  expect(modelsJson.route_state.agy).toEqual(neon);
+  expect(modelsJson.route_state.grok).toEqual(neon);
+  expect(modelsJson.grok_launch_problem).toContain('找不到 grok 可执行文件');
+  for (const flags of [[], ['--json']]) {
+    const healthJson = JSON.parse(run('health', ...flags));
+    expect(healthJson.neon_health).toEqual(neon);
+    expect(healthJson.grok_health).toEqual(neon);
+  }
 });
 
 test('health 保留 doctor 全部 ✗ 诊断行，且有 GITHUB_TOKEN 时隔离 GH_CONFIG_DIR', () => {

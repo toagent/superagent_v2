@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import * as fs from 'node:fs';
 import * as archonMod from '../src/archon';
 import * as cliMod from '../src/cli';
+import { Intake, intakeRoot } from '../src/intake';
+import { nativeIntake } from '../src/intake-hook';
 
 import {
   classify,
@@ -1720,15 +1722,31 @@ test.each(['verify-a', 'settle-a', 'diff-m1-r3', 'gate-m1-r3'])(
 );
 
 test('quick sets default max_net_lines by size and plan check honors double-runaway --lint-override', () => {
-  const root = tmp(), repo = gitRepo(root), budget = loadTiers().policy.net_lines_budget;
+  const root = tmp(),
+    repo = gitRepo(root),
+    budget = loadTiers().policy.net_lines_budget;
   const saved = [process.env.SUPERAGENT_HOME, process.env.SUPERAGENT_WRITE_ROOTS];
   process.env.SUPERAGENT_HOME = join(root, 'sa');
   process.env.SUPERAGENT_WRITE_ROOTS = root;
   const log = spyOn(console, 'log').mockImplementation(() => undefined);
   try {
     for (const size of ['S', 'M', 'L'] as const) {
-      const path = cliMod.quickPlan(cliMod.parseArgs(['quick', '--repo', repo, '--goal', 'g', '--accept', 'true', '--size', size]));
-      expect((JSON.parse(readFileSync(path, 'utf8')) as Plan).packages[0].max_net_lines).toBe(budget[size]);
+      const path = cliMod.quickPlan(
+        cliMod.parseArgs([
+          'quick',
+          '--repo',
+          repo,
+          '--goal',
+          'g',
+          '--accept',
+          'true',
+          '--size',
+          size,
+        ])
+      );
+      expect((JSON.parse(readFileSync(path, 'utf8')) as Plan).packages[0].max_net_lines).toBe(
+        budget[size]
+      );
     }
     const runaway = fixturePlan(root, repo, p => {
       const pkg = (p.packages as Record<string, unknown>[])[0];
@@ -1740,9 +1758,34 @@ test('quick sets default max_net_lines by size and plan check honors double-runa
     expect(main(['plan', 'check', runaway, '--lint-override', 'justified'])).toBe(0);
   } finally {
     log.mockRestore();
-    if (saved[0] === undefined) delete process.env.SUPERAGENT_HOME; else process.env.SUPERAGENT_HOME = saved[0];
-    if (saved[1] === undefined) delete process.env.SUPERAGENT_WRITE_ROOTS; else process.env.SUPERAGENT_WRITE_ROOTS = saved[1];
+    if (saved[0] === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = saved[0];
+    if (saved[1] === undefined) delete process.env.SUPERAGENT_WRITE_ROOTS;
+    else process.env.SUPERAGENT_WRITE_ROOTS = saved[1];
   }
 });
 
 // prettier-ignore
+test('quick --console, probeOptions and nativeIntake support grok', () => {
+  const root = tmp(), repo = fs.realpathSync(gitRepo(root)), sa = join(root, 'sa');
+  const saved = [process.env.SUPERAGENT_HOME, process.env.SUPERAGENT_WRITE_ROOTS];
+  process.env.SUPERAGENT_HOME = sa;
+  process.env.SUPERAGENT_WRITE_ROOTS = root;
+  const log = spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    const planPath = cliMod.quickPlan(cliMod.parseArgs(['quick', '--repo', repo, '--goal', 'g', '--accept', 'true', '--console', 'grok']));
+    expect((JSON.parse(readFileSync(planPath, 'utf8')) as Plan).console).toBe('grok');
+    expect(() => cliMod.quickPlan(cliMod.parseArgs(['quick', '--repo', repo, '--goal', 'g', '--accept', 'true', '--console', 'other']))).toThrow(/grok/);
+    expect(cliMod.probeOptions(cliMod.parseArgs(['engine', 'probe', '--console', 'grok']))).toMatchObject({ level: 'G1', console: 'grok' });
+    const store = new Intake(intakeRoot(sa, repo));
+    store.apply({ source: 'grok', session: 'gs', message: 'seed', text: 'seed', repo, actor: 'u', owner: 'o' }, [{ kind: 'create', ref: 'a', brief: 'p', acceptance: 'c' }]);
+    const out = nativeIntake({ cwd: repo, session_id: 'gs', hook_event_name: 'UserPromptSubmit', prompt: 'hello grok' }, 'grok', { ...process.env, SUPERAGENT_HOME: sa, SUPERAGENT_ROLE: '', AI_DISPATCH_ROLE: '', TWIN_AGENT_REMOTE: '' }) as { hookSpecificOutput?: { additionalContext?: string } };
+    const ctx = JSON.parse(out.hookSpecificOutput?.additionalContext ?? '{}') as { inputKey?: string; transport?: string };
+    expect(ctx.inputKey).toContain('"grok","gs"');
+    expect(ctx.transport).toContain('Random invocation ID');
+  } finally {
+    log.mockRestore();
+    if (saved[0] === undefined) delete process.env.SUPERAGENT_HOME; else process.env.SUPERAGENT_HOME = saved[0];
+    if (saved[1] === undefined) delete process.env.SUPERAGENT_WRITE_ROOTS; else process.env.SUPERAGENT_WRITE_ROOTS = saved[1];
+  }
+});

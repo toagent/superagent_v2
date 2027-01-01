@@ -20,7 +20,7 @@ import {
   type Responsibility,
 } from './heartbeat';
 import { loadLedger } from './ledger';
-type Client = 'claude' | 'codex';
+type Client = 'claude' | 'codex' | 'grok';
 type Payload = Partial<Record<'session_id' | 'transcript_path', string>>;
 type Quote = Record<'at' | 'text', string> & Partial<Record<'reply', string>>;
 type Run = Record<'run_id' | 'status', string>;
@@ -188,15 +188,26 @@ function safePath(payload: Payload, client: Client): string | null {
   try {
     if (!payload.session_id || !payload.transcript_path) return null;
     const base = envOr(
-        client === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME',
-        join(homedir(), client === 'claude' ? '.claude' : '.codex')
+        client === 'claude' ? 'CLAUDE_CONFIG_DIR' : client === 'grok' ? 'GROK_HOME' : 'CODEX_HOME',
+        join(homedir(), client === 'claude' ? '.claude' : client === 'grok' ? '.grok' : '.codex')
       ),
-      root = realpathSync(join(base, client === 'claude' ? 'projects' : 'sessions'));
+      roots =
+        client === 'grok'
+          ? [join(base, 'sessions'), join(base, 'agent-host', 'sessions')]
+          : [join(base, client === 'claude' ? 'projects' : 'sessions')];
     const file = realpathSync(payload.transcript_path),
-      rel = relative(root, file),
-      suffix = client === 'claude' ? `${payload.session_id}.jsonl` : `-${payload.session_id}.jsonl`;
-    const inside = rel !== '..' && !rel.startsWith(`..${sep}`),
-      named = file.endsWith(`${client === 'claude' ? sep : ''}${suffix}`);
+      suffix = client === 'codex' ? `-${payload.session_id}.jsonl` : `${payload.session_id}.jsonl`;
+    const inside = roots.some(candidate => {
+        try {
+          const rel = relative(realpathSync(candidate), file);
+          return rel !== '..' && !rel.startsWith(`..${sep}`);
+        } catch {
+          return false;
+        }
+      }),
+      named =
+        file.endsWith(`${client === 'codex' ? '' : sep}${suffix}`) ||
+        (client === 'grok' && file.endsWith(`${sep}${payload.session_id}${sep}transcript.jsonl`));
     return statSync(file).isFile() && inside && named ? file : null;
   } catch {
     return null;
@@ -231,10 +242,10 @@ async function facts(path: string, client: Client): Promise<[number, number | nu
     let kind: unknown,
       content = '',
       allowed = true;
-    if (client === 'claude') {
+    if (client === 'claude' || client === 'grok') {
       if (x.type === 'system' && x.subtype === 'compact_boundary') mark(x.timestamp);
-      kind = x.type;
-      content = textOf(objectOf(x.message).content);
+      kind = client === 'grok' ? (x.role ?? x.type) : x.type;
+      content = textOf(objectOf(x.message).content ?? (client === 'grok' ? x.content : undefined));
       allowed =
         !('toolUseResult' in x) &&
         x.isMeta !== true &&

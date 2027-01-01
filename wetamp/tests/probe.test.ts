@@ -37,7 +37,7 @@ const fakeProbe = (missingRunId = false): ReturnType<typeof runProbe> => {
     permission,
     `import { isWithinWriteRoots } from ${JSON.stringify(join(import.meta.dir, '../src/plan.ts'))};
 const { agyConversationId } = require(${JSON.stringify(join(import.meta.dir, '../hooks/identity.cjs'))});
-for (const key of ['ANTIGRAVITY_CONVERSATION_ID', 'ORCA_STRUCTURED_SESSION', 'ORCA_AGENT_SESSION_ID']) {
+for (const key of ['ANTIGRAVITY_CONVERSATION_ID', 'ORCA_STRUCTURED_SESSION', 'ORCA_AGENT_SESSION_ID', 'GROK_SESSION_ID', 'GROK_HOOK_EVENT', 'GROK_HOOK_NAME', 'GROK_WORKSPACE_ROOT']) {
   if (process.env[key] !== '') throw new Error('expected empty probe environment variable: ' + key);
 }
 if (agyConversationId(process.env) !== undefined) throw new Error('unexpected agy conversation');
@@ -68,6 +68,10 @@ test('probe clears inherited agy and Orca session variables for quick and wait',
     ANTIGRAVITY_CONVERSATION_ID: 'host-conversation',
     ORCA_STRUCTURED_SESSION: '1',
     ORCA_AGENT_SESSION_ID: 'host-orca-session',
+    GROK_SESSION_ID: 'host-grok-session',
+    GROK_HOOK_EVENT: 'PreToolUse',
+    GROK_HOOK_NAME: 'guard',
+    GROK_WORKSPACE_ROOT: '/tmp/host-grok',
   };
   const keys = [...Object.keys(session), 'SUPERAGENT_HOME', 'ARCHON_HOME'];
   const previous = keys.map(key => [key, process.env[key]] as const);
@@ -244,4 +248,21 @@ test('matrix compares all shared outcomes', async () => {
   });
   failRepair = false;
   expect(await run()).toMatchObject({ ok: true, consistent: true });
+});
+
+// prettier-ignore
+test('runScenarioProbe supports console=grok and isolates GROK_* session variables', async () => {
+  const root = tmp(), shim = join(root, 'shim'), sa = join(root, 'sa'), art = join(sa, 'archon/artifacts/runs/archon-g');
+  const snapshot = resolve(import.meta.dir, '../..'), commit = Bun.spawnSync(['git', '-C', snapshot, 'rev-parse', 'HEAD']).stdout.toString().trim();
+  mkdirSync(art, { recursive: true }); mkdirSync(join(sa, 'runs'));
+  writeFileSync(join(sa, 'runs/run-g.json'), JSON.stringify({ run_id: 'run-g', engine_commit: commit, engine_snapshot: snapshot, console: 'grok', archon_run_id: 'archon-g' }));
+  writeFileSync(join(art, 'policy-attempts.json'), JSON.stringify([{ id: '1', node: 'code-quick', provider: 'grok', model: 'grok-4.7', status: 'completed' }]));
+  writeFileSync(shim, `#!/bin/sh\n[ "\${GROK_SESSION_ID-u}\${GROK_CUSTOM_SESSION-u}" = "" ] || exit 95\ncase "$1" in quick) echo '{"run_id":"run-g"}' ;; wait) echo '${JSON.stringify({ run_id: 'run-g', state: 'completed', delivery_state: 'published', evidence: art })}' ;; esac\n`, { mode: 0o755 });
+  const prev = { SUPERAGENT_HOME: process.env.SUPERAGENT_HOME, ARCHON_HOME: process.env.ARCHON_HOME, GROK_SESSION_ID: process.env.GROK_SESSION_ID, GROK_CUSTOM_SESSION: process.env.GROK_CUSTOM_SESSION };
+  Object.assign(process.env, { SUPERAGENT_HOME: sa, ARCHON_HOME: join(sa, 'archon'), GROK_SESSION_ID: 's', GROK_CUSTOM_SESSION: 'x' });
+  try {
+    expect(await runScenarioProbe('G1', 'grok', 'simple', shim)).toMatchObject({ ok: true, console: 'grok' });
+  } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });
