@@ -753,8 +753,9 @@ describe('health upstream reporting', () => {
         writeFileSync(join(dir, 'SKILL.md'), 'fixture');
       }
     const previousHome = process.env.HOME;
+    const previousGrokHome = process.env.GROK_HOME;
     process.env.HOME = home;
-    process.env.CLAUDE_CONFIG_DIR = process.env.CODEX_HOME = '';
+    process.env.CLAUDE_CONFIG_DIR = process.env.CODEX_HOME = process.env.GROK_HOME = '';
     const checkSpawn = <
       const In extends Bun.SpawnOptions.Writable = 'ignore',
       const Out extends Bun.SpawnOptions.Readable = 'pipe',
@@ -783,6 +784,8 @@ describe('health upstream reporting', () => {
       spy.mockRestore();
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+      if (previousGrokHome === undefined) delete process.env.GROK_HOME;
+      else process.env.GROK_HOME = previousGrokHome;
     }
   };
   test('dirty upstream gives a reason and count, expanding files only with --verbose', () => {
@@ -805,7 +808,9 @@ describe('health upstream reporting', () => {
     const result = check([]);
     expect(result.code).toBe(1);
     expect(result.json).toMatchObject({ ok: false, upstream_clean: true, upstream_file_count: 0 });
-    expect(result.json.guard_selftest).toHaveLength(3);
+    expect(result.json.guard_selftest.map((entry: { client: string }) => entry.client)).toEqual(
+      Bun.which('grok') ? ['claude', 'codex', 'agy', 'grok'] : ['claude', 'codex', 'agy']
+    );
     expect(result.json).not.toHaveProperty('reason');
     const failed = check([], 0, false, undefined, { ntfy_sync: { ok: false, error: 'offline' } });
     expect(failed.code).toBe(1);
