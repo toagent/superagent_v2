@@ -47,11 +47,14 @@ function recentUsage(file, client = 'claude') {
   let fd;
   try {
     if (client === 'grok') {
-      const session = typeof file === 'string' && file && path.basename(file) === file ? file : path.basename(String(file || ''));
-      if (!session) return null;
+      const raw = typeof file === 'string' ? file.trim() : '';
+      const isUsageFile = raw.endsWith('/usage.json');
+      const session = isUsageFile ? path.basename(path.dirname(raw)) : path.basename(raw);
+      if (!session || session === '.' || session === '..' || (!isUsageFile && raw !== session))
+        return null;
       const home = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
-      const usageFile = String(file).endsWith('/usage.json')
-        ? file
+      const usageFile = isUsageFile
+        ? raw
         : path.join(home, 'agent-host/sessions', session, 'usage.json');
       const usage = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
       const values = [usage.inputTokens, usage.cachedReadTokens ?? 0, usage.cacheCreationTokens ?? 0];
@@ -145,7 +148,7 @@ function contextLimits(role, client, reportedWindow, env = process.env, policy) 
   } else if (client === 'claude') {
     const percent = Number(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE || 95);
     compact = window * (Number.isFinite(percent) && percent > 0 ? percent / 100 : 0.95);
-  } else
+  } else if (client === 'codex')
     try {
       const home = env.CODEX_HOME || path.join(os.homedir(), '.codex'),
         root = fs.readFileSync(path.join(home, 'config.toml'), 'utf8').split(/^\s*\[/m, 1)[0],

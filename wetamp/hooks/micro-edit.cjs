@@ -148,24 +148,28 @@ function plan(client, payload, resolvePath, repositoryFor) {
         edit.kind === 'Delete File'
           ? lines(fs.readFileSync(target, 'utf8')).length
           : Math.max(edit.added, edit.removed);
-    } else if (edit.kind === 'Write') {
+    } else if (['Write', 'write'].includes(edit.kind)) {
       if (typeof input.content !== 'string') throw new Error('Write 缺少 content');
       result.lines += lines(input.content).length;
-    } else if (['Edit', 'MultiEdit'].includes(edit.kind)) {
-      const changes = edit.kind === 'Edit' ? [input] : input.edits;
+    } else if (edit.kind === 'Delete') {
+      result.lines += fs.existsSync(target) ? lines(fs.readFileSync(target, 'utf8')).length : 0;
+    } else if (['Edit', 'MultiEdit', 'StrReplace', 'search_replace'].includes(edit.kind)) {
+      const changes = edit.kind === 'MultiEdit' ? input.edits : [input];
       if (client === 'agy' && (!Array.isArray(changes) || !changes.length))
         throw new Error('缺少编辑列表');
       let content = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
       for (const change of changes || []) {
-        if (typeof change?.old_string !== 'string' || typeof change.new_string !== 'string')
+        const oldText = change?.old_string ?? change?.old_str;
+        const newText = change?.new_string ?? change?.new_str;
+        if (typeof oldText !== 'string' || typeof newText !== 'string')
           throw new Error('Edit 缺少 old/new 文本');
-        const occurrences = change.old_string ? content.split(change.old_string).length - 1 : 1;
+        const occurrences = oldText ? content.split(oldText).length - 1 : 1;
         result.lines +=
-          changedLines(change.old_string, change.new_string) *
+          changedLines(oldText, newText) *
           (change.replace_all ? Math.max(1, occurrences) : 1);
         content = change.replace_all
-          ? content.split(change.old_string).join(change.new_string)
-          : content.replace(change.old_string, change.new_string);
+          ? content.split(oldText).join(newText)
+          : content.replace(oldText, newText);
       }
     } else throw new Error('该工具无法可靠计量微改');
   }

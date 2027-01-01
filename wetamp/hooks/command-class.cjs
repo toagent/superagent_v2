@@ -5,7 +5,7 @@ const { SHELLS, unwrap } = require('./shell.cjs');
 const FILE_READ_TOOLS = ['Read', 'NotebookRead', 'read_file', 'view_file', 'list_dir'];
 const READ_TOOLS = [
   ...FILE_READ_TOOLS,
-  'Grep', 'Glob', 'LS', 'LSP', 'find_by_name', 'grep_search',
+  'Grep', 'Glob', 'grep', 'LS', 'LSP', 'find_by_name', 'grep_search',
   'mcp__cgm-code__*', 'mcp__serena__*',
 ];
 const NEUTRAL = new Set(['cd', 'pwd', 'echo', 'true', 'false', 'which', 'date', 'printf', 'test', '[']);

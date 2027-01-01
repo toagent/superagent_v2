@@ -50,20 +50,27 @@ function cliOf(argv, controller = false) {
   return null;
 }
 
+let cachedGrokAncestor;
 function grokAncestor(parent = process.ppid) {
+  if (parent === process.ppid && cachedGrokAncestor !== undefined) return cachedGrokAncestor;
+  let found = false;
   for (let pid = parent, n = 0; pid > 1 && n < 16; n++) {
     const m = inspectPid(pid);
-    if (!m) return false;
-    if (agentOf(m[3]) === 'grok') return true;
+    if (!m) break;
+    if (agentOf(m[3]) === 'grok') {
+      found = true;
+      break;
+    }
     pid = Number(m[1]);
   }
-  return false;
+  if (parent === process.ppid) cachedGrokAncestor = found;
+  return found;
 }
 function resolveHookClient(declared, env = process.env, payload = {}) {
   if (declared !== 'claude') return declared;
   if (
-    env.GROK_HOOK_EVENT || env.GROK_HOOK_NAME || env.GROK_SESSION_ID || env.GROK_WORKSPACE_ROOT ||
-    /_[a-z0-9]+(?:_|$)/.test(String(payload.hookEventName || ''))
+    env?.GROK_HOOK_EVENT || env?.GROK_HOOK_NAME || env?.GROK_SESSION_ID || env?.GROK_WORKSPACE_ROOT ||
+    /_[a-z0-9]+(?:_|$)/.test(String(payload?.hookEventName || ''))
   ) return 'grok';
   return grokAncestor() ? 'grok' : declared;
 }
@@ -209,7 +216,7 @@ function alive(pid) {
 // roleOf: () => guard's sessionRole (passed in so live.cjs never requires guard.cjs); anything else is stored as null.
 function beat(client, input, roleOf = () => null, env = process.env) {
   try {
-    const session = str(input?.session_id);
+    const session = str(input?.session_id) || (client === 'grok' ? str(env.GROK_SESSION_ID) : null);
     // A subagent call carries the parent's session_id: it must not overwrite the parent's phase.
     if (!session || (str(input.agent_type) && str(input.agent_id))) return;
     const event = String(input.hook_event_name || '');

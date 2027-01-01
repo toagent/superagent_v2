@@ -316,8 +316,8 @@ function reason({
         ? client === 'codex'
           ? microEdit.patchEdits(input).map(edit => edit.file)
           : [input.file_path || input.notebook_path || input.path || input.file]
-        : ['Read', 'NotebookRead', 'read_file', 'Grep', 'Glob', 'LS', 'list_dir', 'view_image'].includes(name)
-          ? [input.file_path || input.notebook_path || input.path]
+        : ['Read', 'NotebookRead', 'read_file', 'Grep', 'Glob', 'grep', 'LS', 'list_dir', 'view_image'].includes(name)
+          ? [input.file_path || input.notebook_path || input.path || input.file]
           : null;
       if (paths)
         for (const file of paths.filter(value => typeof value === 'string' && value)) {

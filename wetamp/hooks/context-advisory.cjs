@@ -121,7 +121,12 @@ function main(input, client = 'claude') {
   let advisory = null;
   if (['UserPromptSubmit', 'PreToolUse'].includes(input?.hook_event_name))
     try {
-      const usage = recentUsage(input.transcript_path, client),
+      const usageSource = client === 'grok'
+        ? (typeof input.transcript_path === 'string' && input.transcript_path.endsWith('/usage.json')
+            ? input.transcript_path
+            : input.session_id || process.env.GROK_SESSION_ID || input.transcript_path)
+        : input.transcript_path;
+      const usage = recentUsage(usageSource, client),
         file = advisoryFile(input, process.env),
         role = require('./guard.cjs').sessionRole(input, client);
       if (usage !== null)

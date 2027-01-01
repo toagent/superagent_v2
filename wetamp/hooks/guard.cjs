@@ -254,7 +254,7 @@ function commanderGate(payload, client, env, text, root) {
     const home = env.HOME || require('node:os').homedir();
     if (toolLabel && fileReadTool(name)) {
       const file =
-        input.file_path ?? input.notebook_path ?? input.path ?? input[redline.AGY_PATH_FIELDS.get(name)];
+        input.file_path ?? input.notebook_path ?? input.path ?? input.file ?? input[redline.AGY_PATH_FIELDS.get(name)];
       if (typeof file === 'string' && file.trim()) {
         const target = resolvePath(path.resolve(payload.cwd, redline.agyPath(redline.expand(file, env))));
         const memory = path.relative(resolvePath(path.join(home, '.claude/projects')), target).split(path.sep);
