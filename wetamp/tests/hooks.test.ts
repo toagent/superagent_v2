@@ -1107,6 +1107,51 @@ function boundary() {
   return { home, repo, env, sh };
 }
 
+test('Grok run_terminal_command 检查云盘和隐私路径', () => {
+  const { guard } = setup();
+  const HOME = tmp();
+  for (const [command, label] of [
+    [`ls "${HOME}/Library/CloudStorage/iCloud Drive"`, 'iCloud'],
+    ['cat ~/.ssh/id_rsa', '隐私'],
+  ]) {
+    const out = guard(
+      'grok',
+      { tool_name: 'run_terminal_command', tool_input: { command } },
+      { HOME }
+    );
+    expect(reason(out)).toContain(label);
+  }
+});
+
+test('Grok read_file 同时检查 target_file 与 resolvedPath', () => {
+  const { guard } = setup();
+  const HOME = tmp();
+  const read = (target_file: string, resolvedPath: string) =>
+    guard('grok', { tool_name: 'read_file', tool_input: { target_file }, resolvedPath }, { HOME });
+  expect(reason(read(join(HOME, 'Library/CloudStorage/iCloud Drive/a'), 'a'))).toContain('iCloud');
+  expect(reason(read('a', join(HOME, '.ssh/id_rsa')))).toContain('隐私');
+});
+
+test('Grok Write 和 search_replace 按真实字段计量微改', () => {
+  const { guard, repo } = setup();
+  const target_file = join(repo, 'a.ts');
+  for (const tool of [
+    { tool_name: 'Write', tool_input: { path: target_file, contents: lines(31) } },
+    {
+      tool_name: 'search_replace',
+      tool_input: { target_file, old_string: 'old', new_string: lines(31) },
+    },
+  ])
+    expect(reason(guard('grok', tool))).toContain('微改超限');
+});
+
+test('Grok spawn_subagent 受指挥官派发门禁约束', () => {
+  const { guard } = setup();
+  expect(
+    reason(guard('grok', { tool_name: 'spawn_subagent', tool_input: { prompt: 'x' } }))
+  ).toContain('G-1');
+});
+
 describe('两条底线', () => {
   test('iCloud aliases, MCP, listing/search and Codex hook payloads; other cloud providers allowed', () => {
     const { home, repo, env, sh } = boundary();

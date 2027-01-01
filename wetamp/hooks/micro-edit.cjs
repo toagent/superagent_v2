@@ -108,7 +108,7 @@ function isEdit(client, name) {
   return client === 'claude'
     ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)
     : client === 'grok'
-      ? ['Edit', 'Write', 'MultiEdit', 'StrReplace', 'search_replace', 'write', 'Delete'].includes(name)
+      ? ['Edit', 'Write', 'MultiEdit', 'StrReplace', 'search_replace', 'write', 'Delete', 'hashline_edit', 'EditNotebook', 'write_file', 'edit_file'].includes(name)
     : name === 'apply_patch';
 }
 function plan(client, payload, resolvePath, repositoryFor) {
@@ -117,7 +117,8 @@ function plan(client, payload, resolvePath, repositoryFor) {
   const edits =
     client === 'codex'
       ? patchEdits(input)
-      : [{ file: input.file_path || input.notebook_path || input.path || input.file, kind: payload.tool_name }];
+      : [{ file: input.file_path || input.notebook_path || input.path || input.file ||
+          input.target_file || input.target_notebook || payload.resolvedPath, kind: payload.tool_name }];
   const result = { lines: 0, files: [], risk: [], newCode: [] };
   for (const edit of edits) {
     if (typeof edit.file !== 'string' || !edit.file) throw new Error('缺少编辑目标路径');
@@ -148,12 +149,13 @@ function plan(client, payload, resolvePath, repositoryFor) {
         edit.kind === 'Delete File'
           ? lines(fs.readFileSync(target, 'utf8')).length
           : Math.max(edit.added, edit.removed);
-    } else if (['Write', 'write'].includes(edit.kind)) {
-      if (typeof input.content !== 'string') throw new Error('Write 缺少 content');
-      result.lines += lines(input.content).length;
+    } else if (['Write', 'write', 'write_file'].includes(edit.kind)) {
+      const content = input.content ?? (client === 'grok' ? input.contents : undefined);
+      if (typeof content !== 'string') throw new Error('Write 缺少 content');
+      result.lines += lines(content).length;
     } else if (edit.kind === 'Delete') {
       result.lines += fs.existsSync(target) ? lines(fs.readFileSync(target, 'utf8')).length : 0;
-    } else if (['Edit', 'MultiEdit', 'StrReplace', 'search_replace'].includes(edit.kind)) {
+    } else if (['Edit', 'MultiEdit', 'StrReplace', 'search_replace', 'edit_file'].includes(edit.kind)) {
       const changes = edit.kind === 'MultiEdit' ? input.edits : [input];
       if (client === 'agy' && (!Array.isArray(changes) || !changes.length))
         throw new Error('缺少编辑列表');

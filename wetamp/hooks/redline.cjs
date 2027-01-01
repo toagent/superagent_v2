@@ -268,6 +268,7 @@ function reason({
   client,
   name,
   input = {},
+  resolvedPath,
   cwd,
   root,
   shell,
@@ -312,15 +313,16 @@ function reason({
       const acpField = client === 'agy' ? AGY_ACP_PATH_FIELDS.get(name) : undefined;
       const paths = client === 'agy'
         ? [field, acpField].filter(Boolean).flatMap(key => strings(input[key])).filter(value => value.trim())
-        : microEdit.isEdit(client, name)
-        ? client === 'codex'
+        : client === 'codex' && microEdit.isEdit(client, name)
           ? microEdit.patchEdits(input).map(edit => edit.file)
-          : [input.file_path || input.notebook_path || input.path || input.file]
-        : ['Read', 'NotebookRead', 'read_file', 'Grep', 'Glob', 'grep', 'LS', 'list_dir', 'view_image'].includes(name)
-          ? [input.file_path || input.notebook_path || input.path || input.file]
-          : null;
+          : microEdit.isEdit(client, name) ||
+            ['Read', 'NotebookRead', 'read_file', 'hashline_read', 'Grep', 'Glob', 'grep',
+              'hashline_grep', 'LS', 'list_dir', 'view_image'].includes(name)
+            ? [input.file_path, input.notebook_path, input.path, input.file, input.target_file,
+                input.target_notebook, input.directory, input.target_directory, resolvedPath]
+            : null;
       if (paths)
-        for (const file of paths.filter(value => typeof value === 'string' && value)) {
+        for (const file of new Set(paths.filter(value => typeof value === 'string' && value.trim()))) {
           let target = file;
           if (client === 'agy') {
             try {

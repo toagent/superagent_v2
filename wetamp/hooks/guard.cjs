@@ -132,7 +132,7 @@ function sessionRole(payload, client, env = process.env) {
   return derivedBy(payload, client, env) ? 'general' : 'commander';
 }
 
-const SHELL_TOOLS = ['Bash', 'Shell', 'run_terminal_cmd', 'exec_command', 'shell_command', 'shell', 'local_shell'];
+const SHELL_TOOLS = ['Bash', 'Shell', 'run_terminal_cmd', 'run_terminal_command', 'exec_command', 'shell_command', 'shell', 'local_shell'];
 // Shell text of a shell tool call; Codex `shell` passes argv, re-quoted here losslessly.
 function shellText(name, input) {
   if (!SHELL_TOOLS.includes(name)) return undefined;
@@ -243,7 +243,8 @@ function commanderGate(payload, client, env, text, root) {
   const shell = SHELL_TOOLS.includes(name) || (client === 'agy' && name === 'run_command');
   const edit =
     client === 'agy' ? AGY_WRITES.has(name) || AGY_EDITS.has(name) : microEdit.isEdit(client, name);
-  const agent = ['claude', 'grok'].includes(client) && ['Agent', 'Task', 'agent'].includes(name);
+  const agent = (client === 'grok' && name === 'spawn_subagent') ||
+    (['claude', 'grok'].includes(client) && ['Agent', 'Task', 'agent'].includes(name));
   try {
     const gate = policy.commander_gate;
     microEdit.validateCommanderGate(gate);
@@ -254,7 +255,8 @@ function commanderGate(payload, client, env, text, root) {
     const home = env.HOME || require('node:os').homedir();
     if (toolLabel && fileReadTool(name)) {
       const file =
-        input.file_path ?? input.notebook_path ?? input.path ?? input.file ?? input[redline.AGY_PATH_FIELDS.get(name)];
+        input.file_path ?? input.notebook_path ?? input.path ?? input.file ?? input.target_file ?? input.target_notebook ?? payload.resolvedPath ??
+        input[redline.AGY_PATH_FIELDS.get(name)];
       if (typeof file === 'string' && file.trim()) {
         const target = resolvePath(path.resolve(payload.cwd, redline.agyPath(redline.expand(file, env))));
         const memory = path.relative(resolvePath(path.join(home, '.claude/projects')), target).split(path.sep);
@@ -331,7 +333,7 @@ function commanderGate(payload, client, env, text, root) {
   }
 }
 
-const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'StrReplace', 'search_replace', 'write', 'Delete']);
+const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'StrReplace', 'search_replace', 'write', 'Delete', 'hashline_edit', 'EditNotebook', 'write_file', 'edit_file']);
 const STUCK_CMD_MSG =
   'G-S 检测到连续重复执行相同命令打转无新进展。禁止原样盲试：请立即换最小定位手段、回退死胡同改动，或将非阻断边缘项记入 deviations 直接收口提交。';
 const WORKER_BUDGET_DEFAULTS = { warn: 85, max: 120 };
@@ -407,7 +409,8 @@ function workerAction(payload, client, env) {
       )].sort();
       if (files.length) target = files.join(',');
     } else if (client !== 'agy' && WORKER_EDIT_TOOLS.has(name)) {
-      const raw = input.file_path || input.notebook_path || input.path || input.file;
+      const raw = input.file_path || input.notebook_path || input.path || input.file ||
+        input.target_file || input.target_notebook || payload.resolvedPath;
       if (typeof raw === 'string' && raw.trim())
         target = resolvePath(path.resolve(cwd, redline.expand(raw, env)));
     }
@@ -701,6 +704,7 @@ function decide(payload, client, env = process.env) {
     input,
     cwd,
     root,
+    resolvedPath: payload.resolvedPath,
     shell: text,
     env,
     onCategory: value => {
@@ -721,7 +725,7 @@ function decide(payload, client, env = process.env) {
     rewrite = {
       hookSpecificOutput: {
         hookEventName: event,
-        ...(client === 'claude' ? {} : { permissionDecision: 'allow' }),
+        ...(client === 'codex' ? { permissionDecision: 'allow' } : {}),
         updatedInput,
       },
     };
