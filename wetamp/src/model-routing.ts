@@ -67,7 +67,7 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
       );
     const routing = { ...overrides };
     delete routing.offline;
-    const { coder } = routing;
+    const { coder, commander, reviewer } = routing;
     if (coder?.share) assertShareTotal(Object.values(coder.share));
     for (const [kind, config] of Object.entries(coder?.by_kind ?? {}))
       assertShareTotal(Object.values(config.share), `/coder/by_kind/${kind}/share`);
@@ -79,6 +79,22 @@ export function loadModelRouting(mode?: string, base = loadTiers()) {
       routing: {
         ...base.routing,
         ...routing,
+        ...(commander
+          ? {
+              commander: {
+                ...commander,
+                by_console: { ...base.routing.commander.by_console, ...commander.by_console },
+              },
+            }
+          : {}),
+        ...(reviewer
+          ? {
+              reviewer: {
+                ...reviewer,
+                by_console: { ...base.routing.reviewer.by_console, ...reviewer.by_console },
+              },
+            }
+          : {}),
         coder: coder
           ? {
               models: base.routing.coder.models,
