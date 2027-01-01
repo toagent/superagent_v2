@@ -12,6 +12,7 @@ import {
   type RouteState,
   WETAMP,
 } from '../src/config';
+import { loadModelRouting } from '../src/model-routing';
 import { tmp } from './helpers';
 
 const cli = (home: string, ...args: string[]) =>
@@ -449,4 +450,40 @@ test('Grok requires explicit selection until a model joins the coder pool', () =
   expect(coderDistribution(tiers, state).share.grok).toBe(0);
   tiers.routing.coder.models.push('grok-5');
   expect(coderDistribution(tiers, { ...state, grok: state.claude }).share.grok).toBe(25);
+});
+
+const loadUserRouting = (data: object) => {
+  const prev = process.env.SUPERAGENT_HOME;
+  process.env.SUPERAGENT_HOME = tmp();
+  try {
+    writeFileSync(join(process.env.SUPERAGENT_HOME, 'model-routing.json'), JSON.stringify(data));
+    return loadModelRouting().tiers.routing;
+  } finally {
+    if (prev === undefined) delete process.env.SUPERAGENT_HOME;
+    else process.env.SUPERAGENT_HOME = prev;
+  }
+};
+
+test('partial 3-console reviewer override keeps base grok pool without pulling by_risk', () => {
+  const base = loadTiers().routing;
+  const rev = { claude: ['claude-opus-5-5'], codex: ['gpt-5.6-sol'], gemini: ['claude-opus-5-5'] };
+  const routing = loadUserRouting({ reviewer: { by_console: rev } });
+  expect(routing.reviewer.by_console).toEqual({ ...rev, grok: base.reviewer.by_console.grok });
+  expect(routing.reviewer.by_risk).toBeUndefined();
+});
+
+test('legacy 3-console full routing file preserves default grok routing pools', () => {
+  const base = loadTiers().routing;
+  const cmd = { claude: ['claude-local'], codex: ['gpt-local'], gemini: ['gemini-local'] };
+  const rev = { claude: ['claude-opus-5-6'], codex: ['gpt-5.6-sol'], gemini: ['claude-opus-5-6'] };
+  const routing = loadUserRouting({
+    commander: { by_console: cmd },
+    coder: { models: ['gpt-6.2-sol', 'claude-opus-5-6', 'gemini-4-neon-high'] },
+    reviewer: { by_console: rev, by_risk: { G0: ['gpt-5.6-sol'] } },
+    gemini: base.gemini,
+  });
+  expect(routing.commander.by_console).toEqual({ ...cmd, grok: base.commander.by_console.grok });
+  expect(routing.reviewer.by_console).toEqual({ ...rev, grok: base.reviewer.by_console.grok });
+  expect(routing.reviewer.by_risk).toEqual({ G0: ['gpt-5.6-sol'] });
+  expect(routing.grok).toEqual(base.grok);
 });
