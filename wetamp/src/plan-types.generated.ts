@@ -181,7 +181,7 @@ export interface Plan {
   /**
    * Selects role routing in tiers.json. Inferred from the initiating client when omitted; defaults to claude for unknown clients.
    */
-  console?: 'claude' | 'codex' | 'gemini';
+  console?: 'claude' | 'codex' | 'gemini' | 'grok';
   /**
    * Prefer Gemini for the formal review nodes of this plan
    */

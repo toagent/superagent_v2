@@ -21,6 +21,8 @@ import type { Pkg } from './plan';
 import { QUERY_TIMEOUT_MS } from './archon';
 import {
   claudeHealthNotice,
+  readGrokHealth,
+  isGrokAvailable,
   isAgyAvailable,
   readAgyHealth,
   readClaudeHealth,
@@ -28,13 +30,14 @@ import {
 } from './claude-health';
 import type { DispatchProvider } from './spi/policy-attempts';
 
-export const CONSOLES = ['claude', 'codex', 'gemini'] as const;
+export const CONSOLES = ['claude', 'codex', 'gemini', 'grok'] as const;
 export type Console = (typeof CONSOLES)[number];
 export type CoderShare = Partial<Record<Console, number>>;
-type ConsolePools = Record<Exclude<Console, 'gemini'>, string[]> & { gemini?: string[] };
+type ConsolePools = Record<'claude' | 'codex', string[]> &
+  Partial<Record<'gemini' | 'grok', string[]>>;
 
 export const consoleForClient = (client: string): Console =>
-  client === 'agy' ? 'gemini' : 'claude';
+  client === 'grok' ? 'grok' : client === 'agy' ? 'gemini' : 'claude';
 
 export const usesNeonCoder = (mode?: string): mode is 'single:gemini' => mode === 'single:gemini';
 
@@ -146,11 +149,16 @@ export function gitHead(repo = WETAMP): string {
   });
   return p.exitCode === 0 ? p.stdout.toString().trim() : '';
 }
+export const usesGrokCoder = (mode?: string): mode is 'single:grok' => mode === 'single:grok';
+const GROK_MODEL = /^grok-[a-z0-9._-]+$/i;
+export const isGrokModel = (model: unknown): model is string =>
+  typeof model === 'string' && GROK_MODEL.test(model);
 const GEMINI_MODEL = /^gemini-[a-z0-9%-]+$/;
 export function providerOf(model: string): Alias['provider'] {
   if (model.startsWith('gpt-')) return 'codex';
   if (model.startsWith('claude-')) return 'claude';
   if (GEMINI_MODEL.test(model)) return 'agy';
+  if (GROK_MODEL.test(model)) return 'grok';
   throw new Error(`unknown vendor for model ${model}`);
 }
 
@@ -168,6 +176,7 @@ export interface CoderEffortPolicy {
 export interface Tiers {
   tiers: Record<string, { pools: Record<string, string[]> }>;
   routing: {
+    grok?: { command: string[]; review: string[]; code?: string[] };
     gemini?: { command: string[]; review: string[]; code?: string[] };
     budget: { claude_daily_usd: number; claude_medium_usd: number; codex_warning_usd: number };
     commander: { by_console: ConsolePools };
@@ -297,10 +306,10 @@ export function validateTiers(t: Tiers): Tiers {
   for (const c of CONSOLES) {
     const models = obj(obj(obj(t.routing).commander).by_console)[c];
     const reviewers = obj(obj(t.routing.reviewer).by_console)[c];
-    if (c === 'gemini' && models === undefined && reviewers === undefined) continue;
+    if ((c === 'gemini' || c === 'grok') && models === undefined && reviewers === undefined) continue;
     const provider = c === 'gemini' ? 'agy' : c;
     modelList(models, `commander.by_console.${c}`, actual => actual === provider);
-    modelList(reviewers, `reviewer.by_console.${c}`, actual => c !== 'gemini' || actual !== 'agy');
+    modelList(reviewers, `reviewer.by_console.${c}`, actual => (c !== 'gemini' && c !== 'grok') || actual !== provider);
   }
   const coderEffort = obj(obj(t.policy.effort).coder);
   if (!isEffortRung(coderEffort.first) || !isEffortRung(coderEffort.repair)) throw new Error('tiers.policy.effort.coder: expected valid first and repair effort');
@@ -336,6 +345,13 @@ export function validateTiers(t: Tiers): Tiers {
       if (!Array.isArray(models) || !models.length || !models.every(isGeminiModel))
         throw new Error(`tiers.routing.gemini.${role}: expected Gemini models`);
     }
+  if (t.routing.grok !== undefined)
+    for (const role of ['command', 'review', 'code'] as const) {
+      const models = obj(t.routing.grok)[role];
+      if (role === 'code' && models === undefined) continue;
+      if (!Array.isArray(models) || !models.length || !models.every(isGrokModel))
+        throw new Error(`tiers.routing.grok.${role}: expected Grok models`);
+    }
   return t;
 }
 
@@ -349,6 +365,7 @@ export interface RouteState {
   budget: ReturnType<typeof readBudgetState>;
   claude: ClaudeHealth;
   offline?: readonly Console[];
+  grok?: ClaudeHealth;
   agy?: ClaudeHealth;
   executable?: (vendor: Console) => boolean;
 }
@@ -435,6 +452,8 @@ export function coderDistribution(
     else if (vendor === 'claude' && state.claude.state !== 'up')
       unavailable[vendor] = 'Claude 健康状态非 up';
     else if (vendor === 'claude' && state.budget.degraded) unavailable[vendor] = 'Claude 预算降级';
+    else if (vendor === 'grok' && !isGrokAvailable(state.grok ?? readGrokHealth()))
+      unavailable[vendor] = 'Grok 冷却中';
     else if (vendor === 'gemini' && !isAgyAvailable(agy)) unavailable[vendor] = 'Neon 冷却中';
     else if (!executable(vendor)) unavailable[vendor] = '找不到可执行文件';
   }
@@ -491,7 +510,7 @@ export function resolveRoute(
   kind?: Pkg['kind'],
   size?: Pkg['size']
 ): Route {
-  if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini'].includes(mode))
+  if (!['auto', 'strict', 'single:claude', 'single:chatgpt', 'single:gemini', 'single:grok'].includes(mode))
     throw new Error(`unsupported routing mode: ${mode}`);
   const coding = role === 'code' || role === 'repair';
   const offline = state.offline ?? [];
@@ -502,18 +521,18 @@ export function resolveRoute(
   const coderRule = coding ? effectiveCoderRule(t, kind, size) : undefined;
   const weighted = coding && usesCoderWeights(t, kind, mode, size);
   const orderedCoderFallback = weighted || (coding && mode === 'auto' && (offline.includes('codex') || Boolean(coderRule?.hasSizeModels)));
-  if (console !== 'gemini' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
+  if (console !== 'gemini' && console !== 'grok' && claudeDegraded && !orderedCoderFallback) mode = 'single:chatgpt';
   const neonCoder = usesNeonCoder(mode);
-  if (mode === 'single:chatgpt') console = 'codex';
+  if (mode === 'single:chatgpt' && console !== 'grok') console = 'codex';
   const vendor = mode === 'single:claude' ? 'claude'
     : mode === 'single:chatgpt' || (role === 'review' && claudeDegraded) ? 'codex' : null;
-  const coderProvider = neonCoder ? 'agy' : mode === 'single:claude' ? 'claude' : 'codex';
+  const coderProvider = usesGrokCoder(mode) ? 'grok' : neonCoder ? 'agy' : mode === 'single:claude' ? 'claude' : 'codex';
   // single:chatgpt keeps reviews on Codex; only single:claude opens the configured review pool.
-  const reviewIgnoresVendor = role === 'review' && mode === 'single:claude';
+  const reviewIgnoresVendor = role === 'review' && (mode === 'single:claude' || console === 'grok');
   const models =
     role === 'command' ? t.routing.commander.by_console[console] : role === 'review'
-      ? ((console === 'gemini' ? undefined : t.routing.reviewer.by_risk?.[risk]) ?? t.routing.reviewer.by_console[console])
-      : (neonCoder ? t.routing.gemini?.code : undefined) ?? coderRule?.models ?? t.routing.coder.models;
+      ? ((console === 'gemini' || console === 'grok' ? undefined : t.routing.reviewer.by_risk?.[risk]) ?? t.routing.reviewer.by_console[console])
+      : usesGrokCoder(mode) ? t.routing.grok?.code ?? [] : (neonCoder ? t.routing.gemini?.code : undefined) ?? coderRule?.models ?? t.routing.coder.models;
   const effort = effortFor(t, role === 'command' ? 'code' : role, risk, round);
   const candidates = [...new Set(models)]
     .map(model => ({ model, provider: providerOf(model), effort }))
@@ -604,11 +623,11 @@ export function runAliases(c: Console, t = loadTiers(), mode = 'auto', state = H
   // Neon 首发节点用 @sa-agy-coder；@sa-coder 钉非 agy 模型（链上后继，single:gemini 仍为 Codex）。
   const lead = route('code');
   const coder =
-    lead[0].provider !== 'agy'
+    lead[0].provider !== 'agy' && lead[0].provider !== 'grok'
       ? lead[0]
-      : usesNeonCoder(mode)
+      : usesNeonCoder(mode) || usesGrokCoder(mode)
         ? resolveRoute(t, c, 'single:chatgpt').candidates[0]
-        : (lead.find(a => a.provider !== 'agy') ?? lead[0]);
+        : (lead.find(a => a.provider !== 'agy' && a.provider !== 'grok') ?? lead[0]);
   const reviewers = route('review', [coder.model]);
   const reviewer = reviewers[0];
   return {

@@ -83,13 +83,13 @@ test('models share writes only the proportion and reports it on the next invocat
     expect(share(...args)).toBe(64);
   expect(share('codex=50')).toBe(0);
   const before = readFileSync(path, 'utf8');
-  const weights = { codex: 50, gemini: 25, claude: 25 };
+  const weights = { grok: 0, codex: 50, gemini: 25, claude: 25 };
   expect(share('codex=50')).toBe(0);
   expect(readFileSync(path, 'utf8')).toBe(before);
   expect(JSON.parse(before)).toEqual({ ...initial, coder: { models, share: weights } });
   const report = cli(home, 'models', '--json');
   expect(JSON.parse(report.stdout.toString()).coder_share).toMatchObject({
-    source: 'user', share: weights, unavailable: { gemini: '已下线' },
+    source: 'user', share: weights, unavailable: { grok: "未配置模型", gemini: '已下线' },
   });
   expect(share('codex=50', 'gemini=30')).toBe(0);
   expect(JSON.parse(readFileSync(path, 'utf8')).coder.share.claude).toBe(20);
@@ -127,7 +127,7 @@ test('models share can set, display and clear only the frontend table', () => {
   expect(readFileSync(path, 'utf8')).toBe(before);
   expect(JSON.parse(before)).toEqual({
     ...initial,
-    coder: { by_kind: { frontend: { share: { gemini: 70, claude: 30, codex: 0 } } } },
+    coder: { by_kind: { frontend: { share: { gemini: 70, claude: 30, grok: 0, codex: 0 } } } },
   });
   expect(cli(home, 'models').stdout.toString()).toContain('将军分流·frontend [user]');
   expect(share('frontend', 'equal').exitCode).toBe(0);
@@ -167,7 +167,8 @@ test('weighted routes distribute, retain order and stay stable across rounds', (
       const code = resolveRoute(tiers, 'codex', 'auto', 'code', 'G1', 1, [], state, false, seed);
       const repair = resolveRoute(tiers, 'codex', 'auto', 'repair', 'G2', 2, [], state, false, seed);
       const provider = code.candidates[0].provider;
-      counts[provider]++;
+      expect(provider).not.toBe('grok');
+      if (provider !== 'grok') counts[provider]++;
       const models = code.candidates.map(a => a.model);
       expect(repair.candidates.map(a => a.model)).toEqual(models);
       if (provider === 'codex') expect(models).toEqual(['gpt-first', 'gpt-next', 'claude-local', 'gemini-local']);
@@ -433,4 +434,18 @@ test('coder by_size overrides models/share with by_kind > by_size > global prior
     writeFileSync(path, JSON.stringify(bad));
     expect(cli(home, 'models').stderr.toString()).toContain('/coder/by_size');
   }
+});
+
+test('Grok requires explicit selection until a model joins the coder pool', () => {
+  const tiers = loadTiers();
+  const { state } = coderFixture();
+  expect(resolveRoute(tiers, 'codex', 'single:grok').candidates.map(a => a.model)).toEqual([
+    'grok-4.7',
+  ]);
+  expect(resolveRoute(tiers, 'grok', 'auto', 'review', 'G0').candidates.map(a => a.model)).toEqual(
+    tiers.routing.reviewer.by_console.grok!
+  );
+  expect(coderDistribution(tiers, state).share.grok).toBe(0);
+  tiers.routing.coder.models.push('grok-5');
+  expect(coderDistribution(tiers, { ...state, grok: state.claude }).share.grok).toBe(25);
 });

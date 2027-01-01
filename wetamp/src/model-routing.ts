@@ -4,6 +4,8 @@ import Ajv2020 from 'ajv/dist/2020';
 import { join } from 'node:path';
 import {
   CONSOLES,
+  providerOf,
+  vendorOf,
   loadTiers,
   modelRoutingPath,
   readOffline,
@@ -16,7 +18,9 @@ import {
 } from './config';
 
 export { modelRoutingPath };
-type RoutingOverride = Partial<Pick<Tiers['routing'], 'commander' | 'reviewer' | 'gemini'>> & {
+type RoutingOverride = Partial<
+  Pick<Tiers['routing'], 'commander' | 'reviewer' | 'gemini' | 'grok'>
+> & {
   coder?: Partial<Tiers['routing']['coder']>;
   offline?: Console[];
 };
@@ -109,13 +113,17 @@ export function initModelRouting(): string {
     coder,
     reviewer: { by_console, by_risk },
     gemini,
+    grok,
   } = loadTiers().routing;
   return withLock(path, () => {
     try {
       writeFileSync(
         path,
-        JSON.stringify({ commander, coder, reviewer: { by_console, by_risk }, gemini }, null, 2) +
-          '\n',
+        JSON.stringify(
+          { commander, coder, reviewer: { by_console, by_risk }, gemini, grok },
+          null,
+          2
+        ) + '\n',
         {
           flag: 'wx',
           mode: 0o600,
@@ -183,7 +191,11 @@ export function setCoderShare(args: string[], kind?: 'frontend'): CoderShare | u
     }
     const values = Object.values(share);
     const remaining = 100 - values.reduce((sum, value) => sum + value, 0);
-    const unnamed = CONSOLES.filter(v => !Object.hasOwn(share, v));
+    const vendors = new Set(
+      loadModelRouting().tiers.routing.coder.models.map(m => vendorOf(providerOf(m)))
+    );
+    const unnamed = CONSOLES.filter(v => vendors.has(v) && !Object.hasOwn(share, v));
+    for (const v of CONSOLES) if (!vendors.has(v)) share[v] ??= 0;
     if (remaining < -1e-12) throw new Error('/coder/share 合计不可超过 100');
     if (!unnamed.length) assertShareTotal(values);
     for (const vendor of unnamed) share[vendor] = Math.max(0, remaining) / unnamed.length;

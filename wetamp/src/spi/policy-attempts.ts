@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { basename, join } from 'node:path';
 import type { ProviderFailureClass, TokenUsage } from '@archon/provider-contract';
 
-export const SUPERAGENT_DISPATCH_PROVIDERS = ['codex', 'claude', 'agy'] as const;
+export const SUPERAGENT_DISPATCH_PROVIDERS = ['codex', 'claude', 'agy', 'grok'] as const;
 export type DispatchProvider = (typeof SUPERAGENT_DISPATCH_PROVIDERS)[number];
 export const SUPERAGENT_ATTEMPT_PROVIDERS = [...SUPERAGENT_DISPATCH_PROVIDERS, 'gemini'] as const;
 export type AttemptProvider = (typeof SUPERAGENT_ATTEMPT_PROVIDERS)[number];

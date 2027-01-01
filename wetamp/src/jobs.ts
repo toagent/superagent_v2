@@ -463,7 +463,7 @@ async function exec(
               retries: chunk.failure?.retries, model: job.model ?? undefined, run: job.id,
               evidence: chunk.failure?.evidence,
             });
-            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error ?? ''}`);
+            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error}`);
             const model = chunk.resolvedModel?.id, session = chunk.sessionId;
             if (!code && cardHash && model?.trim() && session?.trim() &&
               nativeInit.length === 1 && nativeInit[0].conversation_id === session &&
@@ -546,7 +546,7 @@ async function exec(
             const recorded = recordClaudeOutcome({ provider: 'claude', source: 'job', model: job.model ?? undefined,
               run: job.id, ok: value.ok === true, class: failure?.class as string | undefined,
               retries: failure?.retries as number | undefined, resetAt: failure?.resetAt as string | undefined });
-            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${recorded.error}`);
+            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${recorded.error ?? ''}`);
           } catch (error) {
             console.error(`job: Claude outcome unavailable: ${(error as Error).message}`);
           }
@@ -689,6 +689,7 @@ export async function jobCli(
     const routed = automatic ? candidates[0] : candidates.find(a => a.provider === explicitProvider && (model === null || a.model === model));
     if (!routed)
       throw new Error(`job ${jobRole}: model unavailable; candidates: ${candidates.map(a => a.model).join(', ')}`);
+    if (routed.provider === 'grok') throw new Error('job: Grok execution is not supported');
     if (routed.provider === 'agy') {
       const { agyLaunch } = await import('./agy-provider');
       const { problem } = agyLaunch(process.cwd(), process.env, { executable: automatic ? 'agy' : cmd[0] });

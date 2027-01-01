@@ -346,3 +346,13 @@ describe('EFFICIENCY_CONSTITUTION', () => {
     }
   });
 });
+
+test('default automatic pools exclude grok-4.7', () => {
+  const { commander, reviewer, coder } = loadTiers().routing;
+  for (const vendor of ['codex', 'claude', 'gemini'] as const) {
+    expect(commander.by_console[vendor]).not.toContain('grok-4.7');
+    expect(reviewer.by_console[vendor]).not.toContain('grok-4.7');
+  }
+  expect(coder.models).not.toContain('grok-4.7');
+  expect(reviewer.by_risk?.G0).not.toContain('grok-4.7');
+});

@@ -1,4 +1,6 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { readFileSync, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Kind } from './jobs';
 
@@ -22,6 +24,7 @@ export function shortModel(model?: string | null, compact = false): string {
     const version = clean.replace(family[0], '').replace(/^-|-$/g, '').replaceAll('-', '.');
     return compact || name === 'astra' ? name : `${name}${version}`;
   }
+  if (clean.startsWith('grok-')) return clean.slice(5);
   const unknown = clean.split('/').pop() ?? clean;
   let out = '';
   for (const c of unknown) { if (Bun.stringWidth(out + c) > 10) break; out += c; }
@@ -30,9 +33,18 @@ export function shortModel(model?: string | null, compact = false): string {
 
 /** Read a bounded tail and return only vendor metadata, never message contents. */
 // prettier-ignore
-export function sessionModel(file: string | null, kind: Kind): string | null {
+export function sessionModel(file: string | null, kind: Kind | 'grok'): string | null {
   if (kind === 'agy') return agyPlanner(file)?.model ?? null;
   if (!file) return null;
+  if (kind === 'grok') {
+    const home = process.env.GROK_HOME ?? join(homedir(), '.grok');
+    try {
+      const usage = JSON.parse(readFileSync(join(home, 'agent-host', 'sessions', file, 'usage.json'), 'utf8')) as { primaryModelId?: unknown };
+      return typeof usage.primaryModelId === 'string' ? usage.primaryModelId : null;
+    } catch {
+      return null;
+    }
+  }
   let fd: number | undefined;
   try {
     fd = openSync(file, 'r');

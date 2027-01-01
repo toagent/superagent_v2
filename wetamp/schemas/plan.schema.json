@@ -68,7 +68,7 @@
     },
     "mode": {
       "type": "string",
-      "pattern": "^(auto|strict|single:(chatgpt|claude|gemini))$",
+      "pattern": "^(auto|strict|single:(chatgpt|claude|gemini|grok))$",
       "description": "Coding and repair routing mode. single:gemini uses Antigravity CLI."
     },
     "environment": {
@@ -271,7 +271,7 @@
       }
     },
     "console": {
-      "enum": ["claude", "codex", "gemini"],
+      "enum": ["claude", "codex", "gemini", "grok"],
       "description": "Selects role routing in tiers.json. Inferred from the initiating client when omitted; defaults to claude for unknown clients."
     },
     "gemini_review": {

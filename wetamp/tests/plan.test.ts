@@ -122,6 +122,11 @@ describe('loadPlan', () => {
       p.console = 'unknown';
     });
     expect(() => loadPlan(unknown.path, [unknown.root])).toThrow('/console');
+    const grok = setup(p => {
+      p.console = 'grok';
+      p.mode = 'single:grok';
+    });
+    expect(loadPlan(grok.path, [grok.root]).mode).toBe('single:grok');
     const selfReview = setup(p => {
       p.console = 'gemini';
       p.mode = 'single:gemini';

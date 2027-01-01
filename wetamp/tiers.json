@@ -151,7 +151,8 @@
       "pools": {
         "claude": ["claude-fable-5-2", "claude-opus-5-6"],
         "chatgpt": ["gpt-6-astra", "gpt-6.2-sol"],
-        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"]
+        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"],
+        "grok": ["grok-4.7"]
       }
     },
     "strategist": {
@@ -160,7 +161,8 @@
       "pools": {
         "claude": ["claude-opus-5-6", "claude-fable-5-2"],
         "chatgpt": ["gpt-5.6-sol", "gpt-6-astra"],
-        "gemini": ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-neon-xhigh"]
+        "gemini": ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-neon-xhigh"],
+        "grok": ["grok-4.7"]
       }
     },
     "general": {
@@ -169,11 +171,13 @@
       "pools": {
         "chatgpt": ["gpt-6.2-sol", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-sol"],
         "claude": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
-        "gemini": ["gemini-4-neon-high", "gemini-4-neon-xhigh"]
+        "gemini": ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
+        "grok": ["grok-4.7"]
       }
     }
   },
   "routing": {
+    "grok": { "command": ["grok-4.7"], "review": ["grok-4.7"], "code": ["grok-4.7"] },
     "gemini": {
       "code": ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
       "command": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"],
@@ -184,7 +188,8 @@
       "by_console": {
         "claude": ["claude-fable-5-2", "claude-opus-5-6"],
         "codex": ["gpt-6-astra", "gpt-6.2-sol"],
-        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"]
+        "gemini": ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-neon-high"],
+        "grok": ["grok-4.7"]
       }
     },
     "coder": {
@@ -221,13 +226,15 @@
           "claude-opus-5"
         ],
         "codex": ["gpt-5.6-sol", "gpt-6-astra"],
-        "gemini": ["claude-opus-5-6", "gpt-5.6-sol", "gpt-6-astra", "claude-fable-5-2"]
+        "gemini": ["claude-opus-5-6", "gpt-5.6-sol", "gpt-6-astra", "claude-fable-5-2"],
+        "grok": ["claude-opus-5-6", "gpt-5.6-sol", "gpt-6-astra", "claude-fable-5-2"]
       },
       "exclude_author": true
     }
   },
   "model_aliases": {},
   "pricing": {
+    "grok-4.7": null,
     "gpt-6.2-sol": null,
     "gpt-6.1-sol": null,
     "gpt-6-sol": null,
