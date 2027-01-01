@@ -102,6 +102,16 @@ export class Rollover {
     if (!path || !this.d.exists(path)) throw new Error('rollover: 找不到当前会话 transcript');
     if (who.client === 'agy')
       return { path: resolve(path), model: typeof beat?.model === 'string' ? beat.model : '' };
+    if (who.client === 'grok') {
+      const model = typeof beat?.model === 'string' ? beat.model : undefined;
+      if (model) return { path: resolve(path), model };
+      const usage = join(this.d.env.GROK_HOME ?? '', 'agent-host', 'sessions', who.session_id ?? '', 'usage.json');
+      if (this.d.exists(usage)) {
+        const primary = (JSON.parse(this.d.read(usage)) as Record<string, unknown>).primaryModelId;
+        if (typeof primary === 'string' && primary) return { path: resolve(path), model: primary };
+      }
+      throw new Error('rollover: Grok usage 中找不到模型');
+    }
     let attached = '', assistant = '', context = '';
     for (const line of this.d.read(path).split('\n')) {
       if (!line.trim()) continue;
@@ -385,7 +395,7 @@ export class Rollover {
     chain.reverse();
     const rendered = await renderHandoffContext(
       chain.map((record, index) => {
-        if (record.from.client !== 'claude' && record.from.client !== 'codex' && record.from.client !== 'agy')
+        if (record.from.client !== 'claude' && record.from.client !== 'codex' && record.from.client !== 'agy' && record.from.client !== 'grok')
           throw new Error(`rollover: 不支持 context client ${record.from.client}`);
         const orcaSession = record.orca_session_id;
         return {

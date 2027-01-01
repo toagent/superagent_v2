@@ -67,6 +67,7 @@ type Raw = Partial<Record<keyof Live | 'client' | 'derived', unknown>>;
 type Tail = { state: 'busy' | 'idle'; mtime: number; toolFinished?: boolean } | null;
 interface Entry {
   type?: unknown;
+  role?: unknown;
   content?: unknown;
   tool_calls?: unknown;
   isMeta?: unknown;
@@ -249,6 +250,9 @@ export function tailEvent(text: string, kind: Kind): 'busy' | 'idle' | 'tool-fin
         if (Array.isArray(e.tool_calls) && e.tool_calls.length) return 'busy';
         if (typeof e.content === 'string' && e.content.trim()) return 'idle';
       }
+    } else if (kind === 'grok') {
+      if (e.role === 'user') return 'busy';
+      if (e.role === 'assistant') return 'idle';
     } else if (e.type === 'event_msg') {
       if (e.payload?.type === 'task_started') return 'busy';
       if (e.payload?.type === 'task_complete' || e.payload?.type === 'turn_aborted') return 'idle';

@@ -8,7 +8,11 @@ const session = await Bun.stdin.text();
 const client = process.argv[2];
 const who = launcher(home().sa, {
   ...process.env,
-  ...(client === 'agy' ? { ANTIGRAVITY_CONVERSATION_ID: session } : { CODEX_SESSION_ID: session }),
+  ...(client === 'agy'
+    ? { ANTIGRAVITY_CONVERSATION_ID: session }
+    : client === 'grok'
+      ? { GROK_SESSION_ID: session }
+      : { CODEX_SESSION_ID: session }),
 });
 if (who?.client === client && who.session_id === session) {
   const { client, session_id, host, pid, pid_start } = who;
