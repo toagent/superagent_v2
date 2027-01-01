@@ -25,7 +25,7 @@ export type ClaudeOutcome = Partial<Omit<Cause, 'source'>> & {
   source: Cause['source'];
 };
 type Probe = () => { ok: boolean; class?: string; model?: string; evidence?: string };
-type HealthProvider = 'claude' | 'agy';
+type HealthProvider = 'claude' | 'agy' | 'grok';
 const path = (provider: HealthProvider, suffix = ''): string =>
   join(process.env.SUPERAGENT_HOME ?? '', `${provider}-health.json${suffix}`);
 const date = (v: unknown): v is string => typeof v === 'string' && !isNaN(Date.parse(v));
@@ -48,7 +48,7 @@ function readHealth(provider: HealthProvider, now: number): ClaudeHealth {
     if (
       !valid(health) ||
       !Number.isFinite(now) ||
-      (provider === 'agy' && (!Number.isSafeInteger(failures) || failures < 0))
+      (provider !== 'claude' && (!Number.isSafeInteger(failures) || failures < 0))
     )
       throw new Error('invalid state');
     return health;
@@ -58,8 +58,13 @@ function readHealth(provider: HealthProvider, now: number): ClaudeHealth {
 }
 export const readClaudeHealth = (now: number): ClaudeHealth => readHealth('claude', now);
 export const readAgyHealth = (now = Date.now()): ClaudeHealth => readHealth('agy', now);
-export const isAgyAvailable = (h: ClaudeHealth, now = Date.now()): boolean =>
+export const readGrokHealth = (now = Date.now()): ClaudeHealth => readHealth('grok', now);
+const isProviderAvailable = (h: ClaudeHealth, now = Date.now()): boolean =>
   h.state !== 'down' || Date.parse(h.next_probe_at ?? '') <= now;
+export const isAgyAvailable = (h: ClaudeHealth, now = Date.now()): boolean =>
+  isProviderAvailable(h, now);
+export const isGrokAvailable = (h: ClaudeHealth, now = Date.now()): boolean =>
+  isProviderAvailable(h, now);
 
 function acquire(
   provider: HealthProvider,
@@ -137,13 +142,22 @@ export const recordClaudeOutcome = (o: ClaudeOutcome, now = Date.now()) =>
   recordOutcome('claude', o, claudeOutcomeTrips(o), now);
 const AGY_IMMEDIATE_TRIP =
   /No available Gemini accounts|no available accounts|RESOURCE_EXHAUSTED|ECONNREFUSED|connect: connection refused/i;
+const GROK_IMMEDIATE_TRIP =
+  /RESOURCE_EXHAUSTED|ECONNREFUSED|connect: connection refused|no available accounts|insufficient[_ ]?(?:credits?|quota)|quota[_ ]?exceeded|credits? exhausted/i;
 export const agyOutcomeImmediateTrip = (o: ClaudeOutcome): boolean =>
   !o.ok && (o.class === 'quota_exhausted' || AGY_IMMEDIATE_TRIP.test(o.evidence ?? ''));
-export function recordAgyOutcome(o: ClaudeOutcome, now?: number) {
-  const immediate = agyOutcomeImmediateTrip(o);
-  if (o.provider !== 'agy' || (!o.ok && o.class !== 'transient' && !immediate))
-    return { health: readAgyHealth(now), persisted: true };
-  return persist('agy', now, (current, at) => {
+export const grokOutcomeImmediateTrip = (o: ClaudeOutcome): boolean =>
+  !o.ok && (o.class === 'quota_exhausted' || GROK_IMMEDIATE_TRIP.test(o.evidence ?? ''));
+function recordCountedOutcome(
+  provider: 'agy' | 'grok',
+  o: ClaudeOutcome,
+  immediateTrip: (o: ClaudeOutcome) => boolean,
+  now?: number
+) {
+  const immediate = immediateTrip(o);
+  if (o.provider !== provider || (!o.ok && o.class !== 'transient' && !immediate))
+    return { health: readHealth(provider, now ?? Date.now()), persisted: true };
+  return persist(provider, now, (current, at) => {
     if (o.ok) return health(current, o, at);
     // Older down records have already tripped. Count each settled attempt under the write lock.
     const next = (current.unserved_failures ?? (current.state === 'down' ? TRIP_RETRIES : 0)) + 1;
@@ -155,12 +169,20 @@ export function recordAgyOutcome(o: ClaudeOutcome, now?: number) {
         observed_at: new Date(at).toISOString(),
         unserved_failures: failures,
       };
-    const resetAt = isAgyAvailable(current, at)
-      ? new Date(at + PROBE_BACKOFF_MS[0]).toISOString()
+    const nextProbe =
+      provider === 'grok'
+        ? Math.max(at + PROBE_BACKOFF_MS[0], Date.parse(o.resetAt ?? '') || 0)
+        : at + PROBE_BACKOFF_MS[0];
+    const resetAt = isProviderAvailable(current, at)
+      ? new Date(nextProbe).toISOString()
       : current.next_probe_at;
     return { ...health(current, { ...o, resetAt }, at), unserved_failures: failures };
   });
 }
+export const recordAgyOutcome = (o: ClaudeOutcome, now?: number) =>
+  recordCountedOutcome('agy', o, agyOutcomeImmediateTrip, now);
+export const recordGrokOutcome = (o: ClaudeOutcome, now?: number) =>
+  recordCountedOutcome('grok', o, grokOutcomeImmediateTrip, now);
 export const claudeOutcomeTrips = (o: ClaudeOutcome): boolean =>
   o.class === 'quota_exhausted' ||
   (!o.ok &&

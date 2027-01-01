@@ -91,3 +91,57 @@ test('agy 凭据只用于路径拦截，健康扫描只读取实际的全局说�
   writeFileSync(ownDoc, `password = ${synthetic}`);
   expect(secretsHealth(config, ownHome)).toEqual({ ok: false, scanned: 1 });
 });
+
+test('grok 审计覆盖 agent-transcripts 与 rules，豁免认证与软链且纳入全局说明扫描', () => {
+  const home = tmp(),
+    outside = tmp(),
+    value = `synthetic-${crypto.randomUUID()}`;
+  const t1 = join(home, '.grok/agent-host/projects/p1/agent-transcripts/s1.jsonl');
+  const t2 = join(home, '.grok/agent-host/projects/p1/agent-transcripts/sub/s2.jsonl');
+  const rule = join(home, '.grok/rules/global.md');
+  for (const p of [t1, t2, rule]) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, value);
+  }
+  const skipped = [
+    join(home, '.grok/agent-host/projects/p1/other/skip.jsonl'),
+    join(home, '.grok/agent-host/projects/p1/agent-transcripts.jsonl'),
+    join(home, '.grok/agent-host/projects/p1/agent-transcripts/skip.json'),
+    join(home, '.grok/auth.json'),
+    join(home, '.grok/mcp_credentials.json'),
+  ];
+  for (const p of skipped) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify({ api_key: value }));
+  }
+  const old = join(home, '.grok/agent-host/projects/p1/agent-transcripts/old.jsonl');
+  writeFileSync(old, value);
+  utimesSync(old, 1, 1);
+  writeFileSync(join(outside, 'ext.jsonl'), value);
+  symlinkSync(join(outside, 'ext.jsonl'), join(dirname(t1), 'link.jsonl'));
+  symlinkSync(outside, join(dirname(t1), 'linked-dir'));
+  const res = auditTranscripts({ home, env: {}, secrets: [{ name: 'SYNTHETIC', value }] });
+  const sort = <T extends { path: string }>(xs: T[]) =>
+    [...xs].sort((a, b) => a.path.localeCompare(b.path));
+  expect({ ...res, findings: sort(res.findings) }).toEqual({
+    ok: false,
+    scanned: 3,
+    findings: sort([t1, t2, rule].map(path => ({ path, count: 1 }))),
+  });
+  expect(JSON.stringify(res)).not.toContain(value);
+  const policy = join(outside, 'secret-paths.json');
+  writeFileSync(
+    policy,
+    JSON.stringify({ client_auth: ['.grok/auth.json', '.grok/mcp_credentials.json'] })
+  );
+  expect(managedSecrets({ HOME: home, SA_SECRET_PATHS: policy })).toEqual([]);
+  const config = join(import.meta.dir, '../secrets/gitleaks.toml');
+  const linkHome = tmp();
+  mkdirSync(join(linkHome, '.grok'), { recursive: true });
+  writeFileSync(join(outside, 'leak.md'), `password = ${value}`);
+  symlinkSync(outside, join(linkHome, '.grok/rules'));
+  expect(secretsHealth(config, linkHome)).toEqual({ ok: true, scanned: 0 });
+  expect(secretsHealth(config, home)).toEqual({ ok: true, scanned: 1 });
+  writeFileSync(rule, `password = ${value}`);
+  expect(secretsHealth(config, home)).toEqual({ ok: false, scanned: 1 });
+});

@@ -121,3 +121,37 @@ test('publication range covers merge resolution and fails closed on an invalid r
     'secret scan failed: invalid report'
   );
 });
+
+test('grok auth files stay guard-only and are not loaded as managed secret gate values', () => {
+  const { home } = managed(),
+    repo = gitRepo(tmp());
+  const policy = join(tmp(), 'secret-paths.json');
+  const grokAuth = 'grok-guard-only-alpha-1234',
+    grokMcp = 'grok-guard-only-beta-5678',
+    codexAuth = 'codex-managed-gamma-9012';
+  mkdirSync(join(home, '.grok'), { recursive: true });
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  writeFileSync(join(home, '.grok/auth.json'), JSON.stringify({ api_key: grokAuth }));
+  writeFileSync(
+    join(home, '.grok/mcp_credentials.json'),
+    JSON.stringify({ access_token: grokMcp })
+  );
+  writeFileSync(join(home, '.codex/auth.json'), JSON.stringify({ api_key: codexAuth }));
+  writeFileSync(
+    policy,
+    JSON.stringify({
+      client_auth: ['.grok/auth.json', '.grok/mcp_credentials.json', '.codex/auth.json'],
+    })
+  );
+  process.env.SA_SECRET_PATHS = policy;
+  process.env.SUPERAGENT_WRITE_ROOTS = join(repo, '..');
+  expect(() =>
+    quickPlan({
+      _: ['quick'],
+      flags: { goal: `${grokAuth} ${grokMcp}`, accept: ['true'], repo },
+    } as never)
+  ).not.toThrow();
+  expect(() =>
+    quickPlan({ _: ['quick'], flags: { goal: codexAuth, accept: ['true'], repo } } as never)
+  ).toThrow('secret_in_input');
+});

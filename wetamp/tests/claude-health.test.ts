@@ -7,11 +7,15 @@ import {
   PROBE_BACKOFF_MS,
   TRIP_RETRIES,
   claudeProbeModel,
+  grokOutcomeImmediateTrip,
   isAgyAvailable,
+  isGrokAvailable,
   readAgyHealth,
   readClaudeHealth,
+  readGrokHealth,
   recordAgyOutcome,
   recordClaudeOutcome,
+  recordGrokOutcome,
   refreshClaudeHealth,
   claudeHealthNotice,
 } from '../src/claude-health';
@@ -82,6 +86,60 @@ test('Neon 账号耗尽或网关拒连立即熔断', () => {
     expect(res.health.state).toBe('down');
     expect(isAgyAvailable(res.health, now + 1)).toBeFalse();
   }
+});
+
+test('Grok 熔断状态独立持久化、覆盖阈值/立即熔断/损坏自愈且不串状态', () => {
+  const home = useHome(),
+    now = Date.parse('2026-10-27T01:00:00Z'),
+    outage = failure({ provider: 'grok', class: 'transient', retries: 0 }),
+    success = { provider: 'grok', ok: true, source: 'dispatch' } as const;
+  expect(readGrokHealth(now).state).toBe('up');
+  expect(isGrokAvailable(readGrokHealth(now), now)).toBeTrue();
+  expect(
+    recordGrokOutcome(failure({ provider: 'agy', class: 'transient' }), now).health.state
+  ).toBe('up');
+  expect(
+    recordGrokOutcome({ ...outage, class: 'unknown' }, now).health.unserved_failures
+  ).toBeUndefined();
+  expect(recordGrokOutcome(outage, now).health.unserved_failures).toBe(1);
+  expect(recordGrokOutcome(success, now).health.unserved_failures).toBeUndefined();
+  for (let i = 1; i < TRIP_RETRIES; i++)
+    expect(recordGrokOutcome(outage, now).health.state).toBe('up');
+  expect(recordGrokOutcome(outage, now).persisted).toBeTrue();
+  const down = readGrokHealth(now),
+    due = now + PROBE_BACKOFF_MS[0];
+  expect(JSON.parse(readFileSync(join(home, 'grok-health.json'), 'utf8')).state).toBe('down');
+  expect(readClaudeHealth(now).state).toBe('up');
+  expect(readAgyHealth(now).state).toBe('up');
+  expect(isGrokAvailable(down, due - 1)).toBeFalse();
+  expect(isGrokAvailable(down, due)).toBeTrue();
+  expect(recordGrokOutcome(outage, due).health.next_probe_at).toBe(
+    new Date(due + PROBE_BACKOFF_MS[0]).toISOString()
+  );
+  expect(recordGrokOutcome(success, due + 1).health.state).toBe('up');
+  expect(grokOutcomeImmediateTrip({ ...success, class: 'quota_exhausted' })).toBeFalse();
+  for (const patch of [
+    { class: 'quota_exhausted', retries: 0 },
+    { class: 'unknown', retries: 0, evidence: 'RESOURCE_EXHAUSTED: insufficient credits' },
+    {
+      class: 'transient',
+      retries: 0,
+      evidence: 'dial tcp 127.0.0.1:1: connect: connection refused',
+    },
+  ]) {
+    useHome();
+    const res = recordGrokOutcome(failure({ provider: 'grok', ...patch }), now);
+    expect(grokOutcomeImmediateTrip(failure({ provider: 'grok', ...patch }))).toBeTrue();
+    expect(res.health.state).toBe('down');
+    expect(isGrokAvailable(res.health, now + 1)).toBeFalse();
+  }
+  const corruptHome = useHome();
+  writeFileSync(
+    join(corruptHome, 'grok-health.json'),
+    JSON.stringify({ state: 'up', probe_failures: 0, unserved_failures: -1 })
+  );
+  expect(readGrokHealth(now).state).toBe('unknown');
+  expect(recordGrokOutcome(success, now).health.state).toBe('up');
 });
 
 test('health trips on typed retry/quota boundaries, honors resetAt, and closes on success', () => {

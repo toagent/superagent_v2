@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { exactPatterns, managedSecrets, scanStat, type ManagedSecret } from './scan';
 
 export interface TranscriptFinding {
@@ -67,9 +67,15 @@ export function auditTranscripts(options: AuditOptions = {}): TranscriptAudit {
     patterns = exactPatterns(options.secrets ?? managedSecrets({ ...env, HOME: home })).map(
       secret => secret.value
     ),
+    grokProjects = join(home, '.grok/agent-host/projects'),
+    grokTranscript = (path: string): boolean =>
+      path.endsWith('.jsonl') &&
+      relative(grokProjects, path).split(sep).slice(0, -1).includes('agent-transcripts'),
     targets = [
       ...files(home, join(home, '.claude/projects'), path => path.endsWith('.jsonl')),
       ...files(home, join(home, '.codex/sessions'), () => true),
+      ...files(home, grokProjects, grokTranscript),
+      ...files(home, join(home, '.grok/rules'), () => true),
     ],
     agy = [
       ...files(home, join(home, '.gemini/antigravity-cli/conversations'), agyDb),
