@@ -1,7 +1,7 @@
 // Shared owner resolution lives in live.cjs; this boundary exposes only identity metadata.
 import { createRequire } from 'node:module';
 
-const CLIENTS = ['claude', 'codex', 'agy'] as const;
+const CLIENTS = ['claude', 'codex', 'agy', 'grok'] as const;
 export const isAgentClient = (client: unknown): client is Launcher['client'] =>
   CLIENTS.some(supported => supported === client);
 

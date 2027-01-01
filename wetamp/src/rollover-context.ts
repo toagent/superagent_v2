@@ -2,7 +2,7 @@ import { formatEngineTime } from './config';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-type Client = 'claude' | 'codex' | 'agy';
+type Client = 'claude' | 'codex' | 'agy' | 'grok';
 type Json = Record<string, unknown>;
 interface Entry {
   at: unknown;
@@ -30,6 +30,7 @@ const text = (value: unknown): string => {
   if (!Array.isArray(value)) return '';
   return value
     .flatMap(part => {
+      if (typeof part === 'string') return [part];
       const item = object(part);
       return typeof item.text === 'string' && ['text', 'Text'].includes(String(item.type))
         ? [item.text]
@@ -121,6 +122,14 @@ function consumeCodex(row: Json, line: number, facts: Facts): void {
     facts.report = { at: row.timestamp, text: content, line };
 }
 
+function consumeGrok(row: Json, line: number, facts: Facts): void {
+  const content = text(object(row.message).content);
+  if (!content) return;
+  const entry = { at: row.timestamp ?? row.created_at, text: content, line };
+  if (row.role === 'user') facts.users.push(entry);
+  else if (row.role === 'assistant') facts.report = entry;
+}
+
 async function readFacts(session: HandoffSession): Promise<Facts> {
   const facts: Facts = { users: [], notificationIds: new Set() };
   if (session.readEntries) {
@@ -147,6 +156,7 @@ async function readFacts(session: HandoffSession): Promise<Facts> {
     }
     if (session.client === 'claude') consumeClaude(row, line, facts);
     else if (session.client === 'codex') consumeCodex(row, line, facts);
+    else if (session.client === 'grok') consumeGrok(row, line, facts);
     else if (row.type === 'USER_INPUT' || row.type === 'PLANNER_RESPONSE')
       consumeAgy(
         row.type === 'USER_INPUT' ? 'user' : 'assistant',
