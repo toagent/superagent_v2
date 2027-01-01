@@ -103,6 +103,10 @@ function agyAdvisory(input, env) {
   });
 }
 function main(input, client = 'claude') {
+  const live = require('./live.cjs');
+  const resolved = live.resolveHookClient(client, process.env, input);
+  if (live.shouldYieldClaudeCompat(client, resolved, process.env)) return null;
+  client = resolved;
   let inbox = [];
   try {
     inbox =

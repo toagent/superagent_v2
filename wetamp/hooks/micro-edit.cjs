@@ -107,6 +107,8 @@ function patchEdits(input) {
 function isEdit(client, name) {
   return client === 'claude'
     ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)
+    : client === 'grok'
+      ? ['Edit', 'Write', 'MultiEdit', 'StrReplace', 'search_replace', 'write', 'Delete'].includes(name)
     : name === 'apply_patch';
 }
 function plan(client, payload, resolvePath, repositoryFor) {
@@ -115,7 +117,7 @@ function plan(client, payload, resolvePath, repositoryFor) {
   const edits =
     client === 'codex'
       ? patchEdits(input)
-      : [{ file: input.file_path || input.notebook_path, kind: payload.tool_name }];
+      : [{ file: input.file_path || input.notebook_path || input.path || input.file, kind: payload.tool_name }];
   const result = { lines: 0, files: [], risk: [], newCode: [] };
   for (const edit of edits) {
     if (typeof edit.file !== 'string' || !edit.file) throw new Error('缺少编辑目标路径');

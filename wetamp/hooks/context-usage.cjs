@@ -7,6 +7,7 @@ const LIMIT = 256 * 1024;
 // Neon agy statusLine reports context_window.context_window_size:
 // https://antigravity.google/docs/cli/statusline
 const AGY_WINDOW = 1048576;
+const GROK_WINDOW = 256000;
 function agyTranscript(file) {
   if (!file || path.extname(file) !== '.db') return file;
   const conversations = path.dirname(file), id = path.basename(file, '.db');
@@ -45,6 +46,21 @@ function latestAgyInput(file) {
 function recentUsage(file, client = 'claude') {
   let fd;
   try {
+    if (client === 'grok') {
+      const session = typeof file === 'string' && file && path.basename(file) === file ? file : path.basename(String(file || ''));
+      if (!session) return null;
+      const home = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
+      const usageFile = String(file).endsWith('/usage.json')
+        ? file
+        : path.join(home, 'agent-host/sessions', session, 'usage.json');
+      const usage = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
+      const values = [usage.inputTokens, usage.cachedReadTokens ?? 0, usage.cacheCreationTokens ?? 0];
+      const window = [usage.contextWindow, usage.contextWindowTokens, usage.modelContextWindow]
+        .find(value => Number.isSafeInteger(value) && value > 0) || GROK_WINDOW;
+      return values.every(value => Number.isSafeInteger(value) && value >= 0)
+        ? { tokens: values.reduce((a, b) => a + b, 0), window }
+        : null;
+    }
     if (client === 'agy') file = agyTranscript(file);
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size,
@@ -119,7 +135,7 @@ function contextLimits(role, client, reportedWindow, env = process.env, policy) 
       rollover: Number.isSafeInteger(oldRollover) && oldRollover > 0 ? oldRollover : null,
       window: null,
     };
-  let window = client === 'agy' ? AGY_WINDOW : reportedWindow;
+  let window = client === 'agy' ? AGY_WINDOW : client === 'grok' ? (reportedWindow || GROK_WINDOW) : reportedWindow;
   if (client === 'claude') window = Number(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW || 200000);
   if (!Number.isSafeInteger(window) || window <= 0)
     return { ...fallback, advisoryStep: 40000, rolloverStep: 100000 };
@@ -150,4 +166,4 @@ function contextLimits(role, client, reportedWindow, env = process.env, policy) 
     rolloverStep: Math.floor(window * 0.1),
   };
 }
-module.exports = { LIMIT, AGY_WINDOW, agyTranscript, latestAgyInput, recentUsage, contextPolicy, roleLimit, contextLimits };
+module.exports = { LIMIT, AGY_WINDOW, GROK_WINDOW, agyTranscript, latestAgyInput, recentUsage, contextPolicy, roleLimit, contextLimits };

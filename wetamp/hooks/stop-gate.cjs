@@ -72,7 +72,7 @@ function processWaits(deps) {
 function waiterGate(payload, client, deps = {}) {
   const neon = client === 'agy';
   const neonTool = neon && payload.hook_event_name === 'PreToolUse';
-  const stop = (neon || client === 'claude') && payload.hook_event_name === 'Stop';
+  const stop = (neon || client === 'claude' || client === 'grok') && payload.hook_event_name === 'Stop';
   if ((!neonTool && !stop) || deps.derived) return null;
   const instruction = neon ? '请前台运行' : '请在后台运行', timeout = neon ? 3000 : 7000;
   try {

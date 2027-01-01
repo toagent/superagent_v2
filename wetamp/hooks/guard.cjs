@@ -16,6 +16,7 @@ const {
 } = require('./hook-state.cjs');
 const dispatch = require('./dispatch-context.cjs');
 const redline = require('./redline.cjs');
+const live = require('./live.cjs');
 const { resolvePath, within, saHome } = redline;
 // Sourcing (not a subshell) keeps cd and exit status; the helper waits for the redactor to flush
 // on exit, because clients read output as soon as the shell exits.
@@ -131,7 +132,7 @@ function sessionRole(payload, client, env = process.env) {
   return derivedBy(payload, client, env) ? 'general' : 'commander';
 }
 
-const SHELL_TOOLS = ['Bash', 'exec_command', 'shell_command', 'shell', 'local_shell'];
+const SHELL_TOOLS = ['Bash', 'Shell', 'run_terminal_cmd', 'exec_command', 'shell_command', 'shell', 'local_shell'];
 // Shell text of a shell tool call; Codex `shell` passes argv, re-quoted here losslessly.
 function shellText(name, input) {
   if (!SHELL_TOOLS.includes(name)) return undefined;
@@ -242,7 +243,7 @@ function commanderGate(payload, client, env, text, root) {
   const shell = SHELL_TOOLS.includes(name) || (client === 'agy' && name === 'run_command');
   const edit =
     client === 'agy' ? AGY_WRITES.has(name) || AGY_EDITS.has(name) : microEdit.isEdit(client, name);
-  const agent = client === 'claude' && ['Agent', 'Task'].includes(name);
+  const agent = ['claude', 'grok'].includes(client) && ['Agent', 'Task', 'agent'].includes(name);
   try {
     const gate = policy.commander_gate;
     microEdit.validateCommanderGate(gate);
@@ -330,7 +331,7 @@ function commanderGate(payload, client, env, text, root) {
   }
 }
 
-const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const WORKER_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'StrReplace', 'search_replace', 'write', 'Delete']);
 const STUCK_CMD_MSG =
   'G-S 检测到连续重复执行相同命令打转无新进展。禁止原样盲试：请立即换最小定位手段、回退死胡同改动，或将非阻断边缘项记入 deviations 直接收口提交。';
 const WORKER_BUDGET_DEFAULTS = { warn: 85, max: 120 };
@@ -406,7 +407,7 @@ function workerAction(payload, client, env) {
       )].sort();
       if (files.length) target = files.join(',');
     } else if (client !== 'agy' && WORKER_EDIT_TOOLS.has(name)) {
-      const raw = input.file_path || input.notebook_path;
+      const raw = input.file_path || input.notebook_path || input.path || input.file;
       if (typeof raw === 'string' && raw.trim())
         target = resolvePath(path.resolve(cwd, redline.expand(raw, env)));
     }
@@ -643,6 +644,9 @@ function workerTurnGate(payload, client, env = process.env) {
 }
 
 function decide(payload, client, env = process.env) {
+  const resolved = live.resolveHookClient(client, env, payload);
+  if (live.shouldYieldClaudeCompat(client, resolved, env)) return null;
+  client = resolved;
   const event = payload.hook_event_name;
   const name = String(payload.tool_name || '');
   const input =
@@ -1009,11 +1013,14 @@ function agyNotifications(payload, who, env) {
 
 if (require.main === module)
   (async () => {
-    const client = process.argv[2];
+    let client = process.argv[2];
     let payload;
     try {
-      if (!['claude', 'codex', 'agy'].includes(client)) throw new Error('usage: guard.cjs claude|codex|agy');
+      if (!['claude', 'codex', 'agy', 'grok'].includes(client)) throw new Error('usage: guard.cjs claude|codex|agy|grok');
       payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const declared = client;
+      client = live.resolveHookClient(declared, process.env, payload);
+      if (live.shouldYieldClaudeCompat(declared, client, process.env)) process.exit(0);
       if (client === 'agy') {
         const env = process.env, acpTool = isAcpToolUse(payload), acpStop = isAcpStop(payload);
         const neon = {

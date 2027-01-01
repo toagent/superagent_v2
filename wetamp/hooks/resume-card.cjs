@@ -6,7 +6,10 @@ const fs = require('node:fs'),
 const { spawnSync } = require('node:child_process');
 try {
   const payload = JSON.parse(fs.readFileSync(0, 'utf8')),
-    client = process.argv[2];
+    declared = process.argv[2],
+    live = require('./live.cjs'),
+    client = live.resolveHookClient(declared, process.env, payload);
+  if (live.shouldYieldClaudeCompat(declared, client, process.env)) process.exit(0);
   if (
     payload.hook_event_name !== 'SessionStart' ||
     payload.source !== 'compact' ||

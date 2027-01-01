@@ -3,6 +3,27 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmp } from './helpers';
 const require = createRequire(import.meta.url);
+test('Grok 凭据文件受保护，配置文件保持可用', async () => {
+  await require('../hooks/redline.cjs').init();
+  const home = tmp(),
+    env = { HOME: home, SUPERAGENT_HOME: home, GROK_HOME: `${home}/.grok` };
+  for (const name of ['Read', 'read_file', 'StrReplace', 'search_replace', 'Delete']) {
+    const check = (file: string) =>
+      guard.decide(
+        {
+          hook_event_name: 'PreToolUse',
+          cwd: home,
+          tool_name: name,
+          tool_input: { file_path: `${home}/.grok/${file}` },
+        },
+        'grok',
+        env
+      );
+    for (const file of ['auth.json', 'mcp_credentials.json'])
+      expect(check(file)?.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(check('config.toml')?.hookSpecificOutput?.permissionDecision).toBeUndefined();
+  }
+});
 const guard = require('../hooks/guard.cjs') as {
   decide: (payload: Record<string, unknown>, client: string, env: NodeJS.ProcessEnv) => any;
 };

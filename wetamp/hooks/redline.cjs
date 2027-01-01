@@ -315,8 +315,8 @@ function reason({
         : microEdit.isEdit(client, name)
         ? client === 'codex'
           ? microEdit.patchEdits(input).map(edit => edit.file)
-          : [input.file_path || input.notebook_path]
-        : ['Read', 'NotebookRead', 'Grep', 'Glob', 'LS', 'view_image'].includes(name)
+          : [input.file_path || input.notebook_path || input.path || input.file]
+        : ['Read', 'NotebookRead', 'read_file', 'Grep', 'Glob', 'LS', 'list_dir', 'view_image'].includes(name)
           ? [input.file_path || input.notebook_path || input.path]
           : null;
       if (paths)
@@ -358,7 +358,7 @@ function reason({
         if (secret) return secret;
         const commands = parsed.rawArgv ? [parsed.rawArgv] : parsed.argvs;
         if (
-          ['claude', 'codex', 'agy'].includes(client) &&
+          ['claude', 'codex', 'agy', 'grok'].includes(client) &&
           commands.some(([program, ...args]) =>
             ['agy', 'anti'].includes(path.basename(program || '')) &&
             args.some(arg => arg === '--agent' || arg.startsWith('--agent='))

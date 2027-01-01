@@ -23,7 +23,7 @@ function createScratch(ROOT) {
   const CANONICAL = canonicalRoot(ROOT);
   // Keep session locks outside the removable directory, including across /tmp aliases.
   const sessionLock = dir => path.join(ROOT, `.${path.basename(dir)}`);
-  const clients = ['claude', 'codex', 'agy'];
+  const clients = ['claude', 'codex', 'agy', 'grok'];
   function validate(dir) {
     if (
       fs.lstatSync(ROOT).isSymbolicLink() ||

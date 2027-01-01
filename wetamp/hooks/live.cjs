@@ -13,7 +13,7 @@ const identity = require('./identity.cjs');
 
 const ALWAYS = new Set(['SessionStart', 'Stop', 'SubagentStop', 'UserPromptSubmit']);
 const THROTTLE_MS = 2000;
-const AGENTS = ['claude', 'codex'];
+const AGENTS = ['claude', 'codex', 'grok'];
 const ROLES = ['commander', 'general', 'strategist'];
 const str = v => (typeof v === 'string' && v ? v : null);
 
@@ -26,6 +26,10 @@ function agentOf(command) {
   const a = ['node', 'bun'].includes(programOf(argv[0])) ? argv.slice(1) : argv;
   const name = a.length ? programOf(a[0]) : '';
   if (name === 'agy' || name === 'agy_acp_server.par') return 'agy';
+  if (
+    (name === 'grok' || name === 'xai-grok-agent-host.cjs' || /^agent-host-.*-macos-/.test(name)) &&
+    !['mcp', 'leader', 'agent-host'].includes(a[1])
+  ) return 'grok';
   return AGENTS.includes(name) ? name : null;
 }
 // Shared with the board and launcher recording; headless/service processes are not terminals.
@@ -40,7 +44,42 @@ function cliOf(argv, controller = false) {
   if (k === 'agy_acp_server.par' && controller) return { kind: 'agy', headless: false };
   if (k === 'agy' && controller)
     return { kind: k, headless: a.some(t => t === '-p' || t === '--print' || t.startsWith('--print=')) };
+  const grok = k === 'grok' || k === 'xai-grok-agent-host.cjs' || /^agent-host-.*-macos-/.test(k);
+  if (grok && !['mcp', 'leader', 'agent-host'].includes(sub))
+    return { kind: 'grok', headless: a.some(t => ['-p', '--single', '--prompt-file', '--prompt-json', 'agent'].includes(t)) };
   return null;
+}
+
+function grokAncestor(parent = process.ppid) {
+  for (let pid = parent, n = 0; pid > 1 && n < 16; n++) {
+    const m = inspectPid(pid);
+    if (!m) return false;
+    if (agentOf(m[3]) === 'grok') return true;
+    pid = Number(m[1]);
+  }
+  return false;
+}
+function resolveHookClient(declared, env = process.env, payload = {}) {
+  if (declared !== 'claude') return declared;
+  if (
+    env.GROK_HOOK_EVENT || env.GROK_HOOK_NAME || env.GROK_SESSION_ID || env.GROK_WORKSPACE_ROOT ||
+    /_[a-z0-9]+(?:_|$)/.test(String(payload.hookEventName || ''))
+  ) return 'grok';
+  return grokAncestor() ? 'grok' : declared;
+}
+function shouldYieldClaudeCompat(declared, resolved, env = process.env) {
+  if (declared !== 'claude' || resolved !== 'grok') return false;
+  try {
+    const home = env.GROK_HOME || path.join(env.HOME || os.homedir(), '.grok');
+    const config = JSON.parse(fs.readFileSync(path.join(home, 'hooks/superagent.json'), 'utf8'));
+    const registered = value =>
+      typeof value === 'string' && /guard\.cjs(?:['"\s]+)grok(?:\s|['"]|$)/.test(value);
+    const visit = value =>
+      registered(value) || (Array.isArray(value) ? value.some(visit) : value && typeof value === 'object' && Object.values(value).some(visit));
+    return visit(config);
+  } catch {
+    return false;
+  }
 }
 // Nearest agent CLI ancestor of this hook process. One `ps -p` per level: a full `ps -ax`
 // costs ~100ms on macOS, a level ~3ms, and hooks sit 1–3 levels below the agent.
@@ -264,4 +303,4 @@ function beat(client, input, roleOf = () => null, env = process.env) {
       : notifications;
   } catch {}
 }
-module.exports = { beat, agentOf, cliOf, owner, launcher, THROTTLE_MS };
+module.exports = { beat, agentOf, cliOf, owner, launcher, resolveHookClient, shouldYieldClaudeCompat, THROTTLE_MS };

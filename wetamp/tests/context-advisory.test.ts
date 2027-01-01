@@ -25,6 +25,34 @@ const policy = {
   },
 };
 
+test('Grok 会话使用量包含两类缓存并按模型返回上下文窗口', () => {
+  const root = tmp(),
+    dir = join(root, 'agent-host/sessions/s'),
+    prior = { ...process.env };
+  mkdirSync(dir, { recursive: true });
+  Object.assign(process.env, { HOME: root, SUPERAGENT_HOME: root, GROK_HOME: root });
+  try {
+    const file = join(dir, 'usage.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        primaryModelId: 'grok-4.3',
+        inputTokens: 10,
+        cachedReadTokens: 20,
+        cacheCreationTokens: 30,
+      })
+    );
+    const usage = advisory.recentUsage('s', 'grok');
+    expect(usage?.tokens).toBe(60);
+    expect(usage?.window).toBeGreaterThan(0);
+    writeFileSync(file, '{}');
+    expect(advisory.recentUsage('s', 'grok')).toBeNull();
+    expect(advisory.recentUsage('', 'grok')).toBeNull();
+  } finally {
+    process.env = prior;
+  }
+});
+
 test('parses Claude and Codex usage without double-counting Codex cached input', () => {
   const root = tmp(),
     claude = join(root, 'claude.jsonl'),

@@ -24,8 +24,8 @@ function contextReason(client, name, input, policy) {
   const native = client === 'codex' && name === 'spawn_agent';
   const neon = client === 'agy' && name === 'invoke_subagent';
   const agent =
-    ['claude', 'codex'].includes(client) &&
-    ['Agent', 'Task', 'mcp__claude__Agent', 'claude.Agent'].includes(name);
+    ['claude', 'codex', 'grok'].includes(client) &&
+    ['Agent', 'Task', 'agent', 'mcp__claude__Agent', 'claude.Agent'].includes(name);
   if (!native && !agent && !neon) return null;
   for (const field of native ? ['message'] : neon ? ['Prompt', 'Task', 'prompt'] : ['prompt']) {
     if (input[field] !== undefined && typeof input[field] !== 'string')

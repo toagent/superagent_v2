@@ -40,6 +40,7 @@ const ROLE_KEYS = [
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
   'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE',
   'CODEX_HOME',
+  'GROK_HOME',
 ];
 const baseEnv = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !ROLE_KEYS.includes(k))
@@ -850,6 +851,78 @@ test('Orca ACP 只作为控制台识别', () => {
   };
   expect(live.cliOf(['/x/agy_acp_server.par'], true)).toEqual({ kind: 'agy', headless: false });
   expect(live.cliOf(['/x/agy_acp_server.par'], false)).toBeNull();
+});
+
+test('Grok CLI 身份区分交互、无头和服务进程，兼容入口纠偏并退让', () => {
+  const live = createRequire(import.meta.url)('../hooks/live.cjs') as {
+    agentOf(command: string): string | null;
+    cliOf(argv: string[]): unknown;
+    resolveHookClient(declared: string, env: object, payload: object): string;
+    shouldYieldClaudeCompat(declared: string, resolved: string, env: object): boolean;
+  };
+  const home = tmp(),
+    env = { HOME: home, SUPERAGENT_HOME: home, GROK_HOME: home };
+  for (const bin of [
+    'grok',
+    '/opt/homebrew/bin/agent-host-arm64-macos-arm64',
+    'xai-grok-agent-host.cjs',
+  ]) {
+    expect(live.agentOf(bin)).toBe('grok');
+    expect(live.cliOf([bin])).toEqual({ kind: 'grok', headless: false });
+    for (const flag of ['-p', '--single', '--prompt-file', '--prompt-json', 'agent'])
+      expect(live.cliOf([bin, flag])).toEqual({ kind: 'grok', headless: true });
+    for (const sub of ['mcp', 'leader', 'agent-host']) expect(live.cliOf([bin, sub])).toBeNull();
+  }
+  expect(live.resolveHookClient('claude', { ...env, GROK_SESSION_ID: 's' }, {})).toBe('grok');
+  expect(live.resolveHookClient('claude', env, { hookEventName: 'pre_tool_use' })).toBe('grok');
+  expect(live.resolveHookClient('codex', env, { hook_event_name: 'pre_tool_use' })).toBe('codex');
+  expect(live.shouldYieldClaudeCompat('claude', 'grok', env)).toBe(false);
+  mkdirSync(join(home, 'hooks'));
+  writeFileSync(
+    join(home, 'hooks/superagent.json'),
+    JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: '*', hooks: [{ type: 'command', command: 'node /x/guard.cjs grok' }] },
+        ],
+      },
+    })
+  );
+  expect(live.shouldYieldClaudeCompat('claude', 'grok', env)).toBe(true);
+  expect(live.shouldYieldClaudeCompat('grok', 'grok', env)).toBe(false);
+});
+
+test('Grok 原生和 Claude 兼容入口只执行一次工具护栏并记录 Grok 心跳', () => {
+  const home = tmp(),
+    env = { ...baseEnv, HOME: home, SUPERAGENT_HOME: home, GROK_HOME: home, GROK_SESSION_ID: 's' };
+  const payload = {
+    session_id: 's',
+    cwd: home,
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Shell',
+    tool_input: { command: 'git push --force' },
+  };
+  const call = (client: string) => {
+    const p = Bun.spawnSync(['node', join(HOOKS, 'guard.cjs'), client], {
+      env,
+      stdin: Buffer.from(JSON.stringify(payload)),
+    });
+    expect(p.exitCode).toBe(0);
+    return p.stdout.toString().trim();
+  };
+  expect(call('claude')).toContain('git force push');
+  expect(readdirSync(join(home, 'live')).some(file => file.startsWith('grok-'))).toBe(true);
+  mkdirSync(join(home, 'hooks'), { recursive: true });
+  writeFileSync(
+    join(home, 'hooks/superagent.json'),
+    JSON.stringify({
+      hooks: {
+        PreToolUse: [{ hooks: [{ type: 'command', command: 'node /x/guard.cjs grok' }] }],
+      },
+    })
+  );
+  expect(call('claude')).toBe('');
+  expect(call('grok')).toContain('git force push');
 });
 
 test('agy 拦截原生文件工具和未知工具中的隐私路径', () => {

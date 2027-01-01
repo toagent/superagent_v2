@@ -5,14 +5,19 @@ const fs = require('node:fs'),
   os = require('node:os');
 const { spawnSync } = require('node:child_process');
 try {
+  const input = fs.readFileSync(0);
+  let payload;
+  try { payload = JSON.parse(input); } catch {}
+  const live = require('./live.cjs'), declared = process.argv[2], client = live.resolveHookClient(declared, process.env, payload || {});
+  if (live.shouldYieldClaudeCompat(declared, client, process.env)) process.exit(0);
   const bun =
     [
       process.env.BUN_INSTALL && path.join(process.env.BUN_INSTALL, 'bin/bun'),
       path.join(os.homedir(), '.bun/bin/bun'),
       '/opt/homebrew/bin/bun',
     ].find(p => p && fs.existsSync(p)) || 'bun';
-  const result = spawnSync(bun, [path.join(__dirname, '../src/intake-hook.ts'), process.argv[2]], {
-    input: fs.readFileSync(0),
+  const result = spawnSync(bun, [path.join(__dirname, '../src/intake-hook.ts'), client], {
+    input,
     encoding: 'utf8',
     timeout: 10000,
     maxBuffer: 65536,
