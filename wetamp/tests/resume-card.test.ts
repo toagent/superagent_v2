@@ -302,4 +302,51 @@ describe('resume card', () => {
       if (prev === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = prev;
     }
   });
+  test('responsibilityList skips fake runs while keeping normal retro_required runs', () => {
+    const previous = process.env.SUPERAGENT_HOME;
+    const home = tmp(),
+      fakeGen = join(home, 'gen', 'fake-run'),
+      realGen = join(home, 'gen', 'real-run');
+    mkdirSync(join(home, 'runs'), { recursive: true });
+    mkdirSync(fakeGen, { recursive: true });
+    mkdirSync(realGen, { recursive: true });
+    writeFileSync(join(fakeGen, 'engine.json'), JSON.stringify({ fake: true }));
+    writeFileSync(join(realGen, 'engine.json'), JSON.stringify({ fake: false }));
+    writeFileSync(
+      join(home, 'heartbeat.json'),
+      JSON.stringify({ marshals: [{ owner: { client: 'shell', session_id: 's' }, waiting: [] }] })
+    );
+    const writeRun = (id: string, gen_dir: string) =>
+      writeFileSync(
+        join(home, 'runs', `${id}.json`),
+        JSON.stringify({
+          run_id: id,
+          archon_run_id: id,
+          gen_dir,
+          started_at: '2026-11-06T00:00:00Z',
+          controller: { client: 'shell', session_id: 's' },
+          retro_required: true,
+        })
+      );
+    writeRun('fake-run', fakeGen);
+    writeRun('real-run', realGen);
+    writeRun('no-engine', join(home, 'gen', 'missing'));
+    process.env.SUPERAGENT_HOME = home;
+    try {
+      const states = () =>
+        new Map([
+          ['fake-run', 'completed'],
+          ['real-run', 'completed'],
+          ['no-engine', 'completed'],
+        ]);
+      expect(
+        responsibilityList('s', states)
+          .map(item => item.id)
+          .sort()
+      ).toEqual(['no-engine', 'real-run']);
+    } finally {
+      if (previous === undefined) delete process.env.SUPERAGENT_HOME;
+      else process.env.SUPERAGENT_HOME = previous;
+    }
+  });
 });

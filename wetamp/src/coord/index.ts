@@ -493,6 +493,67 @@ export class Coordination {
   owner(scope: Scope): ReturnType<Coordination['ownerWithStatuses']> {
     return this.ownerWithStatuses(scope);
   }
+  /** 仓库已删时按显式 run claim（最高代际，含显式释放）优先，否则回退账本记录的 controller/launcher。 */
+  archivedRunOwner(l: RunRef): {
+    scope: Extract<Scope, { kind: 'run' }>;
+    owner: Identity | null;
+    generation: number;
+    presence: Presence;
+    evidence: string[];
+  } {
+    const claim = shared
+      .files<Claim>(this.d.sa, 'claims')
+      .filter(
+        (c): c is Claim & { scope: Extract<Scope, { kind: 'run' }> } =>
+          c.scope.kind === 'run' &&
+          c.scope.id === l.run_id &&
+          Number.isSafeInteger(c.generation) &&
+          c.generation >= 1
+      )
+      .sort((a, b) => b.generation - a.generation || b.since.localeCompare(a.since))
+      .at(0);
+    if (claim) {
+      const owner = claim.owner ?? null;
+      return {
+        scope: claim.scope,
+        owner,
+        generation: claim.generation,
+        presence: owner ? this.d.presence(owner) : { state: 'unknown' },
+        evidence: [
+          `explicit claim ${shared.hash(claim.scope)} generation=${String(claim.generation)}${owner ? '' : ' released'}`,
+        ],
+      };
+    }
+    const owner = l.controller ?? l.launcher ?? null;
+    return {
+      scope: { kind: 'run', id: l.run_id, repo: l.repo },
+      owner,
+      generation: l.controller?.generation ?? 0,
+      presence: owner ? this.d.presence(owner) : { state: 'unknown' },
+      evidence: [
+        owner
+          ? `archived run ${l.run_id} ${l.controller ? 'controller' : 'legacy launcher'}`
+          : 'no owner',
+      ],
+    };
+  }
+  admitArchivedRetro(l: RunRef, who: Identity): Controller {
+    const view = this.archivedRunOwner(l);
+    if (
+      !view.owner ||
+      same(view.owner, who) ||
+      this.canRenewSameSession(view.owner, view.presence.state, who)
+    )
+      return { ...who, generation: view.generation };
+    throw new Error(
+      shared.refusal(
+        `提交复盘（owner/generation fencing ${view.scope.kind}:${view.scope.id}）`,
+        view.owner,
+        view.presence.state,
+        view.scope
+      )
+    );
+  }
   unfinishedRuns(sessionId: string): { run_id: string; status: string }[] {
     const statuses = this.d.statuses();
     return this.d.runs().flatMap(l => {
@@ -742,14 +803,12 @@ export class Coordination {
       });
     });
   }
-  private renewOwner(
-    scope: Scope,
-    who: Identity,
-    view: ReturnType<Coordination['owner']>,
-    run?: RunRef
-  ) {
-    const old = view.owner;
-    if (
+  private canRenewSameSession(
+    old: Identity | null | undefined,
+    presenceState: Presence['state'],
+    who: Identity
+  ): boolean {
+    return Boolean(
       old?.session_id &&
       old.pid_start &&
       !same(old, who) &&
@@ -758,7 +817,7 @@ export class Coordination {
       old.host === who.host &&
       who.host === hostname() &&
       who.pid_start &&
-      view.presence.state === 'offline' &&
+      presenceState === 'offline' &&
       inspectProcess(who.pid).start === who.pid_start &&
       !shared
         .files<Claim>(this.d.sa, 'claims')
@@ -770,7 +829,15 @@ export class Coordination {
             !same(c.owner, who) &&
             this.d.presence(c.owner).state !== 'offline'
         )
-    )
+    );
+  }
+  private renewOwner(
+    scope: Scope,
+    who: Identity,
+    view: ReturnType<Coordination['owner']>,
+    run?: RunRef
+  ) {
+    if (this.canRenewSameSession(view.owner, view.presence.state, who))
       return this.transfer(scope, who, SAME_SESSION_RENEWAL, true, false, controller => {
         if (run?.gen_dir && existsSync(join(run.gen_dir, 'delivery-authorization.json')))
           this.writeAuthorization(run, controller);
@@ -1186,4 +1253,16 @@ export function control<T>(
     scope = runScope(l);
   if (!c.owner(scope).owner && expected === undefined) c.claim(scope, who);
   return c.mutate(scope, who, f, expected);
+}
+export function controlRetro<T>(l: RunRef, f: (controller: Controller) => T, who = caller()): T {
+  let available = true;
+  try {
+    runScope(l);
+  } catch (e) {
+    if (e instanceof Error && e.message === 'coord: run repository unavailable') available = false;
+    else throw e;
+  }
+  if (available) return control(l, f, who);
+  const c = coord();
+  return f(c.locked(() => c.admitArchivedRetro(l, who)));
 }

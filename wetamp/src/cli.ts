@@ -83,7 +83,7 @@ import {
   recoverySnapshot,
 } from './recovery';
 // prettier-ignore
-import { caller, control, coord, identityKey, QUEUE_WAIT, repoScope, runScope, same, presence, withAgyWaiter, type Controller } from './coord';
+import { caller, control, controlRetro, coord, identityKey, QUEUE_WAIT, repoScope, runScope, same, presence, withAgyWaiter, type Controller } from './coord';
 import { cockpit } from './board/cockpit';
 import { collectGenerals, generalAttention } from './stall';
 import {
@@ -1672,7 +1672,7 @@ function startSingleRun(
           transcript: '',
           log: '',
           intervention_events: [],
-          retro_required: true,
+          ...(a.flags.fake ? {} : { retro_required: true as const }),
           launcher: launcher(home().sa),
           controller,
         };
@@ -2477,7 +2477,15 @@ function brief(
         : activity
     )}`
   );
-  const ownership = coord().owner(runScope(l));
+  const ownership = (() => {
+    try {
+      return coord().owner(runScope(l));
+    } catch (e) {
+      if (e instanceof Error && e.message === 'coord: run repository unavailable')
+        return coord().archivedRunOwner(l);
+      throw e;
+    }
+  })();
   lines.push(
     `controller: ${JSON.stringify(ownership.owner)} ${ownership.presence.state}; inbox: ${String(
       coord().pending(ownership.scope)
@@ -4626,7 +4634,7 @@ export function main(argv: string[]): number {
       const writing = a.flags.effect !== undefined || a.flags.improve !== undefined,
         l = ledger(writing);
       return writing
-        ? control(l, controller =>
+        ? controlRetro(l, controller =>
             retroCommand(updateLedger, l, a.flags.effect, a.flags.improve, controller)
           )
         : retroCommand(updateLedger, l);

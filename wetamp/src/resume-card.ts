@@ -93,28 +93,41 @@ export function responsibilityList(
           try {
             const ledger = JSON.parse(readFileSync(join(root, 'runs', file), 'utf8')) as {
               run_id?: string;
+              gen_dir?: string;
               started_at?: string;
               controller?: { session_id?: string };
               retro_required?: boolean;
               retro?: unknown;
             };
-            return ledger.retro_required &&
-              !ledger.retro &&
-              ledger.controller?.session_id === sessionId &&
-              ledger.run_id
-              ? [
-                  {
-                    id: ledger.run_id,
-                    kind: 'run' as const,
-                    since: ledger.started_at,
-                    what: 'run 终态',
-                    code: 'retro_pending',
-                    waiting_for: '待复盘',
-                    waited_s: 0,
-                    next: `superagent retro ${ledger.run_id} --effect … --improve …`,
-                  },
-                ]
-              : [];
+            if (
+              !ledger.retro_required ||
+              ledger.retro ||
+              ledger.controller?.session_id !== sessionId ||
+              !ledger.run_id
+            )
+              return [];
+            if (typeof ledger.gen_dir === 'string' && ledger.gen_dir) {
+              try {
+                const engine = JSON.parse(
+                  readFileSync(join(ledger.gen_dir, 'engine.json'), 'utf8')
+                ) as { fake?: unknown } | null;
+                if (engine?.fake === true) return [];
+              } catch {
+                // 缺少或损坏的 engine.json 不影响普通待复盘账本
+              }
+            }
+            return [
+              {
+                id: ledger.run_id,
+                kind: 'run' as const,
+                since: ledger.started_at,
+                what: 'run 终态',
+                code: 'retro_pending',
+                waiting_for: '待复盘',
+                waited_s: 0,
+                next: `superagent retro ${ledger.run_id} --effect … --improve …`,
+              },
+            ];
           } catch {
             return [];
           }

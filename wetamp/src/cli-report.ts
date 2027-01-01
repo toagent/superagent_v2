@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { DeliveryDecision } from '../templates/.archon/scripts/sa-check';
-import { getRun, tail, type RunView } from './archon';
+import { getRun, runStatuses, tail, type RunView } from './archon';
 import type { Ledger } from './cli';
 import {
   classifyRun,
@@ -107,10 +107,13 @@ export function retroCommand(
     print(l.retro ?? null);
     return 0;
   }
-  const values = validateRetro(effect, improve),
-    run = getRun(l.archon_run_id, l.repo);
-  const terminal = !!l.rejected || ['completed', 'failed', 'cancelled'].includes(run.status);
-  if (!terminal) throw new Error(`retro: run ${l.run_id} is not terminal (${run.status})`);
+  const values = validateRetro(effect, improve);
+  const status = l.rejected
+    ? 'abandoned'
+    : ((!process.env.SA_ARCHON_BIN ? runStatuses()?.get(l.archon_run_id) : undefined) ??
+      getRun(l.archon_run_id, l.repo).status);
+  const terminal = !!l.rejected || ['completed', 'failed', 'cancelled'].includes(status);
+  if (!terminal) throw new Error(`retro: run ${l.run_id} is not terminal (${status})`);
   if (!by) throw new Error('retro: controller identity missing');
   updateLedger(l, current => {
     applyRetro(current, values, by, terminal);
