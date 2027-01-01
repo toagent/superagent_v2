@@ -20,6 +20,7 @@ interface Options {
   dryRun?: boolean;
   prune?: boolean;
   opPath?: string | null;
+  filterPath?: string;
 }
 export const syncErrors = {
   jail: 'secret sync: AI 会话的 jail 禁止访问钥匙串',
@@ -31,6 +32,7 @@ export const syncErrors = {
   prune: 'secret sync: 保管库无有效候选，已拒绝 prune',
   items: 'secret sync: 部分条目同步失败',
   state: 'secret sync: 执行失败或无法保存状态',
+  filter: 'secret sync: secret-sync.filter.json 无效',
 } as const;
 class SyncError extends Error {}
 export const emptySummary = (error: string | null) => ({
@@ -46,6 +48,44 @@ const output = (result: ReturnType<Runner>): string =>
   Buffer.from(result.stdout)
     .toString()
     .replace(/\r?\n$/, '');
+
+interface SecretFilter {
+  allow: string[];
+  deny: string[];
+}
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string');
+const filterPath = (options: Options): string =>
+  options.filterPath ??
+  join(process.env.HOME ?? homedir(), '.config', 'superagent', 'secret-sync.filter.json');
+const loadFilter = (options: Options): SecretFilter | null => {
+  const file = filterPath(options);
+  if (!existsSync(file)) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).some(key => key !== 'allow' && key !== 'deny')) throw new Error();
+    const allow: unknown = record.allow ?? [],
+      deny: unknown = record.deny ?? [];
+    if (!isStringArray(allow) || !isStringArray(deny)) throw new Error();
+    return { allow: [...allow], deny: [...deny] };
+  } catch {
+    throw new SyncError(syncErrors.filter);
+  }
+};
+const matches = (name: string, pattern: string): boolean => {
+  const expression = `^${pattern
+    .split('*')
+    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*')}$`;
+  return new RegExp(expression).test(name);
+};
+const allowedByFilter = (name: string, filter: SecretFilter | null): boolean => {
+  if (!filter) return true;
+  if (filter.deny.some(pattern => matches(name, pattern))) return false;
+  return !filter.allow.length || filter.allow.some(pattern => matches(name, pattern));
+};
 
 // The service-account token lives in a 0600 file the jail denies (secret-paths.json "os"):
 // macOS `security ... -w` prompts through getpass, which silently truncates input at 128 characters,
@@ -115,6 +155,7 @@ function sync(run: Runner, options: Options) {
   }
   if (!token) throw new SyncError(syncErrors.init);
   const env = { ...process.env, OP_SERVICE_ACCOUNT_TOKEN: token };
+  const filter = loadFilter(options);
   const vault = options.vault ?? 'AI-Agents';
   const listed = run(op, ['item', 'list', '--vault', vault, '--format', 'json'], undefined, env);
   if (listed.status !== 0) throw new SyncError(syncErrors.list);
@@ -143,7 +184,8 @@ function sync(run: Runner, options: Options) {
       !revisions.has(title) && itemId && (numericVersion !== null || Number.isFinite(updated));
     revisions.set(title, cacheable ? JSON.stringify([itemId, numericVersion, updated]) : undefined);
   }
-  const candidates = [...revisions.keys()].sort(),
+  const listedCandidates = [...revisions.keys()].sort(),
+    candidates = listedCandidates.filter(name => allowedByFilter(name, filter)),
     prior = storedNames('secrets.synced');
   const state = wetampPath('secrets.sync-state.json'),
     next = new Map<string, string>();
@@ -191,9 +233,10 @@ function sync(run: Runner, options: Options) {
     synced.push(name);
     if (revision) next.set(name, revision);
   }
-  const unsafePrune = options.prune && !candidates.length && prior.length > 0;
+  const unsafePrune = options.prune && !items.length && prior.length > 0;
   if (unsafePrune) failed.push(...prior);
-  const pruned = options.prune && !unsafePrune ? prior.filter(name => !revisions.has(name)) : [];
+  const pruned =
+    options.prune && !unsafePrune ? prior.filter(name => !candidates.includes(name)) : [];
   if (!options.dryRun) {
     const removed = pruned.filter(name => {
       if (deleteSecret(name, run, true)) return true;

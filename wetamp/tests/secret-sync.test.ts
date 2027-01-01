@@ -172,3 +172,33 @@ test('jail blocks mutations before security and redline blocks op argv0', async 
   });
   expect(why).toContain('superagent secret sync');
 });
+
+test('sync applies allow and deny filters before pruning, and rejects invalid filters', () => {
+  const home = tmp(),
+    filter = join(home, 'filter.json');
+  mkdirSync(join(home, '.wetamp'), { recursive: true });
+  writeFileSync(join(home, '.wetamp/secrets.synced'), 'SECOND\nTHIRD\n');
+  writeFileSync(join(home, '.wetamp/secrets.list'), 'SECOND\nTHIRD\n');
+  writeFileSync(filter, JSON.stringify({ allow: ['FIRST*', 'SECOND'], deny: ['SECOND'] }));
+  const f = fixture(home, ['FIRST', 'SECOND', 'THIRD'], {
+    'FIRST/credential': probe(),
+    'SECOND/credential': probe(),
+    'THIRD/credential': probe(),
+  });
+  f.keychain.set('SECOND', probe());
+  f.keychain.set('THIRD', probe());
+  expect(
+    secretCommand('sync', undefined, undefined, f.run, {
+      opPath: '/fake/op',
+      prune: true,
+      filterPath: filter,
+    })
+  ).toMatchObject({
+    synced: ['FIRST'],
+    pruned: ['SECOND', 'THIRD'],
+  });
+  writeFileSync(filter, '{"allow":[1]}');
+  expect(() =>
+    secretCommand('sync', undefined, undefined, f.run, { opPath: '/fake/op', filterPath: filter })
+  ).toThrow('secret-sync.filter.json 无效');
+});

@@ -73,4 +73,4 @@ if [ "$name" = codex ]; then
   [ "$changed" = 0 ] || echo "ai-jail-shim: Codex 已改为使用外层沙箱" >&2
 fi
 
-exec "$HOME/.wetamp/jail/ai-jail" "$real" ${args[@]+"${args[@]}"}
+AI_JAIL_PROFILE=cli exec "$HOME/.wetamp/jail/ai-jail" "$real" ${args[@]+"${args[@]}"}

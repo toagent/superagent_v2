@@ -5,6 +5,7 @@ set -euo pipefail
 jail="$HOME/.wetamp/jail"
 marker="$jail/installed"
 profile="$jail/ai-deny.sb"
+[ "${AI_JAIL_PROFILE:-}" = cli ] && profile="$jail/ai-deny-cli.sb"
 probe="$jail/.probe"
 
 # The wrapper is inert until install.sh publishes the marker.

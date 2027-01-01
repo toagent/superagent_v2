@@ -389,6 +389,13 @@ describe('ai-jail', () => {
     expect(readFileSync(join(home, '.wetamp/jail/ai-deny.sb'), 'utf8')).toContain(
       '(deny user-preference-write (preference-domain "com.apple.security"))'
     );
+    expect(readFileSync(join(home, '.wetamp/jail/ai-deny-cli.sb'), 'utf8')).not.toContain(
+      '(allow process-exec (literal "/bin/launchctl") (with no-sandbox))'
+    );
+    for (const path of ['Library/LaunchAgents', '.ssh', '.zshrc', '.zshenv'])
+      expect(readFileSync(join(home, '.wetamp/jail/ai-deny-cli.sb'), 'utf8')).toContain(
+        `(deny file-write* ${path === '.ssh' || path === 'Library/LaunchAgents' ? `(subpath "${home}/${path}")` : `(literal "${home}/${path}")`})`
+      );
     expect(readFileSync(join(home, '.wetamp/jail/ai-deny.sb'), 'utf8')).not.toContain(
       'user-preference-read'
     );

@@ -88,9 +88,11 @@ const execDenies = (paths.os_exec || []).flatMap(name => {
   return [versioned ? `(deny process-exec (regex "^${regexQuote(versioned[1])}\/[^/]+${regexQuote(versioned[2])}$"))` : `(deny process-exec (literal "${quote(resolved)}"))`];
 }).join("\n");
 const quicklook = process.argv[4] ? `(deny file-read* file-write* (subpath "${quote(process.argv[4])}"))` : "";
-text = text.replaceAll("__HOME_LITERAL__", literal).replaceAll("__HOME_REGEX__", regex).replace("__SECRET_OS_DENIES__", denies).replace("__SECRET_EXEC_DENIES__", execDenies).replace("__QUICKLOOK_DENY__", quicklook);
+const launchctl = process.argv[5] === "1" ? `(allow process-exec (literal "/bin/launchctl") (with no-sandbox))` : "";
+text = text.replaceAll("__HOME_LITERAL__", literal).replaceAll("__HOME_REGEX__", regex).replace("__SECRET_OS_DENIES__", denies).replace("__SECRET_EXEC_DENIES__", execDenies).replace("__QUICKLOOK_DENY__", quicklook).replace("__LAUNCHCTL_ALLOW__", launchctl);
 fs.writeFileSync(process.argv[2], text);
-' "$WETAMP/jail/ai-deny.sb.tmpl" "$jail/ai-deny.sb" "$WETAMP/hooks/secret-paths.json" "$quicklook"
+if (process.argv[6]) fs.writeFileSync(process.argv[6], text.replace(launchctl, ""));
+' "$WETAMP/jail/ai-deny.sb.tmpl" "$jail/ai-deny.sb" "$WETAMP/hooks/secret-paths.json" "$quicklook" 1 "$jail/ai-deny-cli.sb"
   # The firewall activates once sa-redact.cjs exists, so publish it last and only with gitleaks present:
   # an active redactor without its scanner or config would replace every shell output with scan_failed.
   command -v gitleaks >/dev/null || { echo "install.sh: 未找到 gitleaks（brew install gitleaks），不发布秘密防火墙" >&2; return 1; }

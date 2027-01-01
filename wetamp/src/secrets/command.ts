@@ -87,7 +87,7 @@ const hidden = (): string => {
   return Buffer.from(bytes).toString();
 };
 // prettier-ignore
-export function secretCommand(action: string | undefined, name?: string, value?: string, run: Runner = defaultRunner, options: { vault?: string; dryRun?: boolean; prune?: boolean; opPath?: string | null; tty?: boolean; stdin?: string } = {}): unknown {
+export function secretCommand(action: string | undefined, name?: string, value?: string, run: Runner = defaultRunner, options: { vault?: string; dryRun?: boolean; prune?: boolean; opPath?: string | null; filterPath?: string; tty?: boolean; stdin?: string } = {}): unknown {
   if (action === 'list') return storedNames();
   if (action === 'sync' || action === 'init-op')
     return action === 'sync' ? syncSecrets(run, options) : initOp(options.tty ?? process.stdin.isTTY, options.stdin ? () => options.stdin ?? '' : undefined);
