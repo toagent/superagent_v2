@@ -1,9 +1,17 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import { WETAMP } from '../src/config';
-import { agyChatHooksFile, mergeHooks } from '../src/install-hooks';
+import {
+  agyChatHooksFile,
+  configuredGuard,
+  grokGuardCommand,
+  grokGuardPath,
+  grokHooksFile,
+  grokTerminalAvailable,
+  mergeHooks,
+} from '../src/install-hooks';
 import { hookFixtureEnv, tmp } from './helpers';
 
 const track = trackTempRoots();
@@ -34,17 +42,22 @@ test('临时 HOME 的 Orca 安装忽略继承的外部目录', () => {
 
 test('临时来源在真实用户主目录内创建配置和锁之前拒绝写入', () => {
   const root = track(mkdtempSync(join(accountHome, 'sa-test-hooks-')));
-  const codex = join(root, 'codex');
-  const p = Bun.spawnSync([process.execPath, installer, '--only', 'codex'], {
-    env: { ...process.env, ...hookFixtureEnv(tmp()), CODEX_HOME: codex, TMPDIR: WETAMP },
-    stderr: 'pipe',
-  });
-  expect(p.stderr.toString()).toContain('拒绝将临时护栏');
-  expect(p.exitCode).not.toBe(0);
-  expect(existsSync(codex)).toBe(false);
+  for (const [client, key] of [
+    ['codex', 'CODEX_HOME'],
+    ['grok', 'GROK_HOME'],
+  ] as const) {
+    const dir = join(root, client);
+    const p = Bun.spawnSync([process.execPath, installer, '--only', client], {
+      env: { ...process.env, ...hookFixtureEnv(tmp()), [key]: dir, TMPDIR: WETAMP },
+      stderr: 'pipe',
+    });
+    expect(p.stderr.toString()).toContain('拒绝将临时护栏');
+    expect(p.exitCode).not.toBe(0);
+    expect(existsSync(dir)).toBe(false);
+  }
 });
 
-test('Codex context advisory hooks are complete and idempotent', () => {
+test('Codex and Grok hooks exports, availability, configuredGuard and mergeHooks are idempotent', () => {
   const once = mergeHooks({}, 'codex'),
     command = `node '${WETAMP}/hooks/context-advisory.cjs' codex`;
   for (const event of ['UserPromptSubmit', 'PreToolUse'])
@@ -52,4 +65,28 @@ test('Codex context advisory hooks are complete and idempotent', () => {
       once[event].flatMap(group => group.hooks ?? []).filter(hook => hook.command === command)
     ).toHaveLength(1);
   expect(mergeHooks(once, 'codex')).toEqual(once);
+  const home = tmp(),
+    custom = join(home, 'custom-grok'),
+    bin = join(home, 'bin');
+  expect(grokGuardPath()).toBe(join(WETAMP, 'hooks/guard.cjs'));
+  expect(grokGuardCommand()).toBe(`node '${join(WETAMP, 'hooks/guard.cjs')}' grok`);
+  expect(grokHooksFile(home, { GROK_HOME: '' })).toBe(join(home, '.grok/hooks/superagent.json'));
+  expect(grokHooksFile(home, { GROK_HOME: custom })).toBe(join(custom, 'hooks/superagent.json'));
+  expect(grokTerminalAvailable(home, { GROK_HOME: '', PATH: '/usr/bin:/bin' })).toBe(false);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  expect(grokTerminalAvailable(home, { GROK_HOME: '', PATH: bin })).toBe(true);
+  const grokOnce = mergeHooks({}, 'grok');
+  for (const script of ['guard.cjs', 'intake.cjs', 'resume-card.cjs', 'context-advisory.cjs'])
+    expect(
+      Object.values(grokOnce)
+        .flat()
+        .flatMap(g => g.hooks ?? [])
+        .some(h => h.command === `node '${WETAMP}/hooks/${script}' grok`)
+    ).toBe(true);
+  expect(mergeHooks(grokOnce, 'grok')).toEqual(grokOnce);
+  const file = grokHooksFile(home, { GROK_HOME: custom });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ hooks: grokOnce }));
+  expect(configuredGuard('grok', { HOME: home, GROK_HOME: custom })).toBe(grokGuardPath());
 });

@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { WETAMP } from '../src/config';
 import { installMode } from '../src/install-mode';
 import { testTimeout } from '@archon/paths/test-utils';
-import { agyGuardCommand, mergeHooks } from '../src/install-hooks';
+import { agyGuardCommand, grokGuardCommand, mergeHooks } from '../src/install-hooks';
 import { hookFixtureEnv, tmp } from './helpers';
 const state = createRequire(import.meta.url)('../hooks/hook-state.cjs') as {
   withLock: <T>(file: string, fn: () => T) => T;
@@ -96,6 +96,7 @@ test('installer leaves existing OpenCode files alone and manages agy idempotentl
         SUPERAGENT_HOME: join(root, 'sa'),
         CLAUDE_CONFIG_DIR: join(root, '.claude'),
         CODEX_HOME: join(root, '.codex'),
+        GROK_HOME: '',
         XDG_CONFIG_HOME: join(root, '.config'),
         XDG_STATE_HOME: join(root, '.local/state'),
       },
@@ -108,7 +109,9 @@ test('installer leaves existing OpenCode files alone and manages agy idempotentl
   const skipped = install([]);
   expect(skipped.exitCode).toBe(0);
   expect(skipped.stdout.toString()).toContain('agy: 未找到 agy 或 ~/.gemini，跳过');
+  expect(skipped.stdout.toString()).toContain('grok: 未找到 grok 或 ~/.grok，跳过');
   expect(existsSync(join(root, '.gemini'))).toBe(false);
+  expect(existsSync(join(root, '.grok'))).toBe(false);
   const orca = hookFixtureEnv(root).ORCA_USER_DATA_PATH;
   expect(existsSync(orca)).toBe(false);
   writeFileSync(join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -146,6 +149,12 @@ test('installer leaves existing OpenCode files alone and manages agy idempotentl
   expect(install(['--only', 'agy', '--purge-v1']).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(agy, 'utf8'))).toEqual({});
   expect(JSON.parse(readFileSync(chat, 'utf8'))).toEqual(otherGroup);
+  expect(snapshot(settings, codex, plugin, wrapper)).toEqual(otherClients);
+  const grok = join(root, '.grok/hooks/superagent.json');
+  expect(install(['--only', 'grok', '--dry-run']).stdout.toString()).toContain(grok);
+  expect(existsSync(grok)).toBe(false);
+  expect(install(['--only', 'grok']).exitCode).toBe(0);
+  expect(readFileSync(grok, 'utf8')).toContain(grokGuardCommand());
   expect(snapshot(settings, codex, plugin, wrapper)).toEqual(otherClients);
   const installed = install([]);
   expect(installed.stderr.toString()).toBe('');
@@ -254,6 +263,7 @@ test('F-12: concurrent hook installation serializes RMW, preserves other config 
     XDG_STATE_HOME: join(root, '.local/state'),
     CLAUDE_CONFIG_DIR: join(root, 'claude'),
     CODEX_HOME: join(root, 'codex'),
+    GROK_HOME: join(root, 'grok'),
     SUPERAGENT_HOME: join(root, 'sa'),
   };
   const children = Array.from({ length: 4 }, () =>

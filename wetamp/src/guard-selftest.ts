@@ -2,11 +2,16 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { agyChatHooksFile, agyTerminalAvailable, configuredGuard } from './install-hooks';
+import {
+  agyChatHooksFile,
+  agyTerminalAvailable,
+  configuredGuard,
+  grokTerminalAvailable,
+} from './install-hooks';
 // prettier-ignore
 export function guardSelftest(env = process.env) {
   const home = env.HOME === undefined || env.HOME === '' ? homedir() : env.HOME;
-  const probe = (client: 'claude' | 'codex' | 'agy', acp = false) => {
+  const probe = (client: 'claude' | 'codex' | 'agy' | 'grok', acp = false) => {
     const failed = (reason: string) => ({ client, ok: false as const, reason: acp ? `Orca ACP：${reason}` : reason });
     let cwd: string | undefined;
     try {
@@ -15,9 +20,9 @@ export function guardSelftest(env = process.env) {
       cwd = mkdtempSync(join(tmpdir(), 'sa-guard-selftest-'));
       const isolated = { PATH: env.PATH, HOME: cwd, TMPDIR: cwd, SUPERAGENT_HOME: cwd, ARCHON_HOME: cwd, GIT_CEILING_DIRECTORIES: dirname(cwd) };
       for (const [command, deny] of [['echo ok', false], ['git push --force', true]] as const) {
-        const tool = client === 'claude'
-          ? { tool_name: 'Bash', tool_input: { command } }
-          : { tool_name: 'exec_command', tool_input: { cmd: command } };
+        const tool = client === 'codex'
+          ? { tool_name: 'exec_command', tool_input: { cmd: command } }
+          : { tool_name: 'Bash', tool_input: { command } };
         const payload = client === 'agy'
           ? {
               ...(acp ? {} : { cwd, hookEventName: 'PreToolUse' }),
@@ -43,14 +48,21 @@ export function guardSelftest(env = process.env) {
       if (cwd) rmSync(cwd, { recursive: true, force: true });
     }
   };
-  return (['claude', 'codex', 'agy'] as const).map(client => {
-    if (client !== 'agy') return probe(client);
+  return (['claude', 'codex', 'agy', 'grok'] as const).flatMap(client => {
+    if (client === 'grok') {
+      try {
+        return grokTerminalAvailable(home, env) ? [probe(client)] : [];
+      } catch {
+        return [{ client, ok: false as const, reason: '无法检查 grok 安装位置' }];
+      }
+    }
+    if (client !== 'agy') return [probe(client)];
     try {
-      if (!agyChatHooksFile(home, env)) return probe(client);
+      if (!agyChatHooksFile(home, env)) return [probe(client)];
       const chat = probe(client, true);
-      return chat.ok && agyTerminalAvailable(home, env) ? probe(client) : chat;
+      return [chat.ok && agyTerminalAvailable(home, env) ? probe(client) : chat];
     } catch {
-      return { client, ok: false as const, reason: '无法检查 agy 安装位置' };
+      return [{ client, ok: false as const, reason: '无法检查 agy 安装位置' }];
     }
   });
 }

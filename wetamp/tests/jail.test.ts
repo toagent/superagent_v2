@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isMonitoredProcess } from '../scripts/jail-check';
 import { alreadySandboxed, clashPaths, privatePathCases, tmp } from './helpers';
 
 const WETAMP = join(import.meta.dir, '..');
@@ -391,7 +392,22 @@ describe('ai-jail', () => {
     expect(readFileSync(join(home, '.wetamp/jail/ai-deny.sb'), 'utf8')).not.toContain(
       'user-preference-read'
     );
-    expect(readdirSync(join(home, '.wetamp/jail/bin')).sort()).toEqual(['agy', 'claude', 'codex']);
+    expect(readdirSync(join(home, '.wetamp/jail/bin')).sort()).toEqual([
+      'agy',
+      'claude',
+      'codex',
+      'grok',
+    ]);
+    expect(readlinkSync(join(home, '.wetamp/jail/bin/grok'))).toBe('../ai-jail-shim');
+    for (const cmd of [
+      'grok --prompt hi',
+      '/opt/homebrew/bin/grok',
+      '/Users/x/.grok/agent-host-darwin-arm64 --port 9',
+      'agent-host-1.exe',
+    ])
+      expect(isMonitoredProcess(cmd), cmd).toBe(true);
+    for (const cmd of ['agent-host', 'agent-host-', 'my-agent-host-1', '/bin/bash'])
+      expect(isMonitoredProcess(cmd), cmd).toBe(false);
     const first = readFileSync(zshrc, 'utf8');
     expect(first.match(/# >>> superagent ai-jail >>>/g)).toHaveLength(1);
     expect(first.startsWith(original)).toBe(true);

@@ -33,7 +33,7 @@ interface Group {
   [k: string]: unknown;
 }
 type Hooks = Record<string, Group[]>;
-const INSTALL_CLIENTS = ['claude', 'codex', 'agy'] as const;
+const INSTALL_CLIENTS = ['claude', 'codex', 'agy', 'grok'] as const;
 type InstallClient = (typeof INSTALL_CLIENTS)[number];
 type Client = Exclude<InstallClient, 'agy'>;
 
@@ -103,6 +103,9 @@ const cmd = (file: string, client?: Client): string =>
 export const agyGuardPath = (wetamp = WETAMP): string => join(wetamp, 'hooks', 'guard.cjs');
 export const agyGuardCommand = (wetamp = WETAMP): string =>
   `node ${quote(agyGuardPath(wetamp))} agy`;
+export const grokGuardPath = (wetamp = WETAMP): string => join(wetamp, 'hooks', 'guard.cjs');
+export const grokGuardCommand = (wetamp = WETAMP): string =>
+  `node ${quote(grokGuardPath(wetamp))} grok`;
 
 /** 延续 V1 事件清单与顺序：guard 五个事件；两端另有 advisory 两个。 */
 export function wanted(client: Client): [string, string][] {
@@ -125,15 +128,18 @@ export function wanted(client: Client): [string, string][] {
     resume,
     ...['UserPromptSubmit', 'PreToolUse'].map((e): [string, string] => [
       e,
-      cmd('context-advisory.cjs', client === 'codex' ? client : undefined),
+      cmd('context-advisory.cjs', client === 'claude' ? undefined : client),
     ]),
   ];
 }
 
-const paths = (home: string, env = process.env): Record<Client | 'agy', string> => ({
+export const grokHooksFile = (home: string, env = process.env): string =>
+  join(envOr('GROK_HOME', join(home, '.grok'), env), 'hooks/superagent.json');
+const paths = (home: string, env = process.env): Record<InstallClient, string> => ({
   claude: join(envOr('CLAUDE_CONFIG_DIR', join(home, '.claude'), env), 'settings.json'),
   codex: join(envOr('CODEX_HOME', join(home, '.codex'), env), 'hooks.json'),
   agy: join(home, '.gemini/config/hooks.json'),
+  grok: grokHooksFile(home, env),
 });
 export function agyChatHooksFile(home: string, env = process.env): string | undefined {
   const fallback = join(home, 'Library/Application Support/orca');
@@ -149,6 +155,10 @@ export function agyChatHooksFile(home: string, env = process.env): string | unde
 export const agyTerminalAvailable = (home: string, env = process.env): boolean =>
   !!statSync(join(home, '.gemini'), { throwIfNoEntry: false })?.isDirectory() ||
   Bun.which('agy', { PATH: env.PATH }) !== null;
+export const grokTerminalAvailable = (home: string, env = process.env): boolean =>
+  !!statSync(envOr('GROK_HOME', join(home, '.grok'), env), {
+    throwIfNoEntry: false,
+  })?.isDirectory() || Bun.which('grok', { PATH: env.PATH }) !== null;
 const ours = (h: Handler): boolean =>
   typeof h.command === 'string' && (isV1(h.command) || h.command.includes(V2_HOOKS));
 // 遗留独立 git-guardrail.sh 已被 guard.cjs 取代；安装/刷新时仅摘除注册项，不动脚本文件本体。
@@ -319,6 +329,10 @@ export function installHooks(dryRun: boolean, purge = false, only?: InstallClien
     if (only && client !== only) return false;
     if (client === 'agy' && file !== chat && !agyTerminalAvailable(home)) {
       out += 'agy: 未找到 agy 或 ~/.gemini，跳过\n';
+      return false;
+    }
+    if (client === 'grok' && !only && !grokTerminalAvailable(home)) {
+      out += 'grok: 未找到 grok 或 ~/.grok，跳过\n';
       return false;
     }
     return true;

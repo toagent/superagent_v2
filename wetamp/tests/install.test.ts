@@ -298,6 +298,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     scratch = tmpdir()
   ): { home: string; sh: (...args: string[]) => { code: number; out: string } } {
     mkdirSync(join(home, '.gemini'), { recursive: true });
+    mkdirSync(join(home, '.grok'), { recursive: true });
     const sh = (...args: string[]): { code: number; out: string } => {
       const p = Bun.spawnSync(['bash', join(WETAMP, 'scripts', 'install.sh'), ...args], {
         env: {
@@ -307,6 +308,7 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
           SUPERAGENT_HOME: join(home, '.superagent'),
           CLAUDE_CONFIG_DIR: '',
           CODEX_HOME: '',
+          GROK_HOME: '',
           XDG_CONFIG_HOME: '',
           XDG_STATE_HOME: '',
           SA_LAUNCHD_DIR: join(home, 'LaunchAgents'),
@@ -563,13 +565,16 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
     const { home, sh } = sandbox();
     const settings = join(home, '.claude', 'settings.json');
     const codex = join(home, '.codex', 'hooks.json');
+    const grok = join(home, '.grok', 'hooks', 'superagent.json');
     const dry = sh('--hooks', '--dry-run');
     expect(dry.code).toBe(0);
     expect(dry.out).toContain(`+++ ${settings}`);
     expect(dry.out).toContain(`+++ ${codex}`);
+    expect(dry.out).toContain(`+++ ${grok}`);
     expect(dry.out).toContain('@@ -0,0 +1,');
     expect(existsSync(join(home, '.claude'))).toBe(false);
     expect(existsSync(codex)).toBe(false);
+    expect(existsSync(grok)).toBe(false);
     expect(sh('--hooks').code).toBe(0);
     expect(cmds(settings).map(([e, ...c]) => [e, c.length])).toEqual([
       ['SessionStart', 3],
@@ -580,6 +585,9 @@ describe('install.sh --hooks / --purge-v1 / --remote-hooks', () => {
       ['Stop', 1],
     ]);
     expect(cmds(codex).flat()).toContain(`${V2('guard.cjs')} codex`);
+    expect(cmds(grok).flat()).toEqual(
+      expect.arrayContaining([`${V2('guard.cjs')} grok`, `${V2('context-advisory.cjs')} grok`])
+    );
     expect(existsSync(join(home, '.superagent', 'backups'))).toBe(false);
     expect(sh('--hooks').out.trim()).toMatch(
       /^hooks: no changes\ncodex trust: \d+ entries already trusted\ninstall: mode=controller$/
