@@ -277,4 +277,29 @@ describe('resume card', () => {
     expect(result.stdout.toString()).toContain('【复位卡');
     expect(result.stdout.toString()).not.toContain('advisory');
   });
+  // prettier-ignore
+  test('grok transcript extracts quotes and skips missing transcript without advisory', async () => {
+    const home = tmp(), grokHome = join(home, '.grok'), dir = join(grokHome, 'sessions'), id = 'grok-s1', file = join(dir, `${id}.jsonl`);
+    mkdirSync(dir, { recursive: true });
+    lines(file, [
+      { role: 'assistant', message: { content: [{ type: 'text', text: '已确认方案' }] }, timestamp: '2026-11-02T04:00:10Z' },
+      { role: 'user', message: { content: [{ type: 'text', text: '继续执行' }] }, timestamp: '2026-11-02T04:00:20Z' },
+      { type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-02T04:01:00Z' },
+    ]);
+    const prev = process.env.GROK_HOME;
+    process.env.GROK_HOME = grokHome;
+    try {
+      const card = await resumeCard({ session_id: id, transcript_path: file }, 'grok', [], Date.parse('2026-11-02T04:01:30Z'));
+      expect(card).toContain('【复位卡·第 1 次压缩】');
+      expect(card).toContain('继续执行');
+      expect(card).toContain('已确认方案');
+      expect(await resumeCard({ session_id: id }, 'grok', [])).toBeNull();
+      const hook = join(import.meta.dir, '..', 'hooks', 'resume-card.cjs');
+      const skip = Bun.spawnSync(['node', hook, 'grok'], { stdin: new Blob([JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: id })]), env: { ...process.env, HOME: home, GROK_HOME: grokHome, SUPERAGENT_ROLE: '' }, stdout: 'pipe' });
+      expect(skip.exitCode).toBe(0);
+      expect(skip.stdout.toString()).toBe('');
+    } finally {
+      if (prev === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = prev;
+    }
+  });
 });

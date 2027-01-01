@@ -13,6 +13,7 @@ test('engine probe parses legacy, console, scenario and matrix options', () => {
   const probe = (...args: string[]) => probeOptions(parseArgs(['engine', 'probe', ...args]));
   expect(probe('G2')).toBeUndefined();
   expect(probe('G2', '--console', 'codex')).toMatchObject({ level: 'G2', console: 'codex' });
+  expect(probe('--console', 'grok')).toMatchObject({ level: 'G1', console: 'grok' });
   expect(probe('--scenario', 'repair')).toMatchObject({
     level: 'G1',
     console: 'claude',

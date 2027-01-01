@@ -164,7 +164,11 @@ export async function* runGrok(
   prompt: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  options: Parameters<IAgentProvider['sendQuery']>[3]
+  options: Parameters<IAgentProvider['sendQuery']>[3],
+  job?: {
+    spawned: (pid: number) => void;
+    init?: (id: string, model: string) => void;
+  }
 ): AsyncGenerator<MessageChunk> {
   const signal = options?.abortSignal;
   signal?.throwIfAborted();
@@ -213,8 +217,11 @@ export async function* runGrok(
     }
   };
   const initialWorktree = worktree();
+  let initModel: string | undefined;
+  let initSession: string | undefined;
   const tools = new Set<string>();
   try {
+    job?.spawned(child.pid);
     for await (const line of lines) {
       signal?.throwIfAborted();
       if (!line.trim()) continue;
@@ -227,7 +234,16 @@ export async function* runGrok(
       if (!event) continue;
       const kind = text(event.type ?? event.event);
       const body = object(event.message) ?? object(event.data) ?? event;
-      if (kind === 'system' || kind === 'init') continue;
+      if (kind === 'system' || kind === 'init') {
+        if (kind === 'init' || text(event.subtype ?? body.subtype) === 'init') {
+          const id = text(event.session_id ?? body.session_id);
+          const m = text(event.model ?? body.model);
+          if (id) initSession = id;
+          if (m) initModel = m;
+          if (id || m) job?.init?.(id ?? '', m ?? '');
+        }
+        continue;
+      }
       if (kind === 'retry') {
         retryCount += 1;
         retryEvidence =
@@ -311,7 +327,8 @@ export async function* runGrok(
           subtype === 'error_max_structured_output_retries';
         const evidence =
           text(event.error ?? body.error ?? event.result ?? body.result) ?? 'grok 结果失败';
-        const model = text(event.model ?? body.model);
+        const model = text(event.model ?? body.model) ?? initModel;
+        const sessionId = text(event.session_id ?? body.session_id) ?? initSession;
         result = isError
           ? failure('unknown', redact(evidence), retryCount)
           : {
@@ -319,7 +336,7 @@ export async function* runGrok(
               text: text(event.result ?? body.result),
               structuredOutput: event.structured_output ?? body.structured_output,
               tokens: usage(event.usage ?? body.usage),
-              sessionId: text(event.session_id ?? body.session_id),
+              sessionId,
               resolvedModel: model ? { id: model } : undefined,
             };
       }

@@ -147,6 +147,9 @@ export function Frame({ snap, width, height, now, view }: FrameProps): ReactElem
       const state = t.state === 'idle' ? '等待输入' : t.state === 'busy' ? t.tool ?? '执行中' : '状态未知';
       const label = t.tty === 'ACP' ? `Orca ${t.session_id?.slice(0, 8) ?? '会话未知'}` : t.tty;
       text(['Neon', label, shortModel(t.model), state].filter(Boolean).join(' · '));
+    } else if (t.kind === 'grok') {
+      const state = t.state === 'idle' ? '等待输入' : t.state === 'busy' ? t.tool ?? '执行中' : '状态未知';
+      text(['Grok', t.tty, shortModel(t.model), state].filter(Boolean).join(' · '));
     }
   }
   const neonWorkers = [
@@ -157,6 +160,13 @@ export function Frame({ snap, width, height, now, view }: FrameProps): ReactElem
   for (const worker of neonWorkers) {
     if (lines.length >= bodyEnd) break;
     text(`Neon · 将军 ${worker} · 执行中`);
+  }
+  for (const worker of [
+    ...(snap.activity?.procs ?? []).filter(p => p.kind === 'grok').map(p => String(p.pid)),
+    ...jobs.filter(j => j.kind === 'grok' && j.state === 'running' && j.pidAlive && !active.some(r => r.id === j.id)).map(j => j.title),
+  ]) {
+    if (lines.length >= bodyEnd) break;
+    text(`Grok · 将军 ${worker} · 执行中`);
   }
   text(footer, undefined, false, true);
   return (

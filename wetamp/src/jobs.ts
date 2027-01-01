@@ -20,9 +20,11 @@ import {
   claudeAdmission,
   recordAgyOutcome,
   recordClaudeOutcome,
+  recordGrokOutcome,
   readClaudeHealth,
   refreshClaudeHealth,
 } from './claude-health';
+import type { DispatchProvider } from './spi/policy-attempts';
 import {
   describeExecution,
   executionRoute,
@@ -49,7 +51,9 @@ import type { TokenUsage } from '@archon/provider-contract/result';
 export { memoryReading, type MemoryReading } from './memory-pressure';
 export { isTier, type Tier } from './roles';
 
-export type Kind = Launcher['client'] | 'other';
+export type Kind = Launcher['client'] | 'grok' | 'other';
+const isJobClient = (client: unknown): client is Exclude<Kind, 'other'> =>
+  isAgentClient(client) || client === 'grok';
 /** tiers.json 的档位键（元帅/将军/军师）；中文只在展示层。 */
 export interface Job {
   id: string;
@@ -63,11 +67,12 @@ export interface Job {
   role?: Tier | null; // 旧记录没有
   execution?: Pick<ExecutionDescriptor, 'role' | 'risk' | 'round'> & {
     model: string;
-    provider: 'codex' | 'claude' | 'agy';
+    provider: DispatchProvider;
     policy: LaunchPolicy;
   };
   session_id?: string | null;
   agy_input_sha256?: string;
+  grok_input_sha256?: string;
   request_ref?: string;
   review_reason?: string;
   review_round?: number;
@@ -100,7 +105,7 @@ export const SIMPLIFIED_CHINESE_REQUIREMENT =
 export const RECENT_MS = 3_600_000;
 export const kindOf = (argv0: string): Kind => {
   const b = basename(argv0);
-  return isAgentClient(b) ? b : 'other';
+  return isJobClient(b) ? b : 'other';
 };
 
 /** 只认 `--model x`、`--model=x`、`-m x`；其余 argv 一概不看。 */
@@ -151,7 +156,7 @@ export function parseJobRecord(raw: string): Job {
   const job = JSON.parse(raw) as Job;
   if (typeof job.state !== 'string' || typeof job.started_at !== 'string')
     throw new Error('not a job record');
-  if (!isAgentClient(job.kind)) job.kind = 'other';
+  if (!isJobClient(job.kind)) job.kind = 'other';
   return job;
 }
 
@@ -270,7 +275,9 @@ async function exec(
   // The caller chose cwd; Codex's git-repo trust check would otherwise reject non-git dirs.
   const codexCommand = () => ['codex', 'exec', '--json', '--skip-git-repo-check', '-o', lastPath ?? resolve(join(dir(), `${id}.output`)), '-'];
   if (f.automatic && f.execution) cmd = f.execution.provider === 'codex' ? codexCommand()
-    : f.execution.provider === 'agy' ? ['agy'] : ['claude', '-p'];
+    : f.execution.provider === 'agy' ? ['agy']
+    : f.execution.provider === 'grok' ? ['grok']
+    : ['claude', '-p'];
   const job: Job = {
     id,
     title: f.title,
@@ -423,19 +430,34 @@ async function exec(
     if (!code && !stop.signal.aborted) {
       job.receipt.admitted_at = new Date().toISOString();
       save(job);
-      if (job.execution?.provider === 'agy') {
-        const { agyArgs, agyLaunch, runAgy } = await import('./agy-provider');
+      const execMeta = job.execution;
+      if (execMeta && (execMeta.provider === 'agy' || execMeta.provider === 'grok')) {
+        const streamProvider = execMeta.provider;
+        const isAgy = streamProvider === 'agy';
+        const label = isAgy ? 'Neon' : 'Grok';
+        const runner = isAgy
+          ? await import('./agy-provider').then(m => ({
+              launch: m.agyLaunch(job.cwd, env, { executable: cmd[0] }),
+              run: (exe: string, runEnv: NodeJS.ProcessEnv, prompt: string, hooks: { spawned: (pid: number) => void; init: (s: string, model: string) => void }) =>
+                m.runAgy(exe, m.agyArgs(execMeta.model), prompt, job.cwd, runEnv, { abortSignal: stop.signal }, hooks),
+            }))
+          : await import('./grok-provider').then(m => ({
+              launch: m.grokLaunch(job.cwd, env, { executable: cmd[0] }),
+              run: (exe: string, runEnv: NodeJS.ProcessEnv, prompt: string, hooks: { spawned: (pid: number) => void; init: (s: string, model: string) => void }) =>
+                m.runGrok(exe, m.grokArgs(execMeta.model, [], { effort: execMeta.policy.effort }), prompt, job.cwd, runEnv, { abortSignal: stop.signal }, hooks),
+            }));
         stop.signal.throwIfAborted();
-        const launch = agyLaunch(job.cwd, env, { executable: cmd[0] });
+        const { launch } = runner;
         if (launch.executable) {
-          const inlinePrompt = !f.automatic && ['--print', '-p'].includes(cmd[1]) ? cmd[2] : undefined;
+          const inlinePrompt = !f.automatic && ['--print', '-p'].includes(cmd[1]) &&
+            cmd[2] && !cmd[2].startsWith('-') ? cmd[2] : undefined;
           const cardText = !f.automatic && input ? await input.text() : undefined;
           const prompt = f.automatic
             ? await input?.text()
             : inlinePrompt && cardText
               ? `${inlinePrompt}\n\n${cardText}`
               : (inlinePrompt ?? cardText);
-          if (!prompt) throw new Error('job: Neon 缺少任务输入');
+          if (!prompt) throw new Error(`job: ${label} 缺少任务输入`);
           const cardBytes = job.card ? readFileSync(job.card) : undefined;
           const submitted = f.automatic
             ? prompt.slice(inputPrefix.length)
@@ -445,35 +467,42 @@ async function exec(
           const cardHash = cardBytes?.equals(Buffer.from(submitted))
             ? createHash('sha256').update(cardBytes).digest('hex') : undefined;
           if (job.card && cardBytes && !cardHash)
-            console.error(`job: prompt-file 与 --card 内容不一致，跳过写入 Neon 原生证明（card: ${job.card}）`);
-          const nativeInit: { event: 'init'; conversation_id: string; init: { model: string } }[] = [];
+            console.error(`job: prompt-file 与 --card 内容不一致，跳过写入 ${label} 原生证明（card: ${job.card}）`);
+          const nativeInit: { session: string; model: string }[] = [];
+          const hooks = {
+            spawned: running,
+            init: (session: string, model: string) => { nativeInit.push({ session, model }); },
+          };
           before = outputFingerprint(outputPath);
-          for await (const chunk of runAgy(launch.executable, agyArgs(job.execution.model), prompt,
-            job.cwd, launch.env, { abortSignal: stop.signal }, {
-              spawned: running,
-              init: (session, model) => nativeInit.push({ event: 'init', conversation_id: session, init: { model } }),
-            })) {
+          for await (const chunk of runner.run(launch.executable, launch.env, prompt, hooks)) {
             if (chunk.type !== 'result') continue;
             job.session_id = chunk.sessionId ?? null;
-            if (chunk.resolvedModel) job.model = job.execution.model = chunk.resolvedModel.id;
+            if (chunk.resolvedModel) job.model = execMeta.model = chunk.resolvedModel.id;
             receipt.tokens = chunk.tokens;
             code = chunk.isError ? 1 : 0;
-            const recorded = recordAgyOutcome({
-              provider: 'agy', ok: !code, source: 'job', class: chunk.failure?.class,
+            const outcome = {
+              provider: streamProvider, ok: !code, source: 'job' as const, class: chunk.failure?.class,
               retries: chunk.failure?.retries, model: job.model ?? undefined, run: job.id,
               evidence: chunk.failure?.evidence,
-            });
-            if ('error' in recorded) console.error(`job: Neon outcome was not persisted: ${recorded.error}`);
+            };
+            const recorded = isAgy ? recordAgyOutcome(outcome) : recordGrokOutcome(outcome);
+            if ('error' in recorded && recorded.error) console.error(`job: ${label} outcome was not persisted: ${recorded.error}`);
             const model = chunk.resolvedModel?.id, session = chunk.sessionId;
             if (!code && cardHash && model?.trim() && session?.trim() &&
-              nativeInit.length === 1 && nativeInit[0].conversation_id === session &&
-              nativeInit[0].init.model === model) {
+              nativeInit.length === 1 && nativeInit[0].session === session &&
+              nativeInit[0].model === model) {
               // Persist only native identity fields and a digest of the submitted card.
-              writeFileSync(join(dir(), `${job.id}.agy.jsonl`), [
-                nativeInit[0],
-                { event: 'result', result: { conversation_id: session, status: 'SUCCESS' } },
-              ].map(event => JSON.stringify(event)).join('\n'));
-              job.agy_input_sha256 = cardHash;
+              writeFileSync(join(dir(), `${job.id}.${streamProvider}.jsonl`), (isAgy
+                ? [
+                    { event: 'init', conversation_id: session, init: { model } },
+                    { event: 'result', result: { conversation_id: session, status: 'SUCCESS' } },
+                  ]
+                : [
+                    { type: 'system', subtype: 'init', session_id: session, model },
+                    { type: 'result', subtype: 'success', session_id: session, model },
+                  ]).map(event => JSON.stringify(event)).join('\n'));
+              if (isAgy) job.agy_input_sha256 = cardHash;
+              else job.grok_input_sha256 = cardHash;
             }
             if (chunk.failure) console.error(`job: ${chunk.failure.evidence}`);
             if (chunk.text) console.log(chunk.text);
@@ -485,7 +514,7 @@ async function exec(
         }
       }
     }
-    if (!code && !stop.signal.aborted && job.execution?.provider !== 'agy') {
+    if (!code && !stop.signal.aborted && job.execution?.provider !== 'agy' && job.execution?.provider !== 'grok') {
       // Headless jobs receive finite registered input or EOF, never an inherited terminal.
       if (job.execution) {
         cmd = await prepareRoleCommand(cmd, job.execution.provider, job.execution.model, job.execution.policy, job.cwd);
@@ -546,7 +575,7 @@ async function exec(
             const recorded = recordClaudeOutcome({ provider: 'claude', source: 'job', model: job.model ?? undefined,
               run: job.id, ok: value.ok === true, class: failure?.class as string | undefined,
               retries: failure?.retries as number | undefined, resetAt: failure?.resetAt as string | undefined });
-            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${recorded.error ?? ''}`);
+            if ('error' in recorded) console.error(`job: Claude outcome was not persisted: ${recorded.error}`);
           } catch (error) {
             console.error(`job: Claude outcome unavailable: ${(error as Error).message}`);
           }
@@ -637,9 +666,9 @@ export async function jobCli(
     }
   }
   const explicitProvider = automatic ? null : kindOf(cmd[0]);
-  if (!automatic && jobRole && explicitProvider !== 'codex' && explicitProvider !== 'claude' && explicitProvider !== 'agy')
-    throw new Error('job: unsupported role provider; expected codex, claude or agy');
-  let agyModel: string | null = null;
+  if (!automatic && jobRole && explicitProvider !== 'codex' && explicitProvider !== 'claude' && explicitProvider !== 'agy' && explicitProvider !== 'grok')
+    throw new Error('job: unsupported role provider; expected codex, claude, agy or grok');
+  let explicitModel: string | null = null;
   if (jobRole && explicitProvider === 'agy') {
     const hasPrint = ['--print', '-p'].includes(cmd[1]);
     const flags = cmd.slice(hasPrint ? 3 : 1);
@@ -651,7 +680,26 @@ export async function jobCli(
       (flags.length === 2 && ['--model', '-m'].includes(flag) && /^\S+$/.test(value));
     if ((hasPrint ? !cmd[2]?.trim() : !card) || (flags.length && !hasModel))
       throw new Error('job: role agy requires (--print <prompt> | --card <path>) [--output-format stream-json] [--model <model>]');
-    agyModel = modelOf(flags);
+    explicitModel = modelOf(flags);
+  } else if (jobRole && explicitProvider === 'grok') {
+    const hasPrint = ['--print', '-p'].includes(cmd[1]);
+    const hasInlinePrompt = hasPrint && Boolean(cmd[2]?.trim()) && !cmd[2].startsWith('-');
+    const rest = cmd.slice(hasInlinePrompt ? 3 : hasPrint ? 2 : 1);
+    const modelFlags: string[] = [];
+    let valid = hasInlinePrompt || Boolean(card);
+    for (let i = 0; valid && i < rest.length; i++) {
+      const flag = rest[i];
+      if (['--no-subagents', '--no-memory', '--output-format=stream-json', '--permission-mode=bypassPermissions'].includes(flag)) continue;
+      if ((flag === '--output-format' && rest[i + 1] === 'stream-json') ||
+        (flag === '--permission-mode' && rest[i + 1] === 'bypassPermissions') ||
+        (flag === '--reasoning-effort' && /^\S+$/.test(rest[i + 1] ?? ''))) { i++; continue; }
+      if (!modelFlags.length && /^--model=\S+$/.test(flag)) { modelFlags.push(flag); continue; }
+      if (!modelFlags.length && ['--model', '-m'].includes(flag) && /^\S+$/.test(rest[i + 1] ?? '')) { modelFlags.push(flag, rest[++i]); continue; }
+      valid = false;
+    }
+    if (!valid)
+      throw new Error('job: role grok requires (-p <prompt> | --card <path>) [--output-format stream-json] [--model <model>]');
+    explicitModel = modelOf(modelFlags);
   }
   if (a.flags['request-ref'] !== undefined && !a.flags['request-ref'].trim()) throw new Error('job: empty request-ref');
   const authors = a.flags['author-model'] ?? [], reviewReason = a.flags['review-reason']?.trim();
@@ -675,7 +723,7 @@ export async function jobCli(
       !automatic && kindOf(cmd[0]) === 'claude' ? '; remove -- <cmd> and use --prompt-file for automatic routing' : ''}`);
     const state = routeState(tiers, a.flags.mode, Date.now(), health);
     const client = launcher(home().sa)?.client;
-    const c = client === 'codex' ? 'codex' : consoleForClient(automatic || explicitProvider === 'agy' ? client ?? '' : '');
+    const c = client === 'codex' ? 'codex' : consoleForClient(automatic || explicitProvider === 'agy' || explicitProvider === 'grok' ? client ?? '' : '');
     const risk = a.flags.risk ?? 'G1';
     if (risk !== 'G0' && risk !== 'G1' && risk !== 'G2') throw new Error('job: invalid risk');
     if (jobRole === 'strategist' && (risk === 'G2' || a.flags.mode === 'strict') && !authors.length)
@@ -685,18 +733,22 @@ export async function jobCli(
     const { candidates } = route;
     if (!automatic && explicitProvider === 'claude' && health.state !== 'up')
       throw new Error(`claude_unavailable: ${routeNotice(state)}; remove -- <cmd> and use --prompt-file for automatic routing`);
-    const model = automatic ? null : explicitProvider === 'agy' ? agyModel : modelOf(cmd.slice(1));
+    const model = automatic ? null : explicitProvider === 'agy' || explicitProvider === 'grok' ? explicitModel : modelOf(cmd.slice(1));
     const routed = automatic ? candidates[0] : candidates.find(a => a.provider === explicitProvider && (model === null || a.model === model));
     if (!routed)
       throw new Error(`job ${jobRole}: model unavailable; candidates: ${candidates.map(a => a.model).join(', ')}`);
-    if (routed.provider === 'grok') throw new Error('job: Grok execution is not supported');
+    if (routed.provider === 'grok') {
+      const { grokLaunch } = await import('./grok-provider');
+      const { problem } = grokLaunch(process.cwd(), process.env, { executable: automatic ? 'grok' : cmd[0] });
+      if (problem) throw new Error(`job: Grok 不可用：${problem}`);
+    }
     if (routed.provider === 'agy') {
       const { agyLaunch } = await import('./agy-provider');
       const { problem } = agyLaunch(process.cwd(), process.env, { executable: automatic ? 'agy' : cmd[0] });
       if (problem) throw new Error(`job: Neon 不可用：${problem}`);
     }
     const provider = routed.provider;
-    if (provider !== 'agy') roleCommandArgs(automatic
+    if (provider !== 'agy' && provider !== 'grok') roleCommandArgs(automatic
       ? provider === 'codex' ? ['codex', 'exec', '--json', '--skip-git-repo-check', '-o', 'output', '-'] : ['claude', '-p']
       : cmd, provider, routed.model);
     execution = {

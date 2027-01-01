@@ -229,11 +229,21 @@ function* probe(
   git(repo, ['-c', 'user.name=probe', '-c', 'user.email=probe@local', 'commit', '-qm', 'init']);
   git(repo, ['switch', '-q', '-c', 'probe']);
 
+  const grokSessionEnv = Object.fromEntries(
+    Object.keys(process.env)
+      .filter(key => /^GROK_(?:.*SESSION|HOOK_|WORKSPACE_)/.test(key))
+      .map(key => [key, ''])
+  );
   const env = {
     ...process.env,
+    ...grokSessionEnv,
     ANTIGRAVITY_CONVERSATION_ID: '',
     ORCA_STRUCTURED_SESSION: '',
     ORCA_AGENT_SESSION_ID: '',
+    GROK_SESSION_ID: '',
+    GROK_HOOK_EVENT: '',
+    GROK_HOOK_NAME: '',
+    GROK_WORKSPACE_ROOT: '',
     SUPERAGENT_HOME: canonicalSa,
     ARCHON_HOME: canonicalArchon,
     SUPERAGENT_WRITE_ROOTS: root,

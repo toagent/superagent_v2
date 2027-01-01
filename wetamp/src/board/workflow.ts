@@ -27,11 +27,13 @@ export type Role = 'coder' | 'reviewer' | 'human' | 'script';
 export const nodeRole = (n: { model?: unknown; wait?: unknown }): Role =>
   n.model === '@sa-coder' ||
   n.model === '@sa-agy-coder' ||
+  n.model === '@sa-grok-coder' ||
   (typeof n.model === 'string' && n.model.startsWith('@sa-coder-'))
     ? 'coder'
     : n.model === '@sa-reviewer' ||
         (typeof n.model === 'string' && n.model.startsWith('@sa-reviewer-')) ||
-        n.model === '@sa-gemini-review'
+        n.model === '@sa-gemini-review' ||
+        n.model === '@sa-grok-review'
       ? 'reviewer'
       : n.wait
         ? 'human'

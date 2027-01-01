@@ -100,7 +100,7 @@ export function investmentOf(calls: { provider: string | null; session: string |
 }
 
 type CcusageClient = 'claude' | 'codex';
-export type Client = CcusageClient | 'agy';
+export type Client = CcusageClient | 'agy' | 'grok';
 // prettier-ignore
 export interface Counts { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; total: number; sessions: number }
 // prettier-ignore
@@ -188,12 +188,13 @@ interface RunEvidence {
   status: RunView['status'];
   claims: { id: string; owner: Owner }[];
   agySessions?: UsageSession[];
+  grokSessions?: UsageSession[];
   eta: EtaInput;
 }
 // prettier-ignore
 const compactEta = ({ ledger: l, run: r, samples }: EtaInput): EtaInput => ({ ledger: { run_id: l.run_id, gen_dir: l.gen_dir, repo: l.repo, workflow: l.workflow, started_at: l.started_at } as EtaInput['ledger'], run: { id: r.id, status: r.status, last_activity_at: r.last_activity_at, nodes: r.nodes?.map(n => ({ nodeId: n.nodeId, state: n.state, ...(n.startedAt ?? n.execution?.timing.startedAt ? { startedAt: n.startedAt ?? n.execution?.timing.startedAt } : {}), ...(n.durationMs !== undefined ? { durationMs: n.durationMs } : {}) })) }, samples });
 // prettier-ignore
-const compactEvidence = (e: RunEvidence): RunEvidence => ({ fingerprint: e.fingerprint, status: e.status, claims: e.claims, agySessions: e.agySessions, eta: compactEta(e.eta) });
+const compactEvidence = (e: RunEvidence): RunEvidence => ({ fingerprint: e.fingerprint, status: e.status, claims: e.claims, agySessions: e.agySessions, grokSessions: e.grokSessions, eta: compactEta(e.eta) });
 const eventsKey = Buffer.from('"events"');
 /** Legacy events are already reduced into nodes/samples; skip their payload before JSON.parse allocates it. */
 // prettier-ignore
@@ -242,7 +243,8 @@ function agySession(
   model: string | null,
   at: string,
   tokens: Partial<TokenUsage>,
-  reasoning = 0
+  reasoning = 0,
+  client: 'agy' | 'grok' = 'agy'
 ): UsageSession | null {
   const { input, output, cacheRead = 0, cacheWrite = 0 } = tokens;
   if (
@@ -259,7 +261,7 @@ function agySession(
       : input + output;
   return {
     id: sessionKey(id),
-    client: 'agy',
+    client,
     model,
     at,
     ...empty(),
@@ -283,6 +285,8 @@ export function usageEvidence(query = archonJson, since?: string) {
   const eta: EtaInput[] = [];
   const agySessions = new Map<string, UsageSession>();
   const agyDays = new Map<string, Map<string, UsageSession>>();
+  const grokSessions = new Map<string, UsageSession>();
+  const grokDays = new Map<string, Map<string, UsageSession>>();
   const merge = (map: Map<string, UsageSession>, s: UsageSession, receipt: boolean) => {
     const old = map.get(s.id);
     if (!old) map.set(s.id, { ...s });
@@ -295,11 +299,13 @@ export function usageEvidence(query = archonJson, since?: string) {
   const add = (s: UsageSession, receipt = true) => {
     const day = engineDay(Date.parse(s.at));
     if (since && day.replaceAll('-', '') < since) return;
-    merge(agySessions, s, receipt);
+    const target = s.client === 'grok' ? grokSessions : agySessions;
+    const days = s.client === 'grok' ? grokDays : agyDays;
+    merge(target, s, receipt);
     if (!receipt) return;
-    const rows = agyDays.get(day) ?? new Map<string, UsageSession>();
+    const rows = days.get(day) ?? new Map<string, UsageSession>();
     merge(rows, s, true);
-    agyDays.set(day, rows);
+    days.set(day, rows);
   };
   for (const id of ledgerIds()) {
     try {
@@ -325,7 +331,7 @@ export function usageEvidence(query = archonJson, since?: string) {
           for (const raw of arr(run.events)) {
             const e = obj(raw), d = obj(e.data) as Partial<SerializedNodeData>, m = d.binding?.model;
             const client = d.binding?.provider ?? d.provider;
-            if (client !== 'codex' && client !== 'claude' && client !== 'agy') continue;
+            if (client !== 'codex' && client !== 'claude' && client !== 'agy' && client !== 'grok') continue;
             const role = roles?.get(String(e.step_name));
             const cwd = str(run.working_path), started = d.invocation?.startedAt;
             // Only the latest active launch may use bounded metadata matching; terminal/history nodes require a session id.
@@ -335,15 +341,15 @@ export function usageEvidence(query = archonJson, since?: string) {
             const model = m?.resolved.source === 'provider' ? m.resolved.value : m?.requested ?? d.model ?? null;
             const spend = d.spend?.tokens;
             const tokens = spend?.source === 'provider' ? spend.value : d.tokens;
-            if (client === 'agy' && tokens && d.attempt?.id && (e.event_type === 'node_completed' || e.event_type === 'node_failed')) {
+            if ((client === 'agy' || client === 'grok') && tokens && d.attempt?.id && (e.event_type === 'node_completed' || e.event_type === 'node_failed')) {
               const at = parseDbTimestamp(String(e.created_at));
-              const row = Number.isFinite(at) && agySession(session, model, new Date(at).toISOString(), tokens);
+              const row = Number.isFinite(at) && agySession(session, model, new Date(at).toISOString(), tokens, 0, client);
               if (row) receipts.set(JSON.stringify([e.step_name, d.invocation?.id, d.attempt.id]), row);
             }
             runClaims.push({ id: session, owner: { client, role: role === 'reviewer' ? 'strategist' : role === 'coder' ? 'general' : null, model, cwd: cwd ?? l.repo, kind: d.session_id ? 'run' : 'inferred', run_id: id, ...(ref && d.session_id ? { request_ref: ref } : {}) } });
           }
           const rows = [...receipts.values()];
-          runs[cacheKey] = { fingerprint, status: input.run.status, claims: runClaims, agySessions: rows, eta: input };
+          runs[cacheKey] = { fingerprint, status: input.run.status, claims: runClaims, ...(rows.some(s => s.client === 'grok') ? { grokSessions: rows } : { agySessions: rows }), eta: input };
           rows.forEach(s => { add(s); });
           claims.push(...runClaims);
           if (runId === l.archon_run_id) eta.push(input);
@@ -360,12 +366,17 @@ export function usageEvidence(query = archonJson, since?: string) {
       if (row) add(row);
       claims.push({ id, owner: { client: 'agy', role: j.role ?? null, model: j.model, cwd: j.cwd, kind: 'job', job_id: j.id, request_ref: j.request_ref } });
     }
+    if (id && j.kind === 'grok') {
+      const row = j.receipt?.tokens && agySession(id, j.model, j.ended_at ?? j.started_at, j.receipt.tokens, 0, 'grok');
+      if (row) add(row);
+      claims.push({ id, owner: { client: 'grok', role: j.role ?? null, model: j.model, cwd: j.cwd, kind: 'job', job_id: j.id, request_ref: j.request_ref } });
+    }
     // Persisted job session_id is also produced by cwd/time matching, not a provider receipt.
     if (id && (j.kind === 'claude' || j.kind === 'codex')) claims.push({ id, owner: { client: j.kind, role: j.role ?? null, model: j.model, cwd: j.cwd, kind: 'inferred', job_id: j.id } });
   }
   for (const f of files(join(home().sa, 'live'))) {
     const l = obj(json(f)), client = l.client, id = str(l.session_id);
-    if (!id || (client !== 'claude' && client !== 'codex' && client !== 'agy')) continue;
+    if (!id || (client !== 'claude' && client !== 'codex' && client !== 'agy' && client !== 'grok')) continue;
     if (client === 'agy') {
       const planner = agyPlanner(str(l.transcript_path));
       if (planner?.input !== undefined && planner.cacheRead !== undefined) {
@@ -378,7 +389,7 @@ export function usageEvidence(query = archonJson, since?: string) {
     const role = isTier(l.role) ? l.role : l.derived === true ? 'general' : l.derived === false ? 'commander' : null;
     claims.push({ id, owner: hits.length === 1 ? { client, role: hits[0].role ?? role, model: hits[0].model, cwd: hits[0].cwd, kind: 'inferred', job_id: hits[0].id } : { client, role, model: str(l.model) ?? sessionModel(str(l.transcript_path), client), cwd: str(l.cwd), kind: 'interactive' } });
   }
-  return { claims, eta, runs, agySessions: [...agySessions.values()], agyDays };
+  return { claims, eta, runs, agySessions: [...agySessions.values()], agyDays, grokSessions: [...grokSessions.values()], grokDays };
 }
 // prettier-ignore
 let cachedUsage: {path:string; stamp:string; value:UsageCache}|undefined;
@@ -457,6 +468,19 @@ export async function refreshUsage(since?: string, collect = capture): Promise<U
           for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total'] as const)
             totals[field] += row[field];
         cache.daily.push({ ...totals, day: date, client: 'agy', sessions: null });
+      }
+    }
+    if (evidence.grokSessions.length) {
+      cache.sources.grok = 'ok';
+      cache.source_at = { ...cache.source_at, grok: cache.at };
+      cache.sessions.push(...evidence.grokSessions);
+      today.sessions.push(...(evidence.grokDays.get(day)?.values() ?? []));
+      for (const [date, rows] of evidence.grokDays) {
+        const totals = empty();
+        for (const row of rows.values())
+          for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total'] as const)
+            totals[field] += row[field];
+        cache.daily.push({ ...totals, day: date, client: 'grok', sessions: null });
       }
     }
     writeAtomic(join(root(), 'runs.json'), JSON.stringify(evidence.runs));
