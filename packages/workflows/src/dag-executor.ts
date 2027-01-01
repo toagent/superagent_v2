@@ -2630,7 +2630,11 @@ async function executeNodeInternal(
           }
           structuredOutput = msg.structuredOutput;
           if (msg.failure !== undefined) {
-            if (resumeIntent === 'source-fork' && msg.resumed === false) {
+            if (
+              (resumeIntent === 'source-fork' ||
+                (resumeIntent === 'owner-continuation' && nodeWith?.resume_context === '1')) &&
+              msg.resumed === false
+            ) {
               throw new SessionResumeFailure(
                 `Node '${node.id}' could not resume the exact session from '${namedResumeSourceNodeId}'. Policy stopped before an incompatible fallback.`
               );
@@ -10662,7 +10666,7 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                       ? `resolved provider '${provider}' does not support immutable session forks`
                       : undefined;
               if (unavailable !== undefined) {
-                if (bindings?.resume_context !== '1' || resumeIntent === 'owner-continuation')
+                if (bindings?.resume_context !== '1')
                   throw new Error(
                     `Node '${node.id}' cannot resume '${sourceNodeId}': ${unavailable}.`
                   );
@@ -10857,7 +10861,8 @@ async function runLayers(parentCtx: RunLayersContext): Promise<void> {
                   checkpointSessionForProvider(provider),
                   attemptTypedArtifactsFile,
                   resumeFallbackFresh ? 'fresh-fallback' : resumeIntent,
-                  resumeIntent === 'source-fork'
+                  resumeIntent === 'source-fork' ||
+                    (resumeIntent === 'owner-continuation' && bindings?.resume_context === '1')
                     ? (): void => {
                         resumeFallbackFresh = true;
                       }

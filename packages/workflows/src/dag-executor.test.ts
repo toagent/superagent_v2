@@ -214,6 +214,7 @@ import { discoverWorkflows } from './workflow-discovery';
 import { parseWorkflow } from './loader';
 import { expandWorkflowIncludes } from './include-expander';
 import {
+  attachComposedBindings,
   COMPILED_LOOP_COMMAND,
   COMPOSED_NODE,
   readComposedMeta,
@@ -29327,6 +29328,44 @@ describe('executeDagWorkflow -- addressable session resume', () => {
         'O',
         'O',
       ]);
+    });
+  }
+
+  for (const mode of ['cold', 'failure'] as const) {
+    it(`falls back to fresh for resume_context owner-continuation (${mode})`, async () => {
+      let [owners, reviews, canResume] = [0, 0, true];
+      const base = mockGetAgentProviderDag('claude');
+      const getCapabilities = () => ({ ...mockClaudeCapabilities(), sessionResume: canResume });
+      mockGetAgentProviderDag.mockImplementation(() => ({ ...base, getCapabilities }));
+      mockSendQueryDag.mockImplementation(async function* (p, _cwd, session, opts) {
+        if (p === 'owner') owners++;
+        const done = p === 'review' && ++reviews === 3;
+        if (mode === 'failure' && p === 'review' && reviews === 2) canResume = false;
+        const fail = owners === 2 && p === 'owner';
+        const sid = p === 'source' ? 'S' : p !== 'owner' ? 'R' : owners === 1 ? 'O1' : 'O2';
+        yield { type: 'agent_message_chunk', text: p === 'review' ? JSON.stringify({ done }) : p };
+        const bad = { class: 'misconfigured' as const, evidence: 'stale' };
+        yield {
+          type: 'result',
+          sessionId: sid,
+          ...(opts?.outputFormat ? { structuredOutput: { done } } : {}),
+          ...(fail && mode === 'failure' ? { failure: bad } : {}),
+          ...(session ? { resumed: !fail } : {}),
+        };
+      });
+      const nodes = ownerWorkflow();
+      const owner = (nodes[1] as Extract<DagNode, { kind: 'loop_group' }>).loop_group.nodes[0];
+      if (owner?.kind === 'agent') {
+        attachComposedBindings(owner, { resume_context: '1' });
+        owner.retry = { max_attempts: 1, delay_ms: 0 };
+      }
+      const store = await runAddressableWorkflow(nodes);
+      expect(store.completeWorkflowRun).toHaveBeenCalled();
+      const got = mockSendQueryDag.mock.calls.filter(c => c[0] === 'owner').map(c => c[2]);
+      expect(got).toEqual(['S', 'O1', undefined, mode === 'cold' ? 'O2' : undefined]);
+      const ev = persistedEvents(store).filter(e => e.event_type === 'node_session_not_continued');
+      const m = mode === 'failure' ? [expect.stringContaining('does not support')] : [];
+      expect(ev.map(e => e.data?.reason)).toEqual(['resume_failed_fresh_retry', ...m]);
     });
   }
 
