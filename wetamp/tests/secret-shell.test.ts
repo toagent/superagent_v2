@@ -210,3 +210,43 @@ test('install-rendered helper works with a minimal PATH and says so when the red
   expect(nested.exitCode).toBe(0);
   expect(nested.stderr.toString()).toBe('');
 });
+
+test('zsh and bash keep caller fd 3/4 isolated from stdout redaction', async () => {
+  const dir = tmp();
+  await buildSecrets(dir);
+  const [sh, cjs] = [join(import.meta.dir, '../secrets/sa-redact.sh'), join(dir, 'sa-redact.cjs')];
+  const cfg = join(import.meta.dir, '../secrets/gitleaks.toml');
+  const tok = `sfprobe${crypto.randomUUID().replaceAll('-', '')}`;
+  const env = { ...process.env, SA_PROBE_TOKEN: tok, SA_REDACT_CJS: cjs, SA_GITLEAKS_CONFIG: cfg };
+  const cmd = 'exec 3<"$2" 4>"$3"; . "$1"; echo "$(cat <&3):$SA_PROBE_TOKEN"; echo D4 >&4; exit 6';
+  for (const bin of ['zsh', '/bin/bash']) {
+    const [k, fl] = bin === 'zsh' ? ['z', '-f'] : ['b', '--norc'];
+    const [fIn, fOut] = [join(dir, `${k}.in`), join(dir, `${k}.out`)];
+    writeFileSync(fIn, 'S3\n');
+    const r = Bun.spawnSync([bin, fl, '-c', cmd, k, sh, fIn, fOut], { env });
+    const out = r.stdout.toString();
+    expect([r.exitCode, readFileSync(fOut, 'utf8')]).toEqual([6, 'D4\n']);
+    expect(out).toContain('S3:[REDACTED:');
+    expect(out.includes(tok) || out.includes('D4')).toBeFalse();
+  }
+});
+
+test('zsh PID guard and zshexit_functions dedup survive dumped shell state', async () => {
+  const dir = tmp();
+  await buildSecrets(dir);
+  const [sh, cjs] = [join(import.meta.dir, '../secrets/sa-redact.sh'), join(dir, 'sa-redact.cjs')];
+  const [cfg, snap] = [join(import.meta.dir, '../secrets/gitleaks.toml'), join(dir, 'snap.zsh')];
+  const env = { ...process.env, SA_REDACT_CJS: cjs, SA_GITLEAKS_CONFIG: cfg };
+  const z = (c: string, ...a: string[]) => Bun.spawnSync(['zsh', '-fc', c, 'z', ...a], { env });
+  const v = '__sa_pid __sa_done __sa_sentinel __sa_out __sa_err __sa_pipe zshexit_functions';
+  const d = `exec 4>"$2"; . "$1"; echo A; { typeset -p ${v}; typeset -f __sa_finish; } >&4`;
+  const r1 = z(d, sh, snap);
+  expect([r1.exitCode, r1.stdout.toString()]).toEqual([0, 'A\n']);
+  const t0 = performance.now();
+  const r2 = z('. "$1"; echo B; exit 5', snap);
+  expect(performance.now() - t0).toBeLessThan(1000);
+  expect([r2.exitCode, r2.stdout.toString(), r2.stderr.toString()]).toEqual([5, 'B\n', '']);
+  const c3 = 'set -u; . "$1"; . "$2"; . "$2"; echo ${(M)#zshexit_functions:#__sa_finish}';
+  const r3 = z(c3, snap, sh);
+  expect([r3.exitCode, r3.stdout.toString(), r3.stderr.toString()]).toEqual([0, '1\n', '']);
+});
