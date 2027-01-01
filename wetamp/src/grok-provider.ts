@@ -74,12 +74,18 @@ function managedHook(path: string, env: NodeJS.ProcessEnv, home: string): boolea
       Array.isArray(entries) &&
       entries.some(raw => {
         const entry = object(raw);
+        if (!entry || entry.enabled === false) return false;
+        const { matcher } = entry;
         return (
-          entry?.matcher === '*' &&
+          (matcher === undefined || matcher === '' || matcher === '*' || matcher === '.*') &&
           Array.isArray(entry.hooks) &&
           entry.hooks.some(rawHook => {
             const hook = object(rawHook);
-            return hook?.type === 'command' && hook.command === grokGuardCommand(wetamp);
+            return (
+              hook?.enabled !== false &&
+              hook?.type === 'command' &&
+              hook.command === grokGuardCommand(wetamp)
+            );
           })
         );
       })
