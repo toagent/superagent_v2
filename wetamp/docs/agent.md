@@ -116,8 +116,8 @@ run 终态并完成 land/验收后提交复盘。`--effect` 与 `--improve` 各 
 
 ## 控制台模型路由
 
-支持的客户端为 `claude`、`codex` 和 `agy`。plan 的 `console` 以显式值为准。
-缺省时 `agy` 使用 `gemini` 控制台，`claude`、`codex` 和普通 shell 使用 `claude` 控制台。
+支持的客户端为四端：`claude`、`codex`、`agy` 和 `grok`。plan 的 `console` 以显式值为准。
+缺省时 `agy` 使用 `gemini` 控制台，`grok` 使用 `grok` 控制台，`claude`、`codex` 和普通 shell 使用 `claude` 控制台。
 Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制台。
 只有显式设置 `console: "codex"` 才使用 Codex 控制台，默认保留跨厂商评审。
 生成的 run 快照保存该值，恢复时沿用。
@@ -128,10 +128,11 @@ Orca 对话版 Neon 与终端 `agy` 共用 superagent 护栏和 `gemini` 控制�
 | `claude` | Claude 池  | ChatGPT 池 | 优先 Claude，ChatGPT 可接替               |
 | `codex`  | ChatGPT 池 | ChatGPT 池 | ChatGPT 池，排除作者模型                  |
 | `gemini` | Gemini 池  | ChatGPT 池 | 优先 Claude，ChatGPT 可接替，排除作者模型 |
+| `grok`   | Grok 池    | ChatGPT 池 | 优先 Claude，ChatGPT 可接替，排除作者模型 |
 
-Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设为 `single:gemini` 并关闭 `gemini_review`。
+Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设为 `single:gemini` 并关闭 `gemini_review`；要固定 Grok 首发，设为 `single:grok`。
 
-`agy` 发起的 `job exec` 自动选模使用 Gemini 控制台。军师走 Gemini 评审池。将军默认走 Codex 池，可用 `--mode single:gemini` 显式选择 Neon。
+`agy` 发起的 `job exec` 自动选模使用 Gemini 控制台，军师走 Gemini 评审池；`grok` 发起的 `job exec` 自动选模使用 Grok 控制台。将军默认走 Codex 池（Grok 默认自动分配为 0），可用 `--mode single:gemini` 显式选择 Neon，或用 `--mode single:grok` 显式选择 Grok。
 
 ### 手改模型路由
 
@@ -139,7 +140,7 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 `~/.superagent/model-routing.json`）写入在服引擎的默认路由。权限为 `0600`，文件已存在时拒绝覆盖。
 
 支持 `commander.by_console`、`coder.models`、`coder.share`、`reviewer.by_console`、
-`reviewer.by_risk` 、`gemini`（`command`、`review`、可选 `code`）和 `offline`。每个出现的顶层键整体替换默认值。
+`reviewer.by_risk`、`gemini`（`command`、`review`、可选 `code`）、`grok`（`command`、`review`、可选 `code`）和 `offline`。每个出现的顶层键整体替换默认值。
 例如只替换将军列表，按首选到最后兜底排列（模型名以 `superagent models --mode auto` 输出为准）。保留需要使用的派发模式所对应的供应商候选。
 
 ```json
@@ -149,7 +150,7 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 保存后，下次 `run`、`quick`、带 `--role` 的 `job exec` 和 `plan draft` 立即读取。显式覆盖 `coder` 后，
 `auto` 模式的 `run`、`quick` 与自动 `job exec --role general` 按比例在可用厂商间抽取首发。默认将 `coder.models` 里的厂商平分，抽中厂商的模型按配置顺序排在候选前面。比例为 0 的厂商仍可后备，`job exec` 仍只执行一次。未覆盖 `coder` 时将军仍只使用 Codex 池，Codex 已下线时按内置默认池顺序改用其余厂商。
 
-`superagent models share codex=50` 将 Codex 设为 50%，其余两家各 25%。可同时指定多家，`superagent models share equal` 恢复默认平分。用 `superagent models` 查看比例及当前不可用原因。已启动的 run 沿用冻结比例，后续新 run 和作业读取当前配置。
+`superagent models share codex=50` 将 Codex 设为 50%，`coder.models` 内其余两家各 25%（未列入 `coder.models` 的 `grok` 默认自动分配为 0）。可同时指定多家，`superagent models share equal` 恢复默认平分。用 `superagent models` 查看比例及当前不可用原因。已启动的 run 沿用冻结比例，后续新 run 和作业读取当前配置。
 已有运行继续使用生成时的快照。文件缺失时使用引擎默认值。文件有误时拒绝新派发并报告路径、字段和原因。
 `superagent models` 用 `user` 或 `engine` 标明每个角色候选列表的来源。
 
@@ -158,13 +159,21 @@ Claude 和 Codex 控制台沿用预算降级规则。要固定 Neon 首发，设
 `superagent models share --kind frontend gemini=70 claude=30` 设置比例，末尾改为 `equal` 删除该表。
 `models` 显示已配置的前端比例，`run --json` 的 `coder_routes` 按包列出首发厂商和比例来源。
 
-故障时用 `superagent models offline <codex|claude|gemini>...` 下线一个或多个厂商，恢复后用 `online` 上架；
+故障时用 `superagent models offline <codex|claude|gemini|grok>...` 下线一个或多个厂商，恢复后用 `online` 上架；
 含不合法厂商时整条命令拒绝、文件不变。命令幂等，只增删顶层 `offline` 键，其他内容与权限不变。该键不进运行快照，
 下次派发起元帅、军师、将军都剔除该厂商模型（`gemini` 覆盖 Neon）；在途任务的下一个节点也实时读取，
 跳过已下线厂商并发 `vendor_skipped` 后改派，已产生工具副作用的节点仍停下不重放。下线 Claude 在路由上等同熔断，但不触发接手问询、不被探测清除。
 剔除后无候选时拒绝派发，报错列出已下线厂商，不回退到已下线厂商。`superagent models` 标明已下线厂商。
-agy 启动前提缺失（可执行文件、受管 hook）时派发直接跳过 Neon 候选，不加冷却；`superagent models` 显示具体问题。
+agy 或 grok 启动前提缺失（可执行文件、受管 hook）时派发直接跳过对应候选，不加冷却；`superagent models` 显示具体问题。
 记忆反思同样遵守该文件与 `offline`；Codex 已下线时 Claude 熔断接手不拉起 Codex 元帅，`rollover start` 拒绝沿用已下线厂商。
+
+### 显式使用 Grok 将军
+
+`grok` 已完整纳入四端体系（元帅、军师、将军与护栏/交接/用量），支持 `--mode single:grok` 显式运行，默认不在自动编码池中且默认自动分配为 0；未来升级或调整 Grok 模型池只需修改 `tiers.json`（或通过 `model-routing.json` 覆盖）。
+
+在 plan 顶层设置 `"mode": "single:grok"` 并通过 `superagent run plan.json` 派发，或用 `superagent job exec --role general --mode single:grok --title <title> --prompt-file <file>` 运行一次性作业；用 `superagent models --mode single:grok` 查看实时候选。启动需要 PATH 上的 `grok` 及 `$GROK_HOME/hooks/superagent.json`（默认 `~/.grok/hooks/superagent.json`）中匹配且启用的受管 `PreToolUse` hook，任一缺失时节点报错。登录方式由用户的 `grok` 配置决定，引擎原样继承环境。
+
+`grok` 每次开启新会话，修复通过任务卡和已有工作交接；正式评审沿用现有独立评审路由。在引擎安装检出根目录运行 `bun wetamp/src/install-hooks.ts --only grok --purge-v1` 可备份并撤下 `grok` 的受管 hook。
 
 ## 单次使用 Gemini Neon
 
@@ -250,7 +259,7 @@ Claude 的 Agent 和 Task 在此模式下会被拒绝。
 
 ## 引擎稳定性探测
 
-`superagent engine probe G1|G2` 保留晋升探测。用 `superagent engine probe --console gemini --scenario repair` 选择控制台和场景。控制台支持 `claude`（默认）、`codex`、`gemini`。场景支持 `simple`、`repair`、`review`、`scope`，其中 `scope` 以等待范围审批为成功。
+`superagent engine probe G1|G2` 保留晋升探测。用 `superagent engine probe --console gemini --scenario repair` 选择控制台和场景。控制台支持 `claude`（默认）、`codex`、`gemini`、`grok`。场景支持 `simple`、`repair`、`review`、`scope`，其中 `scope` 以等待范围审批为成功。
 
 `superagent engine probe --matrix [--parallel N]` 默认串行对照 Claude 和 Gemini。每个场景独立计时，G1 最多 15 分钟，G2 最多 30 分钟。JSON 写入 stdout，可读对照写入 stderr。每次探测的临时仓库和证据保存在 `$SUPERAGENT_HOME/probes/`。
 

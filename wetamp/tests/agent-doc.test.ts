@@ -76,8 +76,27 @@ describe('agent reference', () => {
 
     const routing = doc.match(/## 控制台模型路由\n([\s\S]*?)\n## /)?.[1] ?? '';
     expect(routing).toContain('superagent models --mode auto');
-    expect(routing).not.toMatch(/\b(?:gpt-\d|claude-(?:opus|fable|sonnet|haiku)-\d|gemini-\d)/i);
+    expect(routing).not.toMatch(
+      /\b(?:gpt-\d|claude-(?:opus|fable|sonnet|haiku)-\d|gemini-\d|grok-\d)/i
+    );
     expect(doc).toContain('splash/qwen4-35b-a3b');
     expect(doc).not.toContain('splash/qwen3.8-27b');
+  });
+
+  test('documents four-client routing and explicit single:grok general mode without hardcoded grok versions', () => {
+    const routing = doc.match(/## 控制台模型路由\n([\s\S]*?)\n## /)?.[1] ?? '';
+    for (const token of [
+      '`claude`',
+      '`codex`',
+      '`agy`',
+      '`grok`',
+      '### 显式使用 Grok 将军',
+      'single:grok',
+      'tiers.json',
+    ]) {
+      expect(routing).toContain(token);
+    }
+    expect(routing).toMatch(/自动分配为\s*0/);
+    expect(routing).not.toMatch(/\bgrok-\d/i);
   });
 });
