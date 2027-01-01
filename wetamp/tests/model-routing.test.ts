@@ -56,12 +56,13 @@ test('models init writes valid defaults once at 0600', () => {
   const init = cli(home, 'models', 'init');
   expect(init.exitCode, init.stderr.toString()).toBe(0);
   const before = readFileSync(path, 'utf8');
-  const { commander, coder, reviewer, gemini } = loadTiers().routing;
+  const { commander, coder, reviewer, gemini, grok } = loadTiers().routing;
   expect(JSON.parse(before)).toEqual({
     commander,
     coder,
     reviewer: { by_console: reviewer.by_console, by_risk: reviewer.by_risk },
     gemini,
+    grok,
   });
   expect(statSync(path).mode & 0o777).toBe(0o600);
   expect(cli(home, 'models', '--json').exitCode).toBe(0);
