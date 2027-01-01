@@ -359,3 +359,46 @@ test('double-runaway S/M packages block with override hint; G2/review_reason/L a
     expect(res.info.join('\n')).not.toContain('检测到发散诱导措辞');
   }
 });
+
+test('bunfig.toml [test].root blocks root bun test paths outside root and allows cd, --cwd, and in-root paths', () => {
+  const root = fixture();
+  const write = ['wetamp/src/foo.ts', 'tests/foo.test.ts', 'packages/a/b.test.ts'];
+  expect(
+    planPrecheck(plan(root, write, ['bun test wetamp/tests/foo.test.ts']), root).blocking
+  ).toEqual([]);
+  writeFileSync(join(root, 'bunfig.toml'), '# comment\n[install]\nroot = "./ignored"\n');
+  expect(
+    planPrecheck(plan(root, write, ['bun test wetamp/tests/foo.test.ts']), root).blocking
+  ).toEqual([]);
+  writeFileSync(
+    join(root, 'bunfig.toml'),
+    '# top comment\n[install]\nroot = "./ignored"\n[test]\n# root = "./other"\nroot = \'./packages\'\n'
+  );
+  for (const bad of [
+    'bun test wetamp/tests/foo.test.ts',
+    'bun test --timeout 1000 wetamp/tests',
+    'cd wetamp && bun run type-check && cd .. && bun test wetamp/tests/foo.test.ts',
+  ]) {
+    expect(planPrecheck(plan(root, write, [bad]), root).blocking.join('\n')).toContain(
+      'cd wetamp && bun test'
+    );
+  }
+  for (const ok of [
+    'cd wetamp && bun run type-check && bun test tests/foo.test.ts',
+    'bun test packages/a/b.test.ts',
+    'bun --cwd wetamp test tests/foo.test.ts',
+    'bun test --cwd=wetamp tests/foo.test.ts',
+    'bun test',
+  ]) {
+    expect(planPrecheck(plan(root, write, [ok]), root).blocking).toEqual([]);
+  }
+});
+
+test('planPrecheck directly blocks bash -n syntax errors without lint-override bypass', () => {
+  const root = fixture();
+  const subject = plan(root, ['wetamp/src/foo.ts'], ["echo 'unterminated"]);
+  expect(planPrecheck(subject, root).blocking).toEqual([
+    expect.stringMatching(/^check syntax: core#1: bash:/),
+  ]);
+  expect(planPrecheck(subject, root, 'override').blocking).toHaveLength(1);
+});

@@ -206,7 +206,7 @@ import {
   validatePlan,
   type Plan,
 } from './plan';
-import { checkSyntaxErrors, planPrecheck } from './plan-precheck';
+import { planPrecheck } from './plan-precheck';
 import { applyPlanRules, freezePlanRules } from './plan-rules';
 import { redact } from './redact';
 import { defaultRunner, secretCommand } from './secrets/command';
@@ -1395,9 +1395,6 @@ function startSingleRun(
       const controller = coord().claim(scope, who).controller;
       return coord().mutate(scope, who, () => {
         plan_lint = rulesChecked.plan_lint;
-        const syntaxErrors = checkSyntaxErrors(plan);
-        if (syntaxErrors.length)
-          throw new Error(`preflight: check syntax: ${syntaxErrors.join('; ')}`);
         if (plan_lint.rejected)
           throw new Error(`preflight: plan lint: ${plan_lint.warnings.join('; ')}`);
         // Report unreadable scope evidence before capacity inspection can fail on the same DB.

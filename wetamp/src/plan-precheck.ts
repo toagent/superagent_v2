@@ -150,6 +150,76 @@ const repeatFailures = (plan: Plan, override?: string): PlanPrecheck => {
   return override?.trim() ? { blocking: [], info: [...info, ...blocking] } : { blocking, info };
 };
 
+const BUN_TEST_VALUE_FLAGS = new Set(
+  '-t --test-name-pattern --timeout --rerun-each --max-concurrency --preload -r --reporter --reporter-outfile --coverage-dir --coverage-reporter --seed --filter -c --config --env-file'.split(
+    ' '
+  )
+);
+
+const bunTestRoot = (repo: string): string | undefined => {
+  const file = join(repo, 'bunfig.toml');
+  if (!existsSync(file)) return undefined;
+  try {
+    const parsed = Bun.TOML.parse(readFileSync(file, 'utf8')) as { test?: { root?: unknown } };
+    const raw = typeof parsed.test?.root === 'string' ? parsed.test.root.trim() : '';
+    const norm = raw ? slash(normalize(raw)).replace(/^\.\//, '').replace(/\/+$/, '') : '';
+    return norm && norm !== '.' ? norm : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const bunRootConflicts = (cmd: string, root: string, repo: string, tree: Set<string>): string[] => {
+  const conflicts: string[] = [];
+  let cwd = '';
+  for (const part of cmd.split(/&&|\|\||[;\n|]/)) {
+    const words = [...part.trim().matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)].map(m =>
+      m[0].replace(/^(['"])(.*)\1$/, '$2')
+    );
+    let i = 0;
+    while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
+    if (words[i] === 'env') {
+      i++;
+      while (i < words.length && (words[i].startsWith('-') || /^[A-Za-z_]\w*=/.test(words[i]))) i++;
+    }
+    const head = words[i];
+    if (!head) continue;
+    if (head === 'cd') {
+      const target = words.slice(i + 1).find(w => !w.startsWith('-'));
+      const next = target
+        ? slash(normalize(target.startsWith('/') ? target : join(cwd, target)))
+            .replace(/^\.\//, '')
+            .replace(/\/+$/, '')
+        : '~';
+      cwd = next === '.' ? '' : next;
+      continue;
+    }
+    if (cwd !== '' || (head !== 'bun' && !head.endsWith('/bun'))) continue;
+    const rest = words.slice(i + 1);
+    if (rest.some(w => w === '--cwd' || w.startsWith('--cwd='))) continue;
+    let t = 0;
+    while (t < rest.length && rest[t].startsWith('-') && rest[t].includes('=')) t++;
+    if (rest[t] !== 'test') continue;
+    for (let j = t + 1; j < rest.length; j++) {
+      const arg = rest[j];
+      if (/^\d*[<>]+$/.test(arg) || BUN_TEST_VALUE_FLAGS.has(arg)) {
+        j++;
+        continue;
+      }
+      if (/^\d*[<>]/.test(arg) || arg.startsWith('-') || /[$`]/.test(arg)) continue;
+      const norm = slash(normalize(arg)).replace(/^\.\//, '').replace(/\/+$/, '');
+      if (!norm || norm === '.' || norm === root || norm.startsWith(`${root}/`)) continue;
+      const isTest = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(norm);
+      const isDir =
+        arg.includes('/') ||
+        (existsSync(join(repo, norm)) && statSync(join(repo, norm)).isDirectory()) ||
+        [...tree].some(f => f.startsWith(`${norm}/`));
+      if (isTest || isDir) conflicts.push(norm);
+    }
+  }
+  return [...new Set(conflicts)];
+};
+
 export function checkSyntaxErrors(plan: Plan): string[] {
   const groups = [
     { id: 'plan.environment', checks: plan.environment ?? [] },
@@ -214,6 +284,8 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
   }) : [];
   const missingNonGoals: string[] = [], missingNetLines: string[] = [];
   const netLinesBudget = loadTiers().policy.net_lines_budget;
+  const testRoot = bunTestRoot(repo);
+  for (const error of checkSyntaxErrors(plan)) blocking.push(`check syntax: ${error}`);
   for (const pkg of plan.packages) {
     const write = pkg.scope.write, commands = pkg.accept.map(check => check.cmd);
     const readHint = pkg.scope.read_hint ?? [];
@@ -271,8 +343,22 @@ export function planPrecheck(plan: Plan, repo: string, override?: string): PlanP
       );
     if (pkg.risk !== 'G0' && pkg.accept.every(check => staticAcceptance(check.cmd)))
       (override?.trim() ? info : blocking).push(`${prefix}G1/G2 包至少需要一条非纯静态的冒烟/行为测试；可用 --lint-override 覆盖`);
-    for (const cmd of commands) for (const test of commandTests(cmd))
-      if (!tree.has(test) && !covered(test, write)) blocking.push(`${prefix}修正验收命令 ${cmd}（base_ref 不存在 ${test}）或把 ${test} 加入 scope.write`);
+    for (const cmd of commands) {
+      for (const test of commandTests(cmd))
+        if (!tree.has(test) && !covered(test, write)) blocking.push(`${prefix}修正验收命令 ${cmd}（base_ref 不存在 ${test}）或把 ${test} 加入 scope.write`);
+      if (testRoot) {
+        const bad = bunRootConflicts(cmd, testRoot, repo, tree);
+        if (bad.length) {
+          const [subdir, ...tail] = bad[0].split('/');
+          const hint = tail.length
+            ? `cd ${subdir} && bun test ${tail.join('/')}`
+            : /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(subdir)
+              ? 'cd <subdir> && bun test ...'
+              : `cd ${subdir} && bun test`;
+          blocking.push(`${prefix}bunfig.toml [test].root=${testRoot} 拦截根目录 bun test（${bad.join(', ')}）；请改用 ${hint}`);
+        }
+      }
+    }
     const sources = [...tree].filter(path => (/^wetamp\/src\/.+\.ts$/.test(path) || /^wetamp\/hooks\/[^/]+\.cjs$/.test(path)) && covered(path, write));
     for (const source of sources) {
       const callers = consumers.get(moduleKey(source)) ?? [];
