@@ -273,6 +273,7 @@ import {
   reviewCheckpoints,
   continuation,
   planContinuation,
+  type DiffShapeSummary,
 } from './cli-classify';
 export {
   EXIT,
@@ -2468,6 +2469,18 @@ function brief(
       ? (s.deviations as { path: string; why: string }[]).map(item => `${item.path}: ${item.why}`)
       : []
   );
+  const diffShape = s.diff_shape as DiffShapeSummary | undefined;
+  if (diffShape) {
+    const flags = [
+      ...(diffShape.exceeded.length ? [`超预算 ${diffShape.exceeded.join(',')}`] : []),
+      ...(diffShape.pure_addition.length ? [`纯加法 ${diffShape.pure_addition.join(',')}`] : []),
+    ];
+    lines.push(
+      `diff: +${String(diffShape.added)}/-${String(diffShape.deleted)} (net ${
+        diffShape.net >= 0 ? '+' : ''
+      }${String(diffShape.net)})${flags.length ? ` [${flags.join('；')} → 按需 code-simplify]` : ''}`
+    );
+  }
   const activity = s.last_activity as ReturnType<typeof lastActivity> | undefined;
   const latest = activity?.latest;
   lines.push(

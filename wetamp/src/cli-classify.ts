@@ -276,6 +276,69 @@ const outOfScopeOf = (l: Ledger, art: string): string[] => [
     })
   ),
 ];
+export interface DiffShapeSummary {
+  added: number;
+  deleted: number;
+  net: number;
+  pure_addition: string[];
+  exceeded: string[];
+}
+/** 汇总各包有效源码 diff_shape（同包 settle-* 优先于 verify-*）；无有效包返回 undefined。 */
+export const diffShapeOf = (l: Ledger, art: string): DiffShapeSummary | undefined => {
+  const byPkg = new Map<
+    string,
+    { added: number; deleted: number; net: number; pure_addition: boolean; exceeded?: string }
+  >();
+  for (const { tag } of decisionsOf(art, undefined, l)) {
+    if (!tag.startsWith('verify-') && !tag.startsWith('settle-')) continue;
+    const value = evidenceJson(l, art, `${tag}.json`) as
+      | { diff_shape?: unknown; net_lines_exceeded?: unknown; net_lines?: unknown }
+      | undefined;
+    const ds = value?.diff_shape as Record<string, unknown> | null | undefined;
+    if (
+      !ds ||
+      typeof ds !== 'object' ||
+      typeof ds.added !== 'number' ||
+      typeof ds.deleted !== 'number' ||
+      typeof ds.net !== 'number' ||
+      typeof ds.pure_addition !== 'boolean'
+    )
+      continue;
+    const pkg = tag.replace(/^(?:verify|settle)-/, '');
+    if (!tag.startsWith('settle-') && byPkg.has(pkg)) continue;
+    const nl = value?.net_lines as Record<string, unknown> | null | undefined;
+    const exceeded =
+      value?.net_lines_exceeded === true
+        ? nl &&
+          typeof nl === 'object' &&
+          typeof nl.used === 'number' &&
+          typeof nl.limit === 'number'
+          ? `${pkg}(${String(nl.used)}/${String(nl.limit)})`
+          : pkg
+        : undefined;
+    byPkg.set(pkg, {
+      added: ds.added,
+      deleted: ds.deleted,
+      net: ds.net,
+      pure_addition: ds.pure_addition,
+      exceeded,
+    });
+  }
+  if (!byPkg.size) return undefined;
+  let added = 0,
+    deleted = 0,
+    net = 0;
+  const pure_addition: string[] = [],
+    exceeded: string[] = [];
+  for (const [pkg, item] of [...byPkg.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    added += item.added;
+    deleted += item.deleted;
+    net += item.net;
+    if (item.pure_addition) pure_addition.push(pkg);
+    if (item.exceeded) exceeded.push(item.exceeded);
+  }
+  return { added, deleted, net, pure_addition, exceeded };
+};
 /** Current evidence supersedes process history without removing it from decisionsOf. */
 export const currentDecisions = (decisions: ReturnType<typeof decisionsOf>) =>
   decisions.filter(
@@ -545,6 +608,7 @@ export function summary(
   const needs = needsOf(art, undefined, l);
   const receiptFields = coderReceiptFields(l, art);
   const outOfScope = c.exit === EXIT.running ? [] : outOfScopeOf(l, art);
+  const diffShape = diffShapeOf(l, art);
   const hold = lease ? undefined : holdOf(l, run, c);
   const projection = lease
     ? {
@@ -610,6 +674,7 @@ export function summary(
     })),
     ...receiptFields,
     ...(outOfScope.length ? { out_of_scope: outOfScope } : {}),
+    ...(diffShape ? { diff_shape: diffShape } : {}),
     recoveries: l.recoveries?.length ?? 0,
     auto_retries: l.auto_retries?.length ?? 0,
     ...(needs.length ? { needs } : {}),
