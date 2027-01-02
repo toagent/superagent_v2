@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertGeneratedWorkflow, buildWorkflow } from '../src/generate';
 import { milestones, type Plan } from '../src/plan';
-import { budgetExceeded, netLineBudgetFromNumstat } from '../templates/.archon/scripts/sa-check';
+import {
+  budgetExceeded,
+  diffShapeFromCounts,
+  netLineBudgetFromNumstat,
+} from '../templates/.archon/scripts/sa-check';
 
 const fixture = JSON.parse(
   readFileSync(join(import.meta.dir, 'fixtures/plan-two-pkgs.json'), 'utf8')
@@ -17,6 +21,12 @@ test('an absent or unexceeded max_net_lines does not trigger the gate', () => {
 test('an exceeded budget has no native approval gate', () => {
   const plan = structuredClone(fixture);
   plan.packages = [plan.packages[0]];
+  const observed = buildWorkflow(plan, milestones(plan), 'budget-observed', '/GEN');
+  const observedVerify = (observed.nodes as { id: string; with?: Record<string, unknown> }[]).find(
+    node => node.id === 'verify-core'
+  )!;
+  expect(typeof observedVerify.with?.generated_paths).toBe('string');
+  expect(observedVerify.with).not.toHaveProperty('run_base');
   plan.packages[0].max_net_lines = 1;
   const workflow = buildWorkflow(plan, milestones(plan), 'budget', '/GEN');
   const nodes = workflow.nodes as {
@@ -40,7 +50,16 @@ test('net lines exclude tests, golden paths and generator-declared outputs', () 
     '7\t0\tgenerated/types.ts',
     '-\t-\tsrc/web/icon.png',
   ].join('\0');
-  expect(netLineBudgetFromNumstat(raw, ['generated/types.ts']).used).toBe(7);
+  expect(netLineBudgetFromNumstat(raw, ['generated/types.ts'])).toMatchObject({
+    added: 8,
+    deleted: 1,
+    net: 7,
+    used: 7,
+  });
+  expect(diffShapeFromCounts({ added: 79, deleted: 0, net: 79 }).pure_addition).toBeFalse();
+  expect(diffShapeFromCounts({ added: 80, deleted: 8, net: 80 }).pure_addition).toBeTrue();
+  expect(diffShapeFromCounts({ added: 89, deleted: 9, net: 80 }).pure_addition).toBeFalse();
+  expect(diffShapeFromCounts({ added: 80, deleted: 10, net: 70 }).pure_addition).toBeFalse();
 });
 
 test('net lines exclude conventional test paths and count nearby source names', () => {

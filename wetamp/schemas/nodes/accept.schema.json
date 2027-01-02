@@ -96,6 +96,16 @@
         "limit": { "type": "integer" }
       },
       "required": ["used", "limit"]
+    },
+    "diff_shape": {
+      "type": "object",
+      "properties": {
+        "added": { "type": "integer" },
+        "deleted": { "type": "integer" },
+        "net": { "type": "integer" },
+        "pure_addition": { "type": "boolean" }
+      },
+      "required": ["added", "deleted", "net", "pure_addition"]
     }
   },
   "$defs": {

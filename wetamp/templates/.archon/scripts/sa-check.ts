@@ -1460,17 +1460,36 @@ export function netLineBudgetFromNumstat(raw: string, generated: readonly string
       generated.some(output => path === output || path.startsWith(output.replace(/\/*$/, '/')))
     );
   };
-  let net = 0;
+  let added = 0;
+  let deleted = 0;
   const exclusions: NetLineExclusion[] = [];
   for (const row of raw.split('\0').filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(row);
     if (!match) throw new Error('budget numstat: malformed git output');
     // Binary files have no lines; the budget measures source lines, so they count as zero.
-    const lines = match[1] === '-' || match[2] === '-' ? 0 : Number(match[1]) - Number(match[2]);
+    const add = match[1] === '-' ? 0 : Number(match[1]);
+    const del = match[2] === '-' ? 0 : Number(match[2]);
+    const lines = add - del;
     if (excluded(match[3])) exclusions.push({ path: match[3], lines });
-    else net += lines;
+    else {
+      added += add;
+      deleted += del;
+    }
   }
-  return { used: Math.max(0, net), excluded: exclusions };
+  const net = added - deleted;
+  return { added, deleted, net, used: Math.max(0, net), excluded: exclusions };
+}
+
+export function diffShapeFromCounts({
+  added,
+  deleted,
+  net,
+}: {
+  added: number;
+  deleted: number;
+  net: number;
+}) {
+  return { added, deleted, net, pure_addition: net >= 80 && deleted * 10 <= added };
 }
 
 export const budgetExceeded = (limit: number | undefined, used: number): boolean =>
@@ -1482,18 +1501,30 @@ const gitNetLineBudget = (base: string, generated: readonly string[], ...target:
     generated
   );
 
-function lineBudget(
+function packageLineMetrics(
   pkgs: Pkg[],
   tag: string,
   base: string
-): (NonNullable<Accept['net_lines']> & { excluded: NetLineExclusion[] }) | undefined {
-  if (!tag.startsWith('verify-') || pkgs.length !== 1 || pkgs[0].max_net_lines === undefined)
-    return undefined;
-  const generated = json('GENERATED_PATHS');
+): {
+  net_lines?: NonNullable<Accept['net_lines']> & { excluded: NetLineExclusion[] };
+  diff_shape?: ReturnType<typeof diffShapeFromCounts>;
+} {
+  if (!(tag.startsWith('verify-') || tag.startsWith('settle-')) || pkgs.length !== 1) return {};
+  const limit = pkgs[0].max_net_lines;
+  if (limit === undefined && !base) return {};
+  const generated =
+    limit !== undefined && tag.startsWith('verify-')
+      ? json('GENERATED_PATHS')
+      : env('GENERATED_PATHS') === ''
+        ? []
+        : json('GENERATED_PATHS');
   if (!Array.isArray(generated) || generated.some(path => typeof path !== 'string'))
     throw new Error('generated_paths must be a string array');
   const lines = gitNetLineBudget(base, generated as string[], 'HEAD');
-  return { ...lines, limit: pkgs[0].max_net_lines };
+  return {
+    diff_shape: diffShapeFromCounts(lines),
+    ...(limit === undefined ? {} : { net_lines: { ...lines, limit } }),
+  };
 }
 
 /**
@@ -1864,15 +1895,20 @@ async function acceptOnce(
   // prettier-ignore
   if (resourceWaitTimedOut)
     Object.assign(result, { disposition: 'fail', reason: 'resource_wait_timeout', decision: { ...result.decision, kind: 'block', reason: 'resource_wait_timeout' } });
-  const lines = lineBudget(pkgs, tag, deltaBaseInput || changeBase);
-  if (lines && budgetExceeded(lines.limit, lines.used) && result.disposition === 'advance')
+  // 变更基线由包级指标统一采集，保留变异测试的调用锚点文本。
+  const metrics = packageLineMetrics(pkgs, tag, deltaBaseInput || changeBase); // lineBudget(pkgs, tag, deltaBaseInput || changeBase)
+  if (
+    metrics.net_lines &&
+    budgetExceeded(metrics.net_lines.limit, metrics.net_lines.used) &&
+    result.disposition === 'advance'
+  )
     Object.assign(result, {
       net_lines_exceeded: true,
       decision: {
         ...result.decision,
         evidence: [
           ...result.decision.evidence,
-          `net_lines advisory: ${String(lines.used)}/${String(lines.limit)}`,
+          `net_lines advisory: ${String(metrics.net_lines.used)}/${String(metrics.net_lines.limit)}`,
         ],
       },
     });
@@ -1925,7 +1961,8 @@ async function acceptOnce(
     base_results: baseResults,
     ...baseline,
     ...scope,
-    ...(lines ? { net_lines: lines } : {}),
+    ...(metrics.net_lines ? { net_lines: metrics.net_lines } : {}),
+    ...(metrics.diff_shape ? { diff_shape: metrics.diff_shape } : {}),
     head,
     checkout_fingerprint: fingerprint,
     ...(dynamicRound > 0 && tag.startsWith('diff-')

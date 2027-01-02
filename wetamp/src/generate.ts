@@ -1113,6 +1113,7 @@ export function buildWorkflow(
           : {
               run_base: runBase,
             }),
+        generated_paths: JSON.stringify(GENERATED_OUTPUT_PATHS),
         ...budgetInputs,
         sync_generation: ref.required(syncReadyHandle, 'generation'),
         risk: p.risk,

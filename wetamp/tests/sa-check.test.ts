@@ -2980,6 +2980,30 @@ describe('sa-check script', () => {
     expect(netLineBudgetFromNumstat(numstat(testPaths), []).used).toBe(0);
     expect(netLineBudgetFromNumstat(numstat(['Contest.java', 'Latest.java']), []).used).toBe(20);
   });
+  test('accept captures diff shape without a budget and keeps budget advisory', () => {
+    const root = tmp(),
+      repo = gitRepo(root),
+      base = sh('git rev-parse HEAD', repo).trim();
+    writeFileSync(join(repo, 'main.ts'), 'source\n'.repeat(80));
+    sh('git add main.ts && git commit -qm source', repo);
+    const plan = planFile(root, 'true');
+    const common = { kind: 'accept', plan, pkgs: 'a', tag: 'verify-a', base, scope_base: base };
+    const observed = runScript(repo, common);
+    expect(observed.out).toMatchObject({
+      disposition: 'advance',
+      diff_shape: { added: 80, deleted: 0, net: 80, pure_addition: true },
+    });
+    expect(observed.out).not.toHaveProperty('net_lines');
+    const value = JSON.parse(readFileSync(plan, 'utf8'));
+    value.packages[0].max_net_lines = 100;
+    writeFileSync(plan, JSON.stringify(value));
+    const budgeted = runScript(repo, { ...common, generated_paths: '[]' });
+    expect(budgeted.out).toMatchObject({
+      disposition: 'advance',
+      diff_shape: { pure_addition: true },
+      net_lines: { used: 80, limit: 100 },
+    });
+  });
   test('accept: line budget excludes lock and generated files but keeps scope evidence', () => {
     const root = tmp(),
       repo = gitRepo(root),

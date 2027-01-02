@@ -275,6 +275,12 @@ export interface AcceptOutput {
     used: number;
     limit: number;
   };
+  diff_shape?: {
+    added: number;
+    deleted: number;
+    net: number;
+    pure_addition: boolean;
+  };
 }
 export interface BaseResult {
   cmd: string;
@@ -467,6 +473,16 @@ export const acceptOutputFormat = {
       type: 'object',
       properties: { used: { type: 'integer' }, limit: { type: 'integer' } },
       required: ['used', 'limit'],
+    },
+    diff_shape: {
+      type: 'object',
+      properties: {
+        added: { type: 'integer' },
+        deleted: { type: 'integer' },
+        net: { type: 'integer' },
+        pure_addition: { type: 'boolean' },
+      },
+      required: ['added', 'deleted', 'net', 'pure_addition'],
     },
   },
   $defs: {
