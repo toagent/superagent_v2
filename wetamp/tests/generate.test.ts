@@ -2357,6 +2357,25 @@ test('coder command templates route Pragmatic and Thorough behavior cleanly', ()
   }
 });
 
+test('prompt templates enforce antipatch, dead-logic cleanup, and Fail-Fast rules', () => {
+  const brief = readFileSync(join(WETAMP, 'templates/brief.md'), 'utf8');
+  expect(brief).toContain(
+    '修改/修复优先改唯一真源并顺手删掉被替代的旧逻辑，禁止在外层叠特判补丁；未点名的低频/异常场景默认 Fail-Fast 显式报错'
+  );
+  const code = readFileSync(join(WETAMP, 'templates/.archon/commands/sa-code.md'), 'utf8');
+  expect(code).toContain(
+    '优先改根因并删旧失效逻辑，禁外层叠特判补丁；未点名异常直接显式报错，禁静默降级或兼容分支'
+  );
+  for (const name of ['sa-repair.md', 'sa-fix.md']) {
+    const prompt = readFileSync(join(WETAMP, 'templates/.archon/commands', name), 'utf8');
+    expect(prompt).toContain('优先修根因并删旧失效分支，禁叠外层补丁或防御性包装');
+  }
+  for (const name of ['sa-review.md', 'sa-review-delta.md']) {
+    const prompt = readFileSync(join(WETAMP, 'templates/.archon/commands', name), 'utf8');
+    expect(prompt).toContain('外层叠补丁、');
+  }
+});
+
 test('newRunId uses engine time and retains the existing identifier format', () => {
   expect(newRunId(new Date('2026-11-24T06:37:02Z'))).toMatch(/^20261124-143702-[0-9a-f]{4}$/);
 });
