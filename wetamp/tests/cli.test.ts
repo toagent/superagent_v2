@@ -1290,6 +1290,73 @@ describe('waitRun (archon stub)', () => {
       },
     });
   });
+  test('brief 与 status --json 在 gate 后仍展示 verify diff_shape 与纯加法亮灯', () => {
+    const s = stub([run('running', { output_root: '' })]),
+      output = join(s.root, 'output'),
+      art = join(output, 'artifacts', 'runs', 'r');
+    mkdirSync(art, { recursive: true });
+    writeFileSync(
+      join(s.dir, 'get-000.json'),
+      JSON.stringify(run('running', { output_root: output }))
+    );
+    writeFileSync(
+      join(art, 'verify-a.json'),
+      JSON.stringify({
+        milestone: 'm1',
+        diff_shape: { added: 42, deleted: 0, net: 42, pure_addition: true },
+      })
+    );
+    writeFileSync(
+      join(art, 'gate-m1-r1.json'),
+      JSON.stringify({ milestone: 'm1', decision: fixtureDecision('advance') })
+    );
+    const brief = captured(() => main(['brief', 'sa1'])),
+      json = JSON.parse(captured(() => main(['status', 'sa1', '--json'])).out);
+    expect(brief.out.split('\n').length).toBeLessThanOrEqual(20);
+    expect(brief.out).toContain('diff: +42/-0 (net +42) [纯加法 a → 按需 code-simplify]');
+    expect(json.diff_shape).toEqual({
+      added: 42,
+      deleted: 0,
+      net: 42,
+      pure_addition: ['a'],
+      exceeded: [],
+    });
+  });
+  test('settle diff_shape 覆盖同包 verify 并展示超预算亮灯', () => {
+    const s = stub([run('completed', { output_root: '' })]),
+      output = join(s.root, 'output'),
+      art = join(output, 'artifacts', 'runs', 'r');
+    mkdirSync(art, { recursive: true });
+    writeFileSync(
+      join(s.dir, 'get-000.json'),
+      JSON.stringify(run('completed', { output_root: output }))
+    );
+    writeFileSync(
+      join(art, 'verify-a.json'),
+      JSON.stringify({ diff_shape: { added: 20, deleted: 0, net: 20, pure_addition: true } })
+    );
+    writeFileSync(
+      join(art, 'settle-a.json'),
+      JSON.stringify({
+        diff_shape: { added: 110, deleted: 10, net: 100, pure_addition: false },
+        net_lines_exceeded: true,
+        net_lines: { used: 100, limit: 80 },
+      })
+    );
+    const brief = captured(() => main(['brief', 'sa1'])),
+      json = JSON.parse(captured(() => main(['status', 'sa1', '--json'])).out);
+    expect(brief.out).toContain(
+      'diff: +110/-10 (net +100) [超预算 a(100/80) → 按需 code-simplify]'
+    );
+    expect(brief.out).not.toContain('纯加法');
+    expect(json.diff_shape).toEqual({
+      added: 110,
+      deleted: 10,
+      net: 100,
+      pure_addition: [],
+      exceeded: ['a(100/80)'],
+    });
+  });
   test('compact default multi-run wait includes pending and terminal quota', () => {
     const s = stub([run('running')]),
       second = { ...s.ledger, run_id: 'sa2', archon_run_id: 'r2' };
