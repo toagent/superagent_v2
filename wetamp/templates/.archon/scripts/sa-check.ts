@@ -1501,7 +1501,7 @@ const gitNetLineBudget = (base: string, generated: readonly string[], ...target:
     generated
   );
 
-function packageLineMetrics(
+function lineBudget(
   pkgs: Pkg[],
   tag: string,
   base: string
@@ -1895,8 +1895,7 @@ async function acceptOnce(
   // prettier-ignore
   if (resourceWaitTimedOut)
     Object.assign(result, { disposition: 'fail', reason: 'resource_wait_timeout', decision: { ...result.decision, kind: 'block', reason: 'resource_wait_timeout' } });
-  // 变更基线由包级指标统一采集，保留变异测试的调用锚点文本。
-  const metrics = packageLineMetrics(pkgs, tag, deltaBaseInput || changeBase); // lineBudget(pkgs, tag, deltaBaseInput || changeBase)
+  const metrics = lineBudget(pkgs, tag, deltaBaseInput || changeBase);
   if (
     metrics.net_lines &&
     budgetExceeded(metrics.net_lines.limit, metrics.net_lines.used) &&
